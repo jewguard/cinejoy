@@ -15,6 +15,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var playerViewController: AVPlayerViewController?
     private var overlayContainerView: UIView?
     private var topChromeBar: UIView?
+    private var fitToggleButton: UIButton?
     private var mediaLoader: ResilientMediaLoader?
     private var statusObserver: NSKeyValueObservation?
     private var failObserver: NSObjectProtocol?
@@ -26,6 +27,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var activeHeaders: [String: String] = [:]
     private var savedPositionSeconds: Double = 0
     private var shouldRestoreOnForeground = false
+    private var currentFitMode: String = "contain"
     private let onVisibilityChanged: (Bool) -> Void
 
     init(hostViewController: UIViewController, onVisibilityChanged: @escaping (Bool) -> Void) {
@@ -35,11 +37,53 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     deinit {
-        close()
+        retryWorkItem?.cancel()
+        controlsHideTimer?.invalidate()
+        statusObserver?.invalidate()
+        if let obs = failObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        mediaLoader?.invalidate()
+    }
+
+    func applyFitMode(_ mode: String) {
+        let normalized: String
+        switch mode.lowercased() {
+        case "cover":
+            normalized = "cover"
+        case "fill":
+            normalized = "fill"
+        default:
+            normalized = "contain"
+        }
+        currentFitMode = normalized
+        playerViewController?.videoGravity = gravityForMode(normalized)
+        let title: String
+        switch normalized {
+        case "cover":
+            title = "Fill"
+        case "fill":
+            title = "Stretch"
+        default:
+            title = "Fit"
+        }
+        fitToggleButton?.setTitle(title, for: .normal)
+    }
+
+    private func gravityForMode(_ mode: String) -> AVLayerVideoGravity {
+        switch mode {
+        case "cover":
+            return .resizeAspectFill
+        case "fill":
+            return .resize
+        default:
+            return .resizeAspect
+        }
     }
 
     func open(urlString: String, headers: [String: String] = [:], startPositionSeconds: Double = 0) {
-        guard let originalURL = URL(string: urlString) else {
+        guard AdBlockerRules.isAllowedMediaURL(urlString),
+              let originalURL = URL(string: urlString) else {
             return
         }
         close()
@@ -68,6 +112,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             overlayContainerView = nil
         }
         topChromeBar = nil
+        fitToggleButton = nil
         onVisibilityChanged(false)
     }
 
@@ -139,6 +184,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 root.leadingAnchor.constraint(equalTo: hostVC.view.leadingAnchor),
                 root.trailingAnchor.constraint(equalTo: hostVC.view.trailingAnchor)
             ])
+            let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleOverlayTap))
+            tapRecognizer.cancelsTouchesInView = false
+            tapRecognizer.delegate = self
+            root.addGestureRecognizer(tapRecognizer)
             overlayContainerView = root
             container = root
         }
@@ -150,6 +199,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         pvc.canStartPictureInPictureAutomaticallyFromInline = true
         pvc.entersFullScreenWhenPlaybackBegins = false
         pvc.exitsFullScreenWhenPlaybackEnds = false
+        pvc.videoGravity = gravityForMode(currentFitMode)
         pvc.view.backgroundColor = .clear
         pvc.view.translatesAutoresizingMaskIntoConstraints = false
 
@@ -165,10 +215,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         playerViewController = pvc
 
         installTopChromeOverlay(in: container)
-        let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleOverlayTap))
-        tapRecognizer.cancelsTouchesInView = false
-        tapRecognizer.delegate = self
-        container.addGestureRecognizer(tapRecognizer)
+        applyFitMode(currentFitMode)
         scheduleControlsAutoHide()
 
         statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -218,6 +265,16 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         closeBtn.layer.cornerRadius = 18
         closeBtn.addTarget(self, action: #selector(handleCloseTapped), for: .touchUpInside)
 
+        let fitBtn = UIButton(type: .system)
+        fitBtn.translatesAutoresizingMaskIntoConstraints = false
+        fitBtn.setTitle("Fit", for: .normal)
+        fitBtn.tintColor = .white
+        fitBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        fitBtn.backgroundColor = UIColor(white: 0.08, alpha: 0.72)
+        fitBtn.layer.cornerRadius = 16
+        fitBtn.addTarget(self, action: #selector(handleFitCycleTapped), for: .touchUpInside)
+        fitToggleButton = fitBtn
+
         let routePicker = AVRoutePickerView()
         routePicker.translatesAutoresizingMaskIntoConstraints = false
         routePicker.tintColor = .white
@@ -227,6 +284,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         routePicker.prioritizesVideoDevices = true
 
         bar.addSubview(closeBtn)
+        bar.addSubview(fitBtn)
         bar.addSubview(routePicker)
         container.addSubview(bar)
 
@@ -244,7 +302,12 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             routePicker.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
             routePicker.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             routePicker.widthAnchor.constraint(equalToConstant: 36),
-            routePicker.heightAnchor.constraint(equalToConstant: 36)
+            routePicker.heightAnchor.constraint(equalToConstant: 36),
+
+            fitBtn.trailingAnchor.constraint(equalTo: routePicker.leadingAnchor, constant: -10),
+            fitBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            fitBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+            fitBtn.heightAnchor.constraint(equalToConstant: 32)
         ])
 
         topChromeBar = bar
@@ -252,6 +315,20 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
 
     @objc private func handleCloseTapped() {
         close()
+    }
+
+    @objc private func handleFitCycleTapped() {
+        let next: String
+        switch currentFitMode {
+        case "contain":
+            next = "cover"
+        case "cover":
+            next = "fill"
+        default:
+            next = "contain"
+        }
+        applyFitMode(next)
+        wakeTopChromeBar()
     }
 
     @objc private func handleOverlayTap() {

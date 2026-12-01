@@ -1,9 +1,48 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val resolvedVersionName = (
+    project.findProperty("APP_VERSION")?.toString()
+        ?: System.getenv("APP_VERSION")
+        ?: "1.0.3"
+    ).trim().ifEmpty { "1.0.3" }
+
+val resolvedVersionCode = (
+    project.findProperty("VERSION_NUM")?.toString()
+        ?: System.getenv("VERSION_NUM")
+        ?: "3"
+    ).trim().toIntOrNull()?.coerceAtLeast(1) ?: 3
+
+val releaseKeystorePath = (
+    project.findProperty("ANDROID_KEYSTORE_PATH")?.toString()
+        ?: System.getenv("ANDROID_KEYSTORE_PATH")
+        ?: ""
+    ).trim()
+val releaseKeystorePassword = (
+    project.findProperty("ANDROID_KEYSTORE_PASSWORD")?.toString()
+        ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        ?: ""
+    )
+val releaseKeyAlias = (
+    project.findProperty("ANDROID_KEY_ALIAS")?.toString()
+        ?: System.getenv("ANDROID_KEY_ALIAS")
+        ?: ""
+    ).trim()
+val releaseKeyPassword = (
+    project.findProperty("ANDROID_KEY_PASSWORD")?.toString()
+        ?: System.getenv("ANDROID_KEY_PASSWORD")
+        ?: ""
+    )
+val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    File(releaseKeystorePath).isFile &&
+    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
 
 android {
     namespace = "pk.cinejoy.tv"
@@ -13,12 +52,25 @@ android {
         applicationId = "pk.cinejoy.tv"
         minSdk = 22
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
     }
 
     buildFeatures {
         buildConfig = true
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = File(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
     }
 
     flavorDimensions += "platform"
@@ -27,11 +79,13 @@ android {
             dimension = "platform"
             applicationId = "pk.cinejoy.tv"
             buildConfigField("boolean", "IS_TV_PLATFORM", "true")
+            buildConfigField("String", "UPDATE_ASSET_NAME", "\"cinejoy-firestick.apk\"")
         }
         create("android") {
             dimension = "platform"
             applicationId = "pk.cinejoy.mobile"
             buildConfigField("boolean", "IS_TV_PLATFORM", "false")
+            buildConfigField("String", "UPDATE_ASSET_NAME", "\"cinejoy-android.apk\"")
         }
     }
 
@@ -49,13 +103,21 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -75,4 +137,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

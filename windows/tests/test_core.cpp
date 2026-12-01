@@ -1,0 +1,141 @@
+#include "../src/adblock.hpp"
+#include "../src/updater_core.hpp"
+#include "../src/web_scripts.hpp"
+
+#include <cstdlib>
+#include <cwchar>
+#include <iostream>
+#include <string>
+
+static void expect(bool cond, const char* msg) {
+    if (!cond) {
+        std::cerr << "FAIL: " << msg << "\n";
+        std::exit(1);
+    }
+}
+
+int main() {
+    using namespace cinejoy::adblock;
+    using namespace cinejoy::updater;
+
+    expect(isAllowedServiceHost("cinejoy.pk"), "cinejoy.pk allowed");
+    expect(isAllowedServiceHost("server2.wing.st"), "server2.wing.st allowed");
+    expect(isAllowedServiceHost("lists2.wing.st"), "lists2.wing.st allowed");
+    expect(isAllowedServiceHost("challenges.cloudflare.com"), "challenges.cloudflare.com allowed");
+    expect(isAllowedServiceHost("cloudflarecaptcha.com"), "cloudflarecaptcha.com allowed");
+    expect(isAllowedServiceHost("cdn.cloudflarecaptcha.com"), "cdn.cloudflarecaptcha.com allowed");
+    expect(isAllowedServiceHost("dnstest.dev"), "dnstest.dev allowed");
+    expect(isAllowedServiceHost("check.ddos-guard.net"), "check.ddos-guard.net allowed");
+    expect(!isAllowedServiceHost("a.wing.st"), "a.wing.st not allowed");
+    expect(isBlockedUrl("https://a.wing.st/ads.js"), "a.wing.st blocked");
+    expect(!isBlockedUrl("https://server2.wing.st/api/auth/register"), "auth register not blocked");
+    expect(isCineJoyHttpsUrl("https://cinejoy.pk/"), "https cinejoy valid");
+    expect(!isCineJoyHttpsUrl("http://cinejoy.pk/"), "http cinejoy rejected");
+
+    expect(isAllowedNavigationUrl("about:blank", true), "about:blank nav allowed");
+    expect(isAllowedNavigationUrl("https://cinejoy.pk/watch/1", true), "https cinejoy nav allowed");
+    expect(isAllowedNavigationUrl("https://challenges.cloudflare.com/turnstile", true), "https turnstile nav allowed");
+    expect(!isAllowedNavigationUrl("http://cinejoy.pk/", true), "http cinejoy nav rejected");
+    expect(!isAllowedNavigationUrl("https://a.wing.st/", true), "blocked host nav rejected");
+    expect(!isAllowedNavigationUrl("https://evil.example/", true), "unknown host nav rejected");
+
+    expect(hasExeExtensionCaseInsensitive("C:\\Apps\\cinejoy-windows.exe"), ".exe lowercase accepted");
+    expect(hasExeExtensionCaseInsensitive("C:\\Apps\\CINEJOY.EXE"), ".EXE uppercase accepted");
+    expect(hasExeExtensionCaseInsensitive("C:\\Apps\\CineJoy.Exe"), ".Exe mixed case accepted");
+    expect(!hasExeExtensionCaseInsensitive("C:\\Apps\\run.bat"), ".bat rejected");
+    expect(!hasExeExtensionCaseInsensitive("C:\\Apps\\cinejoy.exe.bak"), ".exe.bak rejected");
+
+    expect(
+        isCanonicalChildPath(
+            "C:\\Users\\Alice\\AppData\\Local\\CineJoy\\Updates\\cinejoy-v1.0.4.exe",
+            "c:/users/alice/appdata/local/cinejoy/updates"
+        ),
+        "canonical child inside updates dir accepted"
+    );
+    expect(
+        !isCanonicalChildPath(
+            "C:\\Users\\Alice\\AppData\\Local\\CineJoy\\UpdatesEvil\\cinejoy-v1.0.4.exe",
+            "C:\\Users\\Alice\\AppData\\Local\\CineJoy\\Updates"
+        ),
+        "sibling prefix dir rejected"
+    );
+    expect(
+        !isCanonicalChildPath(
+            "C:\\Windows\\System32\\cmd.exe",
+            "C:\\Users\\Alice\\AppData\\Local\\CineJoy\\Updates"
+        ),
+        "outside path rejected"
+    );
+
+    expect(isNewerVersion("v1.0.4", "1.0.3"), "v1.0.4 > 1.0.3");
+    expect(isNewerVersion("v1.1.0", "1.0.9"), "v1.1.0 > 1.0.9");
+    expect(!isNewerVersion("v1.0.3", "1.0.3"), "v1.0.3 not newer");
+    expect(!isNewerVersion("v1.0.4-alpha", "1.0.3"), "prerelease rejected");
+    expect(!isNewerVersion("1.0.4", "1.0.3"), "no v prefix rejected");
+
+    expect(isAllowedDownloadUrl("https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe"), "github allowed");
+    expect(isAllowedDownloadUrl("https://objects.githubusercontent.com/abc"), "objects allowed");
+    expect(isAllowedDownloadUrl("https://release-assets.githubusercontent.com/def"), "release-assets allowed");
+    expect(!isAllowedDownloadUrl("http://github.com/a"), "http rejected");
+    expect(!isAllowedDownloadUrl("https://attacker.test/a.exe"), "attacker host rejected");
+
+    std::string digestA(64, 'a');
+    std::string digestB(64, 'b');
+    auto sums = parseSha256Sums(digestA + "  cinejoy-windows.exe\n" + digestB + " *cinejoy-macos-arm64.zip\n");
+    expect(sums.size() == 2, "parsed 2 sums");
+    expect(constantTimeEquals(sums["cinejoy-windows.exe"], digestA), "windows sha matched");
+    expect(!constantTimeEquals(sums["cinejoy-windows.exe"], digestB), "different sha rejected");
+
+    std::string unicodeJson = R"JSON({"note": "Hello \u0041 \u2014 \uD83D\uDE80!"})JSON";
+    auto decodedNote = extractJsonStringField(unicodeJson, "note");
+    expect(decodedNote.has_value(), "unicode note extracted");
+    expect(*decodedNote == "Hello A \xE2\x80\x94 \xF0\x9F\x9A\x80!", "unicode BMP and surrogate pair decoded to UTF-8");
+
+    std::string releaseJson = R"JSON({
+        "tag_name": "v1.0.4",
+        "draft": false,
+        "prerelease": false,
+        "body": "### Added\n- Lightweight Windows app\n### Fixed\n- Auth retry on 502\n### Removed\n- Fullscreen button",
+        "assets": [
+            {"name": "cinejoy-windows.exe", "browser_download_url": "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/SHA256SUMS.txt"}
+        ]
+    })JSON";
+    expect(extractJsonBoolField(releaseJson, "draft") == false, "draft false");
+    expect(extractJsonBoolField(releaseJson, "prerelease") == false, "prerelease false");
+    expect(extractJsonStringField(releaseJson, "tag_name") == "v1.0.4", "tag_name extracted");
+    auto assets = extractReleaseAssetUrls(releaseJson, "cinejoy-windows.exe", "SHA256SUMS.txt");
+    expect(!assets.binaryUrl.empty(), "binary url extracted");
+    expect(!assets.checksumsUrl.empty(), "checksums url extracted");
+
+    auto notes = extractJsonStringField(releaseJson, "body").value_or("");
+    auto cl = parseShortChangelog(notes);
+    expect(cl.added.size() == 1 && cl.added[0] == "Lightweight Windows app", "added parsed");
+    expect(cl.fixed.size() == 1 && cl.fixed[0] == "Auth retry on 502", "fixed parsed");
+    expect(cl.removed.size() == 1 && cl.removed[0] == "Fullscreen button", "removed parsed");
+
+    auto bannerApply = buildBannerJson("1.0.4", cl, true);
+    expect(bannerApply.find("\"version\":\"1.0.4\"") != std::string::npos, "banner json version");
+    expect(bannerApply.find("\"mode\":\"apply\"") != std::string::npos, "banner json apply mode");
+    auto bannerDownload = buildBannerJson("1.0.4", cl, false);
+    expect(bannerDownload.find("\"mode\":\"download\"") != std::string::npos, "banner json download mode");
+
+    expect(!cinejoy::scripts::kDocumentStartScriptChunks.empty(), "script chunks non-empty");
+    for (const wchar_t* chunk : cinejoy::scripts::kDocumentStartScriptChunks) {
+        size_t wlen = std::wcslen(chunk);
+        expect(wlen > 0, "script chunk non-empty");
+        expect(wlen < 6000, "script chunk strictly under 6000 wchar_t");
+        expect(wlen * 2 < 12000, "script chunk strictly under 12000 UTF-16 bytes for MSVC C2026");
+    }
+
+    std::wstring scriptView = cinejoy::scripts::buildDocumentStartScript();
+    expect(scriptView.find(L"(function()") != std::wstring::npos, "script IIFE start present");
+    expect(scriptView.find(L"})();") != std::wstring::npos, "script IIFE end present");
+    expect(scriptView.find(L"XMLHttpRequest") == std::wstring::npos, "no XHR replacement");
+    expect(scriptView.find(L"__cinejoyShowUpdateBanner") != std::wstring::npos, "update banner present");
+    expect(scriptView.find(L"applyVideoFitMode") != std::wstring::npos, "video fit mode present");
+    expect(scriptView.find(L"isAuthRetryUrl") != std::wstring::npos, "auth retry helper present");
+
+    std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
+    return 0;
+}

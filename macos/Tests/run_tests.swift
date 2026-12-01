@@ -1,0 +1,121 @@
+import Foundation
+
+func assertTrue(_ cond: @autoclosure () -> Bool, _ msg: String) {
+    if !cond() {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+func assertEqual<T: Equatable>(_ a: T, _ b: T, _ msg: String) {
+    if a != b {
+        fputs("FAIL: \(msg) (got \(a), expected \(b))\n", stderr)
+        exit(1)
+    }
+}
+
+func createMockAppBundle(at appURL: URL, bundleId: String) throws {
+    let fm = FileManager.default
+    let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+    try fm.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+    let plist: [String: Any] = ["CFBundleIdentifier": bundleId]
+    let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+}
+
+@main
+enum MacTestRunner {
+    static func main() throws {
+        assertTrue(AdBlockerRules.isAllowedServiceHost("cinejoy.pk"), "cinejoy.pk allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("server2.wing.st"), "server2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("lists2.wing.st"), "lists2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("challenges.cloudflare.com"), "challenges.cloudflare.com allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("cloudflarecaptcha.com"), "cloudflarecaptcha.com allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("sub.cloudflarecaptcha.com"), "sub.cloudflarecaptcha.com allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("dnstest.dev"), "dnstest.dev allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("check.ddos-guard.net"), "check.ddos-guard.net allowed")
+        assertTrue(!AdBlockerRules.isAllowedServiceHost("a.wing.st"), "a.wing.st not allowed")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://a.wing.st/ad.js")), "a.wing.st blocked")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://server2.wing.st/api/auth/login")), "auth login not blocked")
+        assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/watch/1")), "cinejoy https valid")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "http://cinejoy.pk/")), "cinejoy http rejected")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://evil.cinejoy.pk.attacker.com/")), "spoof host rejected")
+
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:blank"), isMainFrame: true), "about:blank allowed")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cinejoy.pk/"), isMainFrame: true), "https cinejoy nav allowed")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: true), "https turnstile nav allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cinejoy.pk/"), isMainFrame: true), "http cinejoy nav rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://evil.example/"), isMainFrame: true), "unknown host nav rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cdn.example/frame"), isMainFrame: false), "http subframe rejected")
+
+        let rulesJSON = AdBlockerRules.buildContentRuleListJSON()
+        assertTrue(rulesJSON != nil, "content rule list JSON builds")
+        let rulesData = rulesJSON!.data(using: .utf8)!
+        let parsedRules = try JSONSerialization.jsonObject(with: rulesData) as! [[String: Any]]
+        assertTrue(parsedRules.count > 60, "rules populated")
+        for rule in parsedRules {
+            let trigger = rule["trigger"] as? [String: Any]
+            assertTrue(trigger?["unless-domain"] == nil, "no unless-domain disabling block rules on cinejoy.pk")
+        }
+        let ignoreRules = parsedRules.filter { ($0["action"] as? [String: Any])?["type"] as? String == "ignore-previous-rules" }
+        assertTrue(ignoreRules.count == 8, "8 ignore-previous-rules allowlist entries")
+
+        assertTrue(GitHubUpdater.isNewerVersion(tag: "v1.0.4", currentVersion: "1.0.3"), "v1.0.4 > 1.0.3")
+        assertTrue(!GitHubUpdater.isNewerVersion(tag: "v1.0.3", currentVersion: "1.0.3"), "v1.0.3 not > 1.0.3")
+        assertTrue(!GitHubUpdater.isNewerVersion(tag: "v1.0.4-rc1", currentVersion: "1.0.3"), "prerelease tag rejected")
+        assertTrue(!GitHubUpdater.isNewerVersion(tag: "1.0.4", currentVersion: "1.0.3"), "missing v prefix rejected")
+
+        assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-macos-arm64.zip")!), "github.com allowed")
+        assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/file")!), "objects.githubusercontent.com allowed")
+        assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://release-assets.githubusercontent.com/file")!), "release-assets.githubusercontent.com allowed")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "http://github.com/file")!), "http rejected")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://evil.example/file")!), "evil host rejected")
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cinejoy-mac-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        let updatesRoot = tmpRoot.appendingPathComponent("Updates", isDirectory: true)
+        let stagedApp = updatesRoot.appendingPathComponent("1.0.4/extracted/CineJoy.app", isDirectory: true)
+        let outsideApp = tmpRoot.appendingPathComponent("Outside/CineJoy.app", isDirectory: true)
+        let targetApp = tmpRoot.appendingPathComponent("Apps/CineJoy.app", isDirectory: true)
+        let wrongNameApp = tmpRoot.appendingPathComponent("Apps/Other.app", isDirectory: true)
+        let wrongIdApp = tmpRoot.appendingPathComponent("WrongId/CineJoy.app", isDirectory: true)
+
+        try createMockAppBundle(at: stagedApp, bundleId: "pk.cinejoy.macos")
+        try createMockAppBundle(at: outsideApp, bundleId: "pk.cinejoy.macos")
+        try createMockAppBundle(at: targetApp, bundleId: "pk.cinejoy.macos")
+        try createMockAppBundle(at: wrongNameApp, bundleId: "pk.cinejoy.macos")
+        try createMockAppBundle(at: wrongIdApp, bundleId: "com.example.other")
+
+        assertTrue(GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: targetApp, updatesRootURL: updatesRoot), "valid staged -> target passes")
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: outsideApp, targetURL: targetApp, updatesRootURL: updatesRoot), "source outside updates root rejected")
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: wrongNameApp, updatesRootURL: updatesRoot), "non-CineJoy.app target rejected")
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: wrongIdApp, updatesRootURL: updatesRoot), "mismatched bundle id rejected")
+        assertTrue(!GitHubUpdater.isTargetBundleWritable(URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/CineJoy.app")), "AppTranslocation rejected")
+
+        let symTarget = tmpRoot.appendingPathComponent("SymApps/CineJoy.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: symTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symTarget, withDestinationURL: targetApp)
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: symTarget, updatesRootURL: updatesRoot), "symlink target rejected")
+
+        let escapingLink = stagedApp.appendingPathComponent("Contents/escape")
+        try FileManager.default.createSymbolicLink(at: escapingLink, withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: targetApp, updatesRootURL: updatesRoot), "escaping symlink inside staged bundle rejected")
+
+        let tmpFile = tmpRoot.appendingPathComponent("payload.bin")
+        try "cinejoy-sha-test".data(using: .utf8)!.write(to: tmpFile)
+        let computed = GitHubUpdater.sha256Hex(fileURL: tmpFile)
+        let otherHash = "9f7d6760c3041c0d1f7f03923e8f06253b6db0bb7b8f91009911420389f53d21"
+        assertTrue(computed != nil && computed!.count == 64, "sha256 computed")
+        let parsedSums = GitHubUpdater.parseSha256Sums("\(computed!)  cinejoy-macos-arm64.zip\n\(otherHash) *cinejoy-windows.exe\n")
+        assertEqual(parsedSums["cinejoy-macos-arm64.zip"] ?? "", computed!, "parsed macos sha")
+        assertTrue(GitHubUpdater.constantTimeEquals(computed!, parsedSums["cinejoy-macos-arm64.zip"]!), "constant-time match")
+        assertTrue(!GitHubUpdater.constantTimeEquals(computed!, otherHash), "constant-time mismatch")
+
+        let cl = GitHubUpdater.parseShortChangelog("### Added\n- Native macOS arm64 app\n### Fixed\n- Turnstile signup\n### Removed\n- Fullscreen toggle\n")
+        assertEqual(cl.added, ["Native macOS arm64 app"], "changelog added")
+        assertEqual(cl.fixed, ["Turnstile signup"], "changelog fixed")
+        assertEqual(cl.removed, ["Fullscreen toggle"], "changelog removed")
+
+        print("ALL MACOS SWIFT TESTS PASSED")
+    }
+}

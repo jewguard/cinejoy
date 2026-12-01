@@ -1,0 +1,189 @@
+package pk.cinejoy.tv
+
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Message
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import java.util.Locale
+
+class CineJoyWebChromeClient(
+    private val context: Context,
+    private val derivedUserAgent: String
+) : WebChromeClient() {
+
+    private var activePopupDialog: Dialog? = null
+    private var activePopupWebView: WebView? = null
+
+    private val defaultPosterBitmap: Bitmap by lazy {
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.BLACK)
+        }
+    }
+
+    override fun getDefaultVideoPoster(): Bitmap = defaultPosterBitmap
+
+    override fun onCreateWindow(
+        view: WebView?,
+        isDialog: Boolean,
+        isUserGesture: Boolean,
+        resultMsg: Message?
+    ): Boolean {
+        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+        val hitUrl = view?.hitTestResult?.extra
+        if (!hitUrl.isNullOrBlank() && hitUrl != "about:blank") {
+            val uri = Uri.parse(hitUrl)
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
+            if (scheme != "https" ||
+                AdBlockerFilter.isBlocked(uri) ||
+                !AdBlockerFilter.isAllowedServiceHost(uri.host)
+            ) {
+                return false
+            }
+        }
+
+        dismissPopup()
+
+        val popupWebView = WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.rgb(5, 5, 5))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.userAgentString = derivedUserAgent
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportMultipleWindows(false)
+            settings.javaScriptCanOpenWindowsAutomatically = false
+        }
+
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(popupWebView, true)
+        } catch (_: Throwable) {
+        }
+
+        val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dialog.setContentView(popupWebView)
+        dialog.setOnDismissListener {
+            try {
+                CookieManager.getInstance().flush()
+            } catch (_: Throwable) {
+            }
+            if (activePopupDialog === dialog) {
+                destroyPopupWebView()
+                activePopupDialog = null
+            }
+        }
+
+        popupWebView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                popup: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val reqUrl = request?.url ?: return null
+                if (AdBlockerFilter.isBlocked(reqUrl)) {
+                    return AdBlockerFilter.createEmptyResponse()
+                }
+                return null
+            }
+
+            override fun shouldOverrideUrlLoading(
+                popup: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return true
+                if (uri.toString() == "about:blank") {
+                    return false
+                }
+                val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
+                if (scheme != "https" ||
+                    AdBlockerFilter.isBlocked(uri) ||
+                    !AdBlockerFilter.isAllowedServiceHost(uri.host)
+                ) {
+                    dismissPopup()
+                    return true
+                }
+                return false
+            }
+
+            override fun onReceivedSslError(
+                popup: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                handler?.cancel()
+                dismissPopup()
+            }
+
+            override fun onPageFinished(popup: WebView?, url: String?) {
+                super.onPageFinished(popup, url)
+                try {
+                    CookieManager.getInstance().flush()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        popupWebView.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView?) {
+                dismissPopup()
+            }
+        }
+
+        activePopupWebView = popupWebView
+        activePopupDialog = dialog
+        dialog.show()
+
+        transport.webView = popupWebView
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    fun dismissPopup() {
+        val dlg = activePopupDialog
+        activePopupDialog = null
+        try {
+            if (dlg != null && dlg.isShowing) {
+                dlg.dismiss()
+            }
+        } catch (_: Throwable) {
+        }
+        destroyPopupWebView()
+    }
+
+    private fun destroyPopupWebView() {
+        val popup = activePopupWebView ?: return
+        activePopupWebView = null
+        try {
+            popup.stopLoading()
+            popup.webChromeClient = null
+            popup.webViewClient = WebViewClient()
+            popup.loadUrl("about:blank")
+            (popup.parent as? ViewGroup)?.removeView(popup)
+            popup.removeAllViews()
+            popup.destroy()
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+        return true
+    }
+}
