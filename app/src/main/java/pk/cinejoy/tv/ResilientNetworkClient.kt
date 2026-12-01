@@ -20,9 +20,9 @@ import kotlin.random.Random
 @OptIn(UnstableApi::class)
 object ResilientNetworkClient {
 
-    private const val MAX_RETRIES = 5
+    private const val MAX_RETRIES = 2
     private const val BASE_BACKOFF_MS = 300L
-    private const val MAX_BACKOFF_MS = 4800L
+    private const val MAX_BACKOFF_MS = 2400L
 
     private val mediaFragments = arrayOf(
         ".m3u8",
@@ -105,7 +105,7 @@ object ResilientNetworkClient {
 
     class ResilientLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
         override fun getMinimumLoadableRetryCount(dataType: Int): Int {
-            return 8
+            return 3
         }
 
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -119,8 +119,8 @@ object ResilientNetworkClient {
                     return C.TIME_UNSET
                 }
             }
-            val exponent = min(maxOf(loadErrorInfo.errorCount - 1, 0), 4)
-            return min(1000L * (1L shl exponent), 16000L)
+            val exponent = min(maxOf(loadErrorInfo.errorCount - 1, 0), 3)
+            return min(800L * (1L shl exponent), 6400L)
         }
     }
 

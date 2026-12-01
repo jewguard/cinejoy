@@ -82,6 +82,20 @@ enum AdBlockerRules {
         ".srt"
     ]
 
+    static let allowedServiceExactHosts: [String] = [
+        "server2.wing.st",
+        "lists2.wing.st",
+        "dnstest.dev",
+        "check.ddos-guard.net"
+    ]
+
+    static let allowedServiceSuffixHosts: [String] = [
+        "cinejoy.pk",
+        "challenges.cloudflare.com",
+        "cloudflarecaptcha.com",
+        "tmdb.org"
+    ]
+
     static func isCineJoyHost(_ host: String?) -> Bool {
         guard let host = host, !host.isEmpty else {
             return false
@@ -95,13 +109,55 @@ enum AdBlockerRules {
             return false
         }
         let normalized = host.lowercased()
-        return isCineJoyHost(normalized) ||
-            normalized == "server2.wing.st" ||
-            normalized == "lists2.wing.st" ||
-            normalized == "challenges.cloudflare.com" ||
-            normalized.hasSuffix(".challenges.cloudflare.com") ||
-            normalized == "tmdb.org" ||
-            normalized.hasSuffix(".tmdb.org")
+        if normalized == "a.wing.st" || normalized.hasSuffix(".a.wing.st") {
+            return false
+        }
+        if allowedServiceExactHosts.contains(normalized) {
+            return true
+        }
+        for base in allowedServiceSuffixHosts {
+            if normalized == base || normalized.hasSuffix("." + base) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func isCineJoyHttpsURL(_ url: URL?) -> Bool {
+        guard let url = url,
+              url.scheme?.lowercased() == "https",
+              isCineJoyHost(url.host) else {
+            return false
+        }
+        return true
+    }
+
+    static func isAllowedNavigationURL(_ url: URL?, isMainFrame: Bool) -> Bool {
+        guard let url = url else {
+            return false
+        }
+        if url.absoluteString == "about:blank" {
+            return true
+        }
+        guard url.scheme?.lowercased() == "https",
+              !isBlocked(url) else {
+            return false
+        }
+        if isMainFrame {
+            return isAllowedServiceHost(url.host)
+        }
+        return true
+    }
+
+    static func isAllowedMediaURL(_ urlString: String) -> Bool {
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty,
+              !isBlocked(url) else {
+            return false
+        }
+        return true
     }
 
     static func isBlocked(_ url: URL?) -> Bool {
@@ -125,15 +181,13 @@ enum AdBlockerRules {
         return false
     }
 
-    static func compileContentRuleList(completion: @escaping (WKContentRuleList?) -> Void) {
+    static func buildContentRuleListJSON() -> String? {
         var rules: [[String: Any]] = []
-        let allowDomains = ["*cinejoy.pk", "*tmdb.org", "server2.wing.st", "lists2.wing.st", "challenges.cloudflare.com", "*challenges.cloudflare.com"]
         for domain in blockedHosts.sorted() {
             let escaped = NSRegularExpression.escapedPattern(for: domain)
             let rule: [String: Any] = [
                 "trigger": [
-                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "(/|$)",
-                    "unless-domain": allowDomains
+                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
                 ],
                 "action": [
                     "type": "block"
@@ -145,8 +199,7 @@ enum AdBlockerRules {
             let escaped = NSRegularExpression.escapedPattern(for: fragment)
             let rule: [String: Any] = [
                 "trigger": [
-                    "url-filter": escaped,
-                    "unless-domain": allowDomains
+                    "url-filter": escaped
                 ],
                 "action": [
                     "type": "block"
@@ -154,19 +207,53 @@ enum AdBlockerRules {
             ]
             rules.append(rule)
         }
-        guard let jsonData = try? JSONSerialization.data(withJSONObject: rules, options: []),
-              let jsonString = String(data: jsonData, encoding: .utf8) else {
+        for exact in allowedServiceExactHosts {
+            let escaped = NSRegularExpression.escapedPattern(for: exact)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": "^https?://" + escaped + "([/:?#]|$)"
+                ],
+                "action": [
+                    "type": "ignore-previous-rules"
+                ]
+            ]
+            rules.append(rule)
+        }
+        for base in allowedServiceSuffixHosts {
+            let escaped = NSRegularExpression.escapedPattern(for: base)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
+                ],
+                "action": [
+                    "type": "ignore-previous-rules"
+                ]
+            ]
+            rules.append(rule)
+        }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: rules, options: []) else {
+            return nil
+        }
+        return String(data: jsonData, encoding: .utf8)
+    }
+
+    static func compileContentRuleList(completion: @escaping (WKContentRuleList?) -> Void) {
+        guard let jsonString = buildContentRuleListJSON() else {
             DispatchQueue.main.async {
                 completion(nil)
             }
             return
         }
         WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "cinejoy-adblock-rules-v2",
+            forIdentifier: "cinejoy-adblock-rules-v3",
             encodedContentRuleList: jsonString
-        ) { list, _ in
+        ) { list, error in
             DispatchQueue.main.async {
-                completion(list)
+                if error != nil {
+                    completion(nil)
+                } else {
+                    completion(list)
+                }
             }
         }
     }

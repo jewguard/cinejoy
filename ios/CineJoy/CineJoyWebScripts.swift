@@ -4,6 +4,10 @@ enum CineJoyWebScripts {
 
     static let documentStartSource = """
 (function() {
+    if (window !== window.top) {
+        return;
+    }
+
     function isMediaRetryUrl(url) {
         if (!url) {
             return false;
@@ -18,11 +22,13 @@ enum CineJoyWebScripts {
         return false;
     }
 
-    function isLoginAuthUrl(url) {
+    function isAuthRetryUrl(url) {
         if (!url) {
             return false;
         }
-        return String(url).toLowerCase().indexOf("/api/auth/login") !== -1;
+        var lower = String(url).toLowerCase();
+        return lower.indexOf("https://server2.wing.st/api/auth/login") === 0 ||
+            lower.indexOf("https://server2.wing.st/api/auth/register") === 0;
     }
 
     function isTransientRetryStatus(status) {
@@ -38,277 +44,127 @@ enum CineJoyWebScripts {
         return base + Math.floor(Math.random() * 100);
     }
 
+    function createAbortError() {
+        try {
+            return new DOMException("The operation was aborted.", "AbortError");
+        } catch (e) {
+            var err = new Error("The operation was aborted.");
+            err.name = "AbortError";
+            return err;
+        }
+    }
+
+    function showAuthServerNotice(message) {
+        try {
+            var host = document.querySelector(".login-backdrop");
+            if (!host) {
+                return;
+            }
+            var card = host.querySelector("form") || host.firstElementChild || host;
+            var existing = document.getElementById("cinejoy-auth-status-notice");
+            if (!message) {
+                if (existing && existing.parentNode) {
+                    existing.parentNode.removeChild(existing);
+                }
+                return;
+            }
+            if (!existing) {
+                existing = document.createElement("div");
+                existing.id = "cinejoy-auth-status-notice";
+                existing.setAttribute("role", "status");
+                existing.style.cssText = "margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.38);color:rgb(254,243,199);font-size:13px;line-height:1.4;text-align:center;";
+                card.appendChild(existing);
+            }
+            existing.textContent = message;
+        } catch (e) {}
+    }
+
+    function disableFullscreenApis() {
+        try {
+            var noopPromise = function() { return Promise.resolve(); };
+            if (typeof Element !== "undefined" && Element.prototype) {
+                try { Element.prototype.requestFullscreen = noopPromise; } catch (e1) {}
+                try { Element.prototype.webkitRequestFullscreen = noopPromise; } catch (e2) {}
+                try { Element.prototype.webkitEnterFullscreen = function() {}; } catch (e3) {}
+            }
+            if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype) {
+                try { HTMLVideoElement.prototype.webkitEnterFullscreen = function() {}; } catch (e4) {}
+                try { HTMLVideoElement.prototype.webkitRequestFullscreen = noopPromise; } catch (e5) {}
+            }
+        } catch (e) {}
+    }
+
+    disableFullscreenApis();
+
     if (!window.__cinejoyNetInstalled) {
         window.__cinejoyNetInstalled = true;
 
         if (typeof window.fetch === "function") {
             var origFetch = window.fetch.bind(window);
             window.fetch = function(input, init) {
+                var isReqObj = (typeof Request !== "undefined") && (input instanceof Request);
                 var url = (typeof input === "string") ? input : (input && input.url ? input.url : "");
                 var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
                 var mediaRetry = isMediaRetryUrl(url) && (method === "GET" || method === "HEAD");
-                var authLoginRetry = isLoginAuthUrl(url) && method === "POST";
-                if (!mediaRetry && !authLoginRetry) {
+                var authRetry = isAuthRetryUrl(url) && method === "POST";
+                if (!mediaRetry && !authRetry) {
                     return origFetch(input, init);
                 }
-                var maxRetries = mediaRetry ? 3 : 1;
+                var maxRetries = mediaRetry ? 3 : 2;
                 var signal = (init && init.signal) ? init.signal : (input && input.signal ? input.signal : null);
 
                 function execAttempt(attempt) {
                     if (signal && signal.aborted) {
-                        return origFetch(input, init);
+                        return Promise.reject(createAbortError());
                     }
-                    return origFetch(input, init).then(function(response) {
-                        var shouldRetry = mediaRetry ? isTransientRetryStatus(response.status) : isGatewayRetryStatus(response.status);
+                    var reqInput = input;
+                    if (isReqObj && typeof input.clone === "function") {
+                        try {
+                            reqInput = input.clone();
+                        } catch (eClone) {
+                            reqInput = input;
+                        }
+                    }
+                    return origFetch(reqInput, init).then(function(response) {
+                        if (authRetry && response && response.ok) {
+                            showAuthServerNotice("");
+                        }
+                        var shouldRetry = mediaRetry
+                            ? isTransientRetryStatus(response.status)
+                            : isGatewayRetryStatus(response.status);
                         if (shouldRetry && attempt < maxRetries) {
                             return new Promise(function(resolve, reject) {
-                                var delay = mediaRetry ? computeBackoffDelay(attempt) : 800;
+                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
                                 setTimeout(function() {
                                     execAttempt(attempt + 1).then(resolve, reject);
                                 }, delay);
                             });
                         }
+                        if (authRetry && isGatewayRetryStatus(response.status)) {
+                            showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
+                        }
                         return response;
                     }, function(err) {
-                        if ((signal && signal.aborted) || attempt >= maxRetries || !mediaRetry) {
+                        if (signal && signal.aborted) {
                             throw err;
                         }
-                        return new Promise(function(resolve, reject) {
-                            var delay = computeBackoffDelay(attempt);
-                            setTimeout(function() {
-                                execAttempt(attempt + 1).then(resolve, reject);
-                            }, delay);
-                        });
+                        if (attempt < maxRetries) {
+                            return new Promise(function(resolve, reject) {
+                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
+                                setTimeout(function() {
+                                    execAttempt(attempt + 1).then(resolve, reject);
+                                }, delay);
+                            });
+                        }
+                        if (authRetry) {
+                            showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
+                        }
+                        throw err;
                     });
                 }
 
                 return execAttempt(0);
             };
-        }
-
-        if (typeof window.XMLHttpRequest === "function") {
-            var OrigXHR = window.XMLHttpRequest;
-            var WrappedXHR = function() {
-                var self = this;
-                var real = new OrigXHR();
-                var openArgs = null;
-                var storedHeaders = [];
-                var sendBody = null;
-                var aborted = false;
-                var attempt = 0;
-                var retryTimer = null;
-                var listeners = {};
-                var propHandlers = {};
-                var currentResponseType = "";
-                var currentTimeout = 0;
-                var currentWithCredentials = false;
-                var currentMimeType = null;
-
-                function shouldRetryRequest() {
-                    if (!openArgs || openArgs.length < 2) {
-                        return false;
-                    }
-                    var url = String(openArgs[1] || "");
-                    var isAsync = openArgs.length < 3 ? true : (openArgs[2] !== false);
-                    return isAsync && isMediaRetryUrl(url);
-                }
-
-                function emitEvent(type, evt) {
-                    var fn = propHandlers["on" + type];
-                    if (typeof fn === "function") {
-                        try { fn.call(self, evt); } catch (e) {}
-                    }
-                    var list = listeners[type];
-                    if (list && list.length > 0) {
-                        var copy = list.slice();
-                        for (var i = 0; i < copy.length; i++) {
-                            var entry = copy[i];
-                            try {
-                                if (typeof entry.fn === "function") {
-                                    entry.fn.call(self, evt);
-                                } else if (entry.fn && typeof entry.fn.handleEvent === "function") {
-                                    entry.fn.handleEvent(evt);
-                                }
-                            } catch (e2) {}
-                        }
-                    }
-                }
-
-                function scheduleRetry(fallbackEventType, evt) {
-                    if (aborted || !shouldRetryRequest() || attempt >= 3) {
-                        emitEvent("readystatechange", evt);
-                        emitEvent(fallbackEventType, evt);
-                        if (fallbackEventType !== "loadend") {
-                            emitEvent("loadend", evt);
-                        }
-                        return true;
-                    }
-                    var delay = computeBackoffDelay(attempt);
-                    attempt++;
-                    retryTimer = setTimeout(function() {
-                        retryTimer = null;
-                        if (aborted) {
-                            return;
-                        }
-                        real = new OrigXHR();
-                        attachRealHandlers(real);
-                        real.open.apply(real, openArgs);
-                        real.responseType = currentResponseType;
-                        real.timeout = currentTimeout;
-                        real.withCredentials = currentWithCredentials;
-                        if (currentMimeType) {
-                            try { real.overrideMimeType(currentMimeType); } catch (eMime) {}
-                        }
-                        for (var h = 0; h < storedHeaders.length; h++) {
-                            try {
-                                real.setRequestHeader(storedHeaders[h][0], storedHeaders[h][1]);
-                            } catch (eHdr) {}
-                        }
-                        real.send(sendBody);
-                    }, delay);
-                    return false;
-                }
-
-                function attachRealHandlers(target) {
-                    var retryPending = false;
-                    target.onreadystatechange = function(evt) {
-                        if (aborted) { return; }
-                        if (target.readyState === 4 && shouldRetryRequest() && isTransientRetryStatus(target.status) && attempt < 3) {
-                            retryPending = true;
-                            return;
-                        }
-                        if (!retryPending) {
-                            emitEvent("readystatechange", evt);
-                        }
-                    };
-                    target.onload = function(evt) {
-                        if (aborted) { return; }
-                        if (shouldRetryRequest() && isTransientRetryStatus(target.status) && attempt < 3) {
-                            retryPending = true;
-                            scheduleRetry("load", evt);
-                            return;
-                        }
-                        emitEvent("load", evt);
-                    };
-                    target.onerror = function(evt) {
-                        if (aborted) { return; }
-                        if (shouldRetryRequest() && attempt < 3) {
-                            retryPending = true;
-                            scheduleRetry("error", evt);
-                            return;
-                        }
-                        emitEvent("error", evt);
-                    };
-                    target.ontimeout = function(evt) {
-                        if (aborted) { return; }
-                        if (shouldRetryRequest() && attempt < 3) {
-                            retryPending = true;
-                            scheduleRetry("timeout", evt);
-                            return;
-                        }
-                        emitEvent("timeout", evt);
-                    };
-                    target.onabort = function(evt) { emitEvent("abort", evt); };
-                    target.onprogress = function(evt) { if (!retryPending) { emitEvent("progress", evt); } };
-                    target.onloadstart = function(evt) { if (attempt === 0) { emitEvent("loadstart", evt); } };
-                    target.onloadend = function(evt) { if (!retryPending) { emitEvent("loadend", evt); } };
-                }
-
-                attachRealHandlers(real);
-
-                this.open = function() {
-                    openArgs = Array.prototype.slice.call(arguments);
-                    storedHeaders = [];
-                    aborted = false;
-                    attempt = 0;
-                    if (retryTimer) {
-                        clearTimeout(retryTimer);
-                        retryTimer = null;
-                    }
-                    return real.open.apply(real, openArgs);
-                };
-                this.setRequestHeader = function(name, value) {
-                    storedHeaders.push([name, value]);
-                    return real.setRequestHeader(name, value);
-                };
-                this.send = function(body) {
-                    sendBody = body;
-                    aborted = false;
-                    return real.send(body);
-                };
-                this.abort = function() {
-                    aborted = true;
-                    if (retryTimer) {
-                        clearTimeout(retryTimer);
-                        retryTimer = null;
-                    }
-                    return real.abort();
-                };
-                this.getResponseHeader = function(name) { return real.getResponseHeader(name); };
-                this.getAllResponseHeaders = function() { return real.getAllResponseHeaders(); };
-                this.overrideMimeType = function(mime) {
-                    currentMimeType = mime;
-                    return real.overrideMimeType(mime);
-                };
-                this.dispatchEvent = function(evt) {
-                    return real.dispatchEvent(evt);
-                };
-                this.addEventListener = function(type, fn, opts) {
-                    if (!listeners[type]) { listeners[type] = []; }
-                    for (var i = 0; i < listeners[type].length; i++) {
-                        if (listeners[type][i].fn === fn) { return; }
-                    }
-                    listeners[type].push({ fn: fn, opts: opts });
-                };
-                this.removeEventListener = function(type, fn) {
-                    var list = listeners[type];
-                    if (!list) { return; }
-                    for (var i = list.length - 1; i >= 0; i--) {
-                        if (list[i].fn === fn) { list.splice(i, 1); }
-                    }
-                };
-
-                Object.defineProperties(this, {
-                    readyState: { get: function() { return real.readyState; } },
-                    status: { get: function() { return real.status; } },
-                    statusText: { get: function() { return real.statusText; } },
-                    response: { get: function() { return real.response; } },
-                    responseText: { get: function() { return real.responseText; } },
-                    responseXML: { get: function() { return real.responseXML; } },
-                    responseURL: { get: function() { return real.responseURL; } },
-                    upload: { get: function() { return real.upload; } },
-                    responseType: {
-                        get: function() { return currentResponseType; },
-                        set: function(v) { currentResponseType = v; real.responseType = v; }
-                    },
-                    timeout: {
-                        get: function() { return currentTimeout; },
-                        set: function(v) { currentTimeout = v; real.timeout = v; }
-                    },
-                    withCredentials: {
-                        get: function() { return currentWithCredentials; },
-                        set: function(v) { currentWithCredentials = !!v; real.withCredentials = !!v; }
-                    }
-                });
-
-                var events = ["readystatechange", "load", "error", "timeout", "abort", "progress", "loadstart", "loadend"];
-                for (var ei = 0; ei < events.length; ei++) {
-                    (function(evName) {
-                        var propName = "on" + evName;
-                        Object.defineProperty(self, propName, {
-                            get: function() { return propHandlers[propName] || null; },
-                            set: function(v) { propHandlers[propName] = v; }
-                        });
-                    })(events[ei]);
-                }
-            };
-            WrappedXHR.UNSENT = OrigXHR.UNSENT;
-            WrappedXHR.OPENED = OrigXHR.OPENED;
-            WrappedXHR.HEADERS_RECEIVED = OrigXHR.HEADERS_RECEIVED;
-            WrappedXHR.LOADING = OrigXHR.LOADING;
-            WrappedXHR.DONE = OrigXHR.DONE;
-            WrappedXHR.prototype = OrigXHR.prototype;
-            window.XMLHttpRequest = WrappedXHR;
         }
     }
 
@@ -396,6 +252,9 @@ enum CineJoyWebScripts {
 
     static let documentEndSource = """
 (function() {
+    if (window !== window.top) {
+        return;
+    }
     if (window.__cinejoyIosController && window.__cinejoyIosController.initialized) {
         window.__cinejoyIosController.refresh();
         return;
@@ -434,6 +293,9 @@ enum CineJoyWebScripts {
             "html, body { background-color: rgb(5, 5, 5) !important; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }" +
             "button, a, input, textarea, select { touch-action: manipulation; }" +
             "input, textarea, select { font-size: 16px !important; }" +
+            ".login-backdrop { overflow-y: auto !important; -webkit-overflow-scrolling: touch !important; align-items: flex-start !important; padding-top: max(20px, env(safe-area-inset-top, 20px)) !important; }" +
+            "button[aria-label*='fullscreen' i], button[aria-label*='full screen' i], button[title*='fullscreen' i], button[title*='full screen' i] { display: none !important; visibility: hidden !important; pointer-events: none !important; }" +
+            "html." + WATCH_CLASS + " .player-root { position: fixed !important; inset: 0 !important; width: 100dvw !important; height: 100dvh !important; max-width: 100dvw !important; max-height: 100dvh !important; overflow: hidden !important; }" +
             "[data-cj-hud-chrome='1'] { transition: opacity 180ms ease !important; }" +
             "html." + WATCH_CLASS + "." + HUD_HIDDEN_CLASS + " [data-cj-hud-chrome='1'] { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }";
         var target = document.head || document.documentElement;
@@ -441,6 +303,177 @@ enum CineJoyWebScripts {
             target.appendChild(style);
         }
     }
+
+    function postBridgeMessage(payload) {
+        try {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cinejoyNative) {
+                window.webkit.messageHandlers.cinejoyNative.postMessage(payload);
+            }
+        } catch (e) {}
+    }
+
+    function applyVideoFitMode(vid) {
+        if (!vid) {
+            return;
+        }
+        var mode = "";
+        if (vid.classList && vid.classList.contains("object-cover")) {
+            mode = "cover";
+        } else if (vid.classList && vid.classList.contains("object-fill")) {
+            mode = "fill";
+        } else if (vid.classList && vid.classList.contains("object-contain")) {
+            mode = "contain";
+        }
+        if (!mode) {
+            try {
+                var rawSettings = localStorage.getItem("cinejoy_settings");
+                var parsed = rawSettings ? JSON.parse(rawSettings) : null;
+                if (parsed && typeof parsed.videoFitMode === "string") {
+                    mode = parsed.videoFitMode.toLowerCase();
+                }
+            } catch (e) {}
+        }
+        if (mode !== "cover" && mode !== "fill") {
+            mode = "contain";
+        }
+        postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
+
+        vid.style.setProperty("width", "100%", "important");
+        vid.style.setProperty("height", "100%", "important");
+        if (mode === "cover") {
+            var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+            var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+            var nw = vid.videoWidth || 0;
+            var nh = vid.videoHeight || 0;
+            if (vw > 0 && vh > 0 && nw > 0 && nh > 0) {
+                var screenRatio = vw / vh;
+                var videoRatio = nw / nh;
+                var scale = Math.max(screenRatio / videoRatio, videoRatio / screenRatio);
+                scale = Math.max(1, Math.min(3, scale));
+                vid.style.setProperty("object-fit", "contain", "important");
+                vid.style.setProperty("transform-origin", "center center", "important");
+                vid.style.setProperty("transform", "scale(" + scale.toFixed(4) + ")", "important");
+            } else {
+                vid.style.setProperty("object-fit", "cover", "important");
+                vid.style.removeProperty("transform");
+            }
+        } else if (mode === "fill") {
+            vid.style.setProperty("object-fit", "fill", "important");
+            vid.style.setProperty("transform", "none", "important");
+        } else {
+            vid.style.setProperty("object-fit", "contain", "important");
+            vid.style.setProperty("transform", "none", "important");
+        }
+    }
+
+    window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
+        payload: null,
+        dismissedVersion: null
+    };
+
+    window.__cinejoyRenderUpdateBanner = function() {
+        try {
+            var st = window.__cinejoyUpdateBannerState;
+            var existing = document.getElementById("cinejoy-update-card");
+            if (!st || !st.payload || location.pathname !== "/" || st.dismissedVersion === st.payload.version) {
+                if (existing && existing.parentNode) {
+                    existing.parentNode.removeChild(existing);
+                }
+                return;
+            }
+            if (existing && existing.getAttribute("data-version") === st.payload.version) {
+                return;
+            }
+            if (existing && existing.parentNode) {
+                existing.parentNode.removeChild(existing);
+            }
+            var payload = st.payload;
+            var card = document.createElement("div");
+            card.id = "cinejoy-update-card";
+            card.setAttribute("data-version", payload.version || "");
+            card.style.cssText = "position:fixed;left:50%;transform:translateX(-50%);bottom:calc(74px + env(safe-area-inset-bottom, 0px));z-index:95;max-width:340px;width:calc(100vw - 32px);background:rgba(15,15,19,0.92);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.12);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.45);padding:14px 16px;color:rgb(242,244,248);font-family:-apple-system,BlinkMacSystemFont,sans-serif;box-sizing:border-box;";
+
+            var header = document.createElement("div");
+            header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;";
+            var title = document.createElement("span");
+            title.style.cssText = "font-size:14px;font-weight:700;letter-spacing:-0.01em;color:rgb(255,255,255);";
+            title.textContent = "Update Ready";
+            var pill = document.createElement("span");
+            pill.style.cssText = "font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(255,214,10,0.16);color:rgb(255,214,10);";
+            pill.textContent = "v" + String(payload.version || "");
+            header.appendChild(title);
+            header.appendChild(pill);
+            card.appendChild(header);
+
+            var groups = [
+                { key: "added", label: "Added", color: "rgb(52,211,153)", bg: "rgba(52,211,153,0.14)" },
+                { key: "fixed", label: "Fixed", color: "rgb(251,191,36)", bg: "rgba(251,191,36,0.14)" },
+                { key: "removed", label: "Removed", color: "rgb(248,113,113)", bg: "rgba(248,113,113,0.14)" }
+            ];
+            var listWrap = document.createElement("div");
+            listWrap.style.cssText = "display:flex;flex-direction:column;gap:5px;margin-bottom:12px;max-height:132px;overflow-y:auto;";
+            var totalItems = 0;
+            for (var gi = 0; gi < groups.length; gi++) {
+                var g = groups[gi];
+                var items = Array.isArray(payload[g.key]) ? payload[g.key] : [];
+                for (var ii = 0; ii < items.length && ii < 2; ii++) {
+                    totalItems++;
+                    var row = document.createElement("div");
+                    row.style.cssText = "display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.35;color:rgba(235,238,245,0.88);";
+                    var tag = document.createElement("span");
+                    tag.style.cssText = "flex-shrink:0;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;background:" + g.bg + ";color:" + g.color + ";margin-top:1px;";
+                    tag.textContent = g.label;
+                    var txt = document.createElement("span");
+                    txt.textContent = String(items[ii]);
+                    row.appendChild(tag);
+                    row.appendChild(txt);
+                    listWrap.appendChild(row);
+                }
+            }
+            if (totalItems === 0) {
+                var fallbackRow = document.createElement("div");
+                fallbackRow.style.cssText = "font-size:12px;line-height:1.35;color:rgba(235,238,245,0.78);";
+                fallbackRow.textContent = "Bug fixes and performance improvements.";
+                listWrap.appendChild(fallbackRow);
+            }
+            card.appendChild(listWrap);
+
+            var actions = document.createElement("div");
+            actions.style.cssText = "display:flex;align-items:center;gap:8px;";
+            var primaryBtn = document.createElement("button");
+            primaryBtn.type = "button";
+            primaryBtn.style.cssText = "flex:1;padding:8px 12px;border:none;border-radius:10px;background:rgb(255,214,10);color:rgb(10,10,14);font-size:12px;font-weight:700;cursor:pointer;";
+            primaryBtn.textContent = "Download Update";
+            primaryBtn.addEventListener("click", function() {
+                postBridgeMessage({ type: "openUpdateDownload" });
+            });
+
+            var closeBtn = document.createElement("button");
+            closeBtn.type = "button";
+            closeBtn.style.cssText = "padding:8px 12px;border:1px solid rgba(255,255,255,0.16);border-radius:10px;background:rgba(255,255,255,0.06);color:rgb(225,228,236);font-size:12px;font-weight:600;cursor:pointer;";
+            closeBtn.textContent = "Close";
+            closeBtn.addEventListener("click", function() {
+                st.dismissedVersion = payload.version;
+                postBridgeMessage({ type: "dismissUpdateBanner" });
+                if (card.parentNode) {
+                    card.parentNode.removeChild(card);
+                }
+            });
+
+            actions.appendChild(primaryBtn);
+            actions.appendChild(closeBtn);
+            card.appendChild(actions);
+
+            if (document.body) {
+                document.body.appendChild(card);
+            }
+        } catch (e) {}
+    };
+
+    window.__cinejoyShowUpdateBanner = function(payload) {
+        window.__cinejoyUpdateBannerState.payload = payload;
+        window.__cinejoyRenderUpdateBanner();
+    };
 
     function repositionModalsForKeyboard() {
         var vv = window.visualViewport;
@@ -464,7 +497,7 @@ enum CineJoyWebScripts {
         var loginBackdrop = document.querySelector(".login-backdrop");
         if (loginBackdrop) {
             if (isTextFocus && loginBackdrop.contains(active) && keyboardOpen) {
-                var kbPad = Math.max(12, Math.round(window.innerHeight - vv.height - (vv.offsetTop || 0)));
+                var kbPad = Math.max(24, Math.round(window.innerHeight - vv.height - (vv.offsetTop || 0) + 24));
                 loginBackdrop.style.setProperty("padding-bottom", kbPad + "px", "important");
             } else {
                 loginBackdrop.style.removeProperty("padding-bottom");
@@ -478,14 +511,6 @@ enum CineJoyWebScripts {
 
     function isVideoActivelyPlayable(vid) {
         return !!(vid && !vid.error && (vid.videoWidth > 0 || vid.readyState >= 2));
-    }
-
-    function postBridgeMessage(payload) {
-        try {
-            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cinejoyNative) {
-                window.webkit.messageHandlers.cinejoyNative.postMessage(payload);
-            }
-        } catch (e) {}
     }
 
     function reportRouteState(onWatch) {
@@ -534,7 +559,7 @@ enum CineJoyWebScripts {
     }
 
     function hasMountedPlayerControls() {
-        var root = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector(".player-root");
+        var root = document.querySelector(".player-root");
         if (!root) {
             return false;
         }
@@ -546,7 +571,7 @@ enum CineJoyWebScripts {
 
     function markHudChrome() {
         var vid = document.querySelector("video");
-        var root = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector(".player-root") || (vid ? vid.parentElement : null);
+        var root = document.querySelector(".player-root") || (vid ? vid.parentElement : null);
         if (!root) {
             return;
         }
@@ -607,8 +632,10 @@ enum CineJoyWebScripts {
         vid.setAttribute("webkit-playsinline", "");
         vid.setAttribute("x-webkit-airplay", "allow");
         vid.playsInline = true;
+        applyVideoFitMode(vid);
         if (boundVid !== vid) {
             boundVid = vid;
+            vid.addEventListener("loadedmetadata", function() { applyVideoFitMode(vid); });
             vid.addEventListener("loadeddata", refresh);
             vid.addEventListener("error", refresh);
             vid.addEventListener("play", function() {
@@ -623,6 +650,12 @@ enum CineJoyWebScripts {
                 clearTimer();
                 document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             });
+            if (typeof MutationObserver !== "undefined") {
+                var classMo = new MutationObserver(function() {
+                    applyVideoFitMode(vid);
+                });
+                classMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+            }
         }
     }
 
@@ -631,6 +664,9 @@ enum CineJoyWebScripts {
             watchGuardTimer = setInterval(function() {
                 if (isWatchRoute()) {
                     refresh();
+                } else {
+                    clearInterval(watchGuardTimer);
+                    watchGuardTimer = null;
                 }
             }, 3000);
         } else if (!onWatch && watchGuardTimer) {
@@ -643,25 +679,21 @@ enum CineJoyWebScripts {
         ensureViewportMeta();
         injectSafeAreaAndHudStyles();
         repositionModalsForKeyboard();
+        if (window.__cinejoyRenderUpdateBanner) {
+            window.__cinejoyRenderUpdateBanner();
+        }
         var onWatch = isWatchRoute();
         syncWatchGuardTimer(onWatch);
         if (onWatch) {
+            document.documentElement.classList.add(WATCH_CLASS);
+            reportRouteState(true);
             var vid = document.querySelector("video");
             if (vid) {
                 applyVideoHardwareAttributes(vid);
-            }
-            var playable = isVideoActivelyPlayable(vid);
-            reportRouteState(playable);
-            if (playable) {
-                document.documentElement.classList.add(WATCH_CLASS);
                 markHudChrome();
-                if (!vid.paused && !hudTimer && !document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
+                if (isVideoActivelyPlayable(vid) && !vid.paused && !hudTimer && !document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
                     scheduleHide();
                 }
-            } else {
-                clearTimer();
-                document.documentElement.classList.remove(WATCH_CLASS);
-                document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             }
         } else {
             reportRouteState(false);
@@ -680,9 +712,12 @@ enum CineJoyWebScripts {
 
     function scheduleDebouncedRefresh() {
         if (refreshTimer) {
-            clearTimeout(refreshTimer);
+            return;
         }
-        refreshTimer = setTimeout(refresh, 160);
+        refreshTimer = setTimeout(function() {
+            refreshTimer = null;
+            refresh();
+        }, 240);
     }
 
     document.addEventListener("click", function(e) {
@@ -708,6 +743,21 @@ enum CineJoyWebScripts {
     document.addEventListener("focusout", function() {
         setTimeout(repositionModalsForKeyboard, 120);
     }, true);
+
+    window.addEventListener("resize", function() {
+        var v = document.querySelector("video");
+        if (v) {
+            applyVideoFitMode(v);
+        }
+    });
+    window.addEventListener("storage", function(ev) {
+        if (!ev || !ev.key || ev.key === "cinejoy_settings") {
+            var v = document.querySelector("video");
+            if (v) {
+                applyVideoFitMode(v);
+            }
+        }
+    });
 
     if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", repositionModalsForKeyboard);

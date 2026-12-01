@@ -3,9 +3,8 @@ package pk.cinejoy.tv
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import android.os.Process
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 class CineJoyApplication : Application() {
@@ -21,7 +20,7 @@ class CineJoyApplication : Application() {
             if (url.isNullOrBlank() || url == "about:blank") {
                 return
             }
-            if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            if (!AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                 return
             }
             try {
@@ -38,7 +37,7 @@ class CineJoyApplication : Application() {
             return try {
                 val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val saved = prefs.getString(KEY_LAST_URL, null)
-                if (!saved.isNullOrBlank() && (saved.startsWith("https://") || saved.startsWith("http://"))) {
+                if (!saved.isNullOrBlank() && AdBlockerFilter.isCineJoyHttpsUrl(saved)) {
                     saved
                 } else {
                     HOME_URL
@@ -49,28 +48,16 @@ class CineJoyApplication : Application() {
         }
     }
 
+    private val isRecovering = AtomicBoolean(false)
+
     override fun onCreate() {
         super.onCreate()
         installUncaughtExceptionHandler()
-        installMainLooperGuard()
     }
 
     private fun installUncaughtExceptionHandler() {
         Thread.setDefaultUncaughtExceptionHandler { _, _ ->
             recoverSilently()
-        }
-    }
-
-    private fun installMainLooperGuard() {
-        Handler(Looper.getMainLooper()).post {
-            while (true) {
-                try {
-                    Looper.loop()
-                    return@post
-                } catch (_: Throwable) {
-                    recoverSilently()
-                }
-            }
         }
     }
 
@@ -80,10 +67,10 @@ class CineJoyApplication : Application() {
             val now = System.currentTimeMillis()
             val lastCrash = prefs.getLong(KEY_LAST_CRASH_AT, 0L)
             if (now - lastCrash < CRASH_COOLDOWN_MS) {
-                prefs.edit().remove(KEY_LAST_URL).apply()
+                prefs.edit().remove(KEY_LAST_URL).commit()
                 false
             } else {
-                prefs.edit().putLong(KEY_LAST_CRASH_AT, now).apply()
+                prefs.edit().putLong(KEY_LAST_CRASH_AT, now).commit()
                 true
             }
         } catch (_: Throwable) {
@@ -106,6 +93,9 @@ class CineJoyApplication : Application() {
     }
 
     private fun recoverSilently() {
+        if (!isRecovering.compareAndSet(false, true)) {
+            return
+        }
         if (shouldRelaunchNow()) {
             relaunchMainActivity()
         }

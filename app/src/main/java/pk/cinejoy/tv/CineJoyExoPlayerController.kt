@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.widget.Button
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -19,6 +20,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlin.math.min
 
@@ -26,6 +28,7 @@ import kotlin.math.min
 class CineJoyExoPlayerController(
     private val activity: AppCompatActivity,
     private val playerView: PlayerView,
+    private val fitToggleButton: Button?,
     private val isInPipProvider: () -> Boolean,
     private val onStateChanged: (Boolean) -> Unit
 ) : DefaultLifecycleObserver {
@@ -42,6 +45,7 @@ class CineJoyExoPlayerController(
     private var savedPositionMs: Long = 0L
     private var resumeAfterForeground = false
     private var retryCount = 0
+    private var currentFitMode: String = "contain"
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRetryRunnable: Runnable? = null
 
@@ -49,6 +53,57 @@ class CineJoyExoPlayerController(
         playerView.controllerShowTimeoutMs = CONTROLLER_TIMEOUT_MS
         playerView.controllerAutoShow = true
         playerView.controllerHideOnTouch = true
+        hideExoFullscreenButton()
+        playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { visibility ->
+                if (isVisible()) {
+                    fitToggleButton?.visibility = visibility
+                } else {
+                    fitToggleButton?.visibility = View.GONE
+                }
+            }
+        )
+        fitToggleButton?.setOnClickListener {
+            cycleFitMode()
+            playerView.showController()
+        }
+        applyFitMode(currentFitMode)
+    }
+
+    private fun hideExoFullscreenButton() {
+        try {
+            playerView.setFullscreenButtonClickListener(null)
+            playerView.findViewById<View?>(androidx.media3.ui.R.id.exo_fullscreen)?.visibility = View.GONE
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun applyFitMode(mode: String?) {
+        val normalized = when (mode?.lowercase()) {
+            "cover" -> "cover"
+            "fill" -> "fill"
+            else -> "contain"
+        }
+        currentFitMode = normalized
+        playerView.resizeMode = when (normalized) {
+            "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        fitToggleButton?.text = when (normalized) {
+            "cover" -> "Fill"
+            "fill" -> "Stretch"
+            else -> "Fit"
+        }
+    }
+
+    private fun cycleFitMode() {
+        val next = when (currentFitMode) {
+            "contain" -> "cover"
+            "cover" -> "fill"
+            else -> "contain"
+        }
+        applyFitMode(next)
     }
 
     private val playerListener = object : Player.Listener {
@@ -97,7 +152,7 @@ class CineJoyExoPlayerController(
     fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
 
     fun openStream(url: String, headers: Map<String, String>, startPositionMs: Long = 0L) {
-        if (url.isBlank()) {
+        if (!AdBlockerFilter.isAllowedMediaUrl(url)) {
             return
         }
         cancelPendingRetry()
@@ -106,7 +161,10 @@ class CineJoyExoPlayerController(
         savedPositionMs = startPositionMs.coerceAtLeast(0L)
         retryCount = 0
         resumeAfterForeground = true
+        applyFitMode(currentFitMode)
+        hideExoFullscreenButton()
         playerView.visibility = View.VISIBLE
+        fitToggleButton?.visibility = View.VISIBLE
         playerView.requestFocus()
         playerView.showController()
         prepareAndPlay(url, headers, savedPositionMs)
@@ -122,6 +180,7 @@ class CineJoyExoPlayerController(
         resumeAfterForeground = false
         releasePlayerInstance()
         playerView.visibility = View.GONE
+        fitToggleButton?.visibility = View.GONE
         onStateChanged(false)
     }
 
@@ -213,7 +272,11 @@ class CineJoyExoPlayerController(
                 playerView.showController()
                 return true
             }
-            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                cycleFitMode()
+                playerView.showController()
+                return true
+            }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 playerView.showController()
                 return true
@@ -256,6 +319,8 @@ class CineJoyExoPlayerController(
         player.addListener(playerListener)
         playerView.player = player
         playerView.controllerShowTimeoutMs = CONTROLLER_TIMEOUT_MS
+        hideExoFullscreenButton()
+        applyFitMode(currentFitMode)
         playerView.showController()
 
         val mediaItem = MediaItem.fromUri(url)

@@ -7,7 +7,9 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
     static let resilientHTTPS = "cinejoy-resilient-https"
     static let resilientHTTP = "cinejoy-resilient-http"
 
-    private let maxRetries = 5
+    private static let uriRegex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"", options: [])
+
+    private let maxRetries = 4
     private let workQueue = DispatchQueue(label: "pk.cinejoy.ios.resilient-media", qos: .userInitiated)
     private let session: URLSession
     private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
@@ -99,6 +101,9 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             if let task = self?.activeTasks.removeValue(forKey: key) {
                 task.cancel()
             }
+            if !loadingRequest.isFinished {
+                loadingRequest.finishLoading(with: URLError(.cancelled))
+            }
         }
     }
 
@@ -107,7 +112,11 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         targetURL: URL,
         attempt: Int
     ) {
-        if loadingRequest.isCancelled || loadingRequest.isFinished {
+        if loadingRequest.isFinished {
+            return
+        }
+        if loadingRequest.isCancelled {
+            loadingRequest.finishLoading(with: URLError(.cancelled))
             return
         }
 
@@ -118,23 +127,29 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         }
 
         let isPlaylist = targetURL.pathExtension.lowercased() == "m3u8"
-        if !isPlaylist, let dataRequest = loadingRequest.dataRequest {
-            let offset = dataRequest.requestedOffset
-            let length = dataRequest.requestedLength
-            if !dataRequest.requestsAllDataToEndOfResource && length > 0 {
-                let end = offset + Int64(length) - 1
-                urlRequest.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-            } else if offset > 0 {
-                urlRequest.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+        let requestedOffset = loadingRequest.dataRequest?.requestedOffset ?? 0
+        let requestedLength = loadingRequest.dataRequest?.requestedLength ?? 0
+        let requestsToEnd = loadingRequest.dataRequest?.requestsAllDataToEndOfResource ?? true
+        if !isPlaylist, loadingRequest.dataRequest != nil {
+            if !requestsToEnd && requestedLength > 0 {
+                let end = requestedOffset + Int64(requestedLength) - 1
+                urlRequest.setValue("bytes=\(requestedOffset)-\(end)", forHTTPHeaderField: "Range")
+            } else if requestedOffset > 0 {
+                urlRequest.setValue("bytes=\(requestedOffset)-", forHTTPHeaderField: "Range")
             }
         }
 
         let reqKey = ObjectIdentifier(loadingRequest)
         let task = session.dataTask(with: urlRequest) { [weak self] data, response, error in
             guard let self = self else { return }
-            self.workQueue.async {
+            self.workQueue.async { [weak self] in
+                guard let self = self else { return }
                 self.activeTasks.removeValue(forKey: reqKey)
-                if loadingRequest.isCancelled || loadingRequest.isFinished {
+                if loadingRequest.isFinished {
+                    return
+                }
+                if loadingRequest.isCancelled {
+                    loadingRequest.finishLoading(with: URLError(.cancelled))
                     return
                 }
 
@@ -145,10 +160,10 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
                 let isCanceledErr = nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled
 
                 if !isCanceledErr && (error != nil || isRetryableHTTP) && attempt < self.maxRetries {
-                    let baseDelay = min(0.35 * pow(2.0, Double(attempt)), 5.6)
+                    let baseDelay = min(0.35 * pow(2.0, Double(attempt)), 3.2)
                     let jitter = Double.random(in: 0.0...0.12)
-                    self.workQueue.asyncAfter(deadline: .now() + baseDelay + jitter) {
-                        self.performRequest(for: loadingRequest, targetURL: targetURL, attempt: attempt + 1)
+                    self.workQueue.asyncAfter(deadline: .now() + baseDelay + jitter) { [weak self] in
+                        self?.performRequest(for: loadingRequest, targetURL: targetURL, attempt: attempt + 1)
                     }
                     return
                 }
@@ -191,7 +206,21 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
                 }
 
                 if let dataRequest = loadingRequest.dataRequest {
-                    dataRequest.respond(with: payload)
+                    let responsePayload: Data
+                    let needsSlice = !isManifest && statusCode == 200 &&
+                        (requestedOffset > 0 || (!requestsToEnd && requestedLength > 0 && requestedLength < payload.count))
+                    if needsSlice {
+                        let startIdx = Int(min(requestedOffset, Int64(payload.count)))
+                        if !requestsToEnd && requestedLength > 0 {
+                            let endIdx = min(payload.count, startIdx + requestedLength)
+                            responsePayload = payload.subdata(in: startIdx..<endIdx)
+                        } else {
+                            responsePayload = payload.subdata(in: startIdx..<payload.count)
+                        }
+                    } else {
+                        responsePayload = payload
+                    }
+                    dataRequest.respond(with: responsePayload)
                 }
                 loadingRequest.finishLoading()
             }
@@ -245,7 +274,6 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         let lines = content.components(separatedBy: .newlines)
         var rewrittenLines: [String] = []
         rewrittenLines.reserveCapacity(lines.count)
-        let uriRegex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"", options: [])
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -254,7 +282,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
                 continue
             }
             if trimmed.hasPrefix("\u{23}") {
-                if let regex = uriRegex,
+                if let regex = Self.uriRegex,
                    let match = regex.firstMatch(in: line, options: [], range: NSRange(line.startIndex..., in: line)),
                    match.numberOfRanges >= 2,
                    let uriRange = Range(match.range(at: 1), in: line) {

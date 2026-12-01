@@ -36,7 +36,13 @@ output-metadata.json
 ios/CineJoy.xcodeproj/
 ios/DerivedData/
 ios/Payload/
+macos/CineJoy.xcodeproj/
+macos/DerivedData/
+windows/build/
 release-assets/
+release-notes.md
 *.ipa
+*.zip
+*.exe
 *.xcarchive
 xcuserdata/

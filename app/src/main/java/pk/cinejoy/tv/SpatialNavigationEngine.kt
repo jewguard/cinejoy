@@ -11,6 +11,10 @@ object SpatialNavigationEngine {
 
     private const val NETWORK_RESILIENCE_AND_PRESET_SCRIPT = """
 (function() {
+    if (window !== window.top) {
+        return;
+    }
+
     function isMediaRetryUrl(url) {
         if (!url) {
             return false;
@@ -25,11 +29,13 @@ object SpatialNavigationEngine {
         return false;
     }
 
-    function isLoginAuthUrl(url) {
+    function isAuthRetryUrl(url) {
         if (!url) {
             return false;
         }
-        return String(url).toLowerCase().indexOf("/api/auth/login") !== -1;
+        var lower = String(url).toLowerCase();
+        return lower.indexOf("https://server2.wing.st/api/auth/login") === 0 ||
+            lower.indexOf("https://server2.wing.st/api/auth/register") === 0;
     }
 
     function isTransientRetryStatus(status) {
@@ -45,313 +51,357 @@ object SpatialNavigationEngine {
         return base + Math.floor(Math.random() * 100);
     }
 
+    function createAbortError() {
+        try {
+            return new DOMException("The operation was aborted.", "AbortError");
+        } catch (e) {
+            var err = new Error("The operation was aborted.");
+            err.name = "AbortError";
+            return err;
+        }
+    }
+
+    function showAuthServerNotice(message) {
+        try {
+            var host = document.querySelector(".login-backdrop");
+            if (!host) {
+                return;
+            }
+            var card = host.querySelector("form") || host.firstElementChild || host;
+            var existing = document.getElementById("cinejoy-auth-status-notice");
+            if (!message) {
+                if (existing && existing.parentNode) {
+                    existing.parentNode.removeChild(existing);
+                }
+                return;
+            }
+            if (!existing) {
+                existing = document.createElement("div");
+                existing.id = "cinejoy-auth-status-notice";
+                existing.setAttribute("role", "status");
+                existing.style.cssText = "margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.38);color:rgb(254,243,199);font-size:13px;line-height:1.4;text-align:center;";
+                card.appendChild(existing);
+            }
+            existing.textContent = message;
+        } catch (e) {}
+    }
+
+    function disableFullscreenApis() {
+        try {
+            var noopPromise = function() { return Promise.resolve(); };
+            if (typeof Element !== "undefined" && Element.prototype) {
+                try { Element.prototype.requestFullscreen = noopPromise; } catch (e1) {}
+                try { Element.prototype.webkitRequestFullscreen = noopPromise; } catch (e2) {}
+                try { Element.prototype.webkitEnterFullscreen = function() {}; } catch (e3) {}
+            }
+            if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype) {
+                try { HTMLVideoElement.prototype.webkitEnterFullscreen = function() {}; } catch (e4) {}
+                try { HTMLVideoElement.prototype.webkitRequestFullscreen = noopPromise; } catch (e5) {}
+            }
+        } catch (e) {}
+    }
+
+    disableFullscreenApis();
+
     if (!window.__cinejoyNetInstalled) {
         window.__cinejoyNetInstalled = true;
 
         if (typeof window.fetch === "function") {
             var origFetch = window.fetch.bind(window);
             window.fetch = function(input, init) {
+                var isReqObj = (typeof Request !== "undefined") && (input instanceof Request);
                 var url = (typeof input === "string") ? input : (input && input.url ? input.url : "");
                 var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
                 var mediaRetry = isMediaRetryUrl(url) && (method === "GET" || method === "HEAD");
-                var authLoginRetry = isLoginAuthUrl(url) && method === "POST";
-                if (!mediaRetry && !authLoginRetry) {
+                var authRetry = isAuthRetryUrl(url) && method === "POST";
+                if (!mediaRetry && !authRetry) {
                     return origFetch(input, init);
                 }
-                var maxRetries = mediaRetry ? 3 : 1;
+                var maxRetries = mediaRetry ? 3 : 2;
                 var signal = (init && init.signal) ? init.signal : (input && input.signal ? input.signal : null);
 
                 function execAttempt(attempt) {
                     if (signal && signal.aborted) {
-                        return origFetch(input, init);
+                        return Promise.reject(createAbortError());
                     }
-                    return origFetch(input, init).then(function(response) {
-                        var shouldRetry = mediaRetry ? isTransientRetryStatus(response.status) : isGatewayRetryStatus(response.status);
+                    var reqInput = input;
+                    if (isReqObj && typeof input.clone === "function") {
+                        try {
+                            reqInput = input.clone();
+                        } catch (eClone) {
+                            reqInput = input;
+                        }
+                    }
+                    return origFetch(reqInput, init).then(function(response) {
+                        if (authRetry && response && response.ok) {
+                            showAuthServerNotice("");
+                        }
+                        var shouldRetry = mediaRetry
+                            ? isTransientRetryStatus(response.status)
+                            : isGatewayRetryStatus(response.status);
                         if (shouldRetry && attempt < maxRetries) {
                             return new Promise(function(resolve, reject) {
-                                var delay = mediaRetry ? computeBackoffDelay(attempt) : 800;
+                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
                                 setTimeout(function() {
                                     execAttempt(attempt + 1).then(resolve, reject);
                                 }, delay);
                             });
                         }
+                        if (authRetry && isGatewayRetryStatus(response.status)) {
+                            showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
+                        }
                         return response;
                     }, function(err) {
-                        if ((signal && signal.aborted) || attempt >= maxRetries || !mediaRetry) {
+                        if (signal && signal.aborted) {
                             throw err;
                         }
-                        return new Promise(function(resolve, reject) {
-                            var delay = computeBackoffDelay(attempt);
-                            setTimeout(function() {
-                                execAttempt(attempt + 1).then(resolve, reject);
-                            }, delay);
-                        });
+                        if (attempt < maxRetries) {
+                            return new Promise(function(resolve, reject) {
+                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
+                                setTimeout(function() {
+                                    execAttempt(attempt + 1).then(resolve, reject);
+                                }, delay);
+                            });
+                        }
+                        if (authRetry) {
+                            showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
+                        }
+                        throw err;
                     });
                 }
 
                 return execAttempt(0);
             };
         }
-
-        if (typeof window.XMLHttpRequest === "function") {
-            var OrigXHR = window.XMLHttpRequest;
-            var WrappedXHR = function() {
-                var self = this;
-                var real = new OrigXHR();
-                var openArgs = null;
-                var storedHeaders = [];
-                var sendBody = null;
-                var aborted = false;
-                var attempt = 0;
-                var retryTimer = null;
-                var listeners = {};
-                var propHandlers = {};
-                var currentResponseType = "";
-                var currentTimeout = 0;
-                var currentWithCredentials = false;
-                var currentMimeType = null;
-
-                function shouldRetryRequest() {
-                    if (!openArgs || openArgs.length < 2) {
-                        return false;
-                    }
-                    var url = String(openArgs[1] || "");
-                    var isAsync = openArgs.length < 3 ? true : (openArgs[2] !== false);
-                    return isAsync && isMediaRetryUrl(url);
-                }
-
-                function emitEvent(type, evt) {
-                    var fn = propHandlers["on" + type];
-                    if (typeof fn === "function") {
-                        try { fn.call(self, evt); } catch (e) {}
-                    }
-                    var list = listeners[type];
-                    if (list && list.length > 0) {
-                        var copy = list.slice();
-                        for (var i = 0; i < copy.length; i++) {
-                            var entry = copy[i];
-                            try {
-                                if (typeof entry.fn === "function") {
-                                    entry.fn.call(self, evt);
-                                } else if (entry.fn && typeof entry.fn.handleEvent === "function") {
-                                    entry.fn.handleEvent(evt);
-                                }
-                            } catch (e2) {}
-                        }
-                    }
-                }
-
-                function scheduleRetry(fallbackEventType, evt) {
-                    if (aborted || !shouldRetryRequest() || attempt >= 3) {
-                        emitEvent("readystatechange", evt);
-                        emitEvent(fallbackEventType, evt);
-                        if (fallbackEventType !== "loadend") {
-                            emitEvent("loadend", evt);
-                        }
-                        return true;
-                    }
-                    var delay = computeBackoffDelay(attempt);
-                    attempt++;
-                    retryTimer = setTimeout(function() {
-                        retryTimer = null;
-                        if (aborted) {
-                            return;
-                        }
-                        real = new OrigXHR();
-                        attachRealHandlers(real);
-                        real.open.apply(real, openArgs);
-                        real.responseType = currentResponseType;
-                        real.timeout = currentTimeout;
-                        real.withCredentials = currentWithCredentials;
-                        if (currentMimeType) {
-                            try { real.overrideMimeType(currentMimeType); } catch (eMime) {}
-                        }
-                        for (var h = 0; h < storedHeaders.length; h++) {
-                            try {
-                                real.setRequestHeader(storedHeaders[h][0], storedHeaders[h][1]);
-                            } catch (eHdr) {}
-                        }
-                        real.send(sendBody);
-                    }, delay);
-                    return false;
-                }
-
-                function attachRealHandlers(target) {
-                    var retryPendingForThisInstance = false;
-                    target.onreadystatechange = function(evt) {
-                        if (aborted) {
-                            return;
-                        }
-                        if (target.readyState === 4 && shouldRetryRequest() && isTransientRetryStatus(target.status) && attempt < 3) {
-                            retryPendingForThisInstance = true;
-                            return;
-                        }
-                        if (!retryPendingForThisInstance) {
-                            emitEvent("readystatechange", evt);
-                        }
-                    };
-                    target.onload = function(evt) {
-                        if (aborted) {
-                            return;
-                        }
-                        if (shouldRetryRequest() && isTransientRetryStatus(target.status) && attempt < 3) {
-                            retryPendingForThisInstance = true;
-                            scheduleRetry("load", evt);
-                            return;
-                        }
-                        emitEvent("load", evt);
-                    };
-                    target.onerror = function(evt) {
-                        if (aborted) {
-                            return;
-                        }
-                        if (shouldRetryRequest() && attempt < 3) {
-                            retryPendingForThisInstance = true;
-                            scheduleRetry("error", evt);
-                            return;
-                        }
-                        emitEvent("error", evt);
-                    };
-                    target.ontimeout = function(evt) {
-                        if (aborted) {
-                            return;
-                        }
-                        if (shouldRetryRequest() && attempt < 3) {
-                            retryPendingForThisInstance = true;
-                            scheduleRetry("timeout", evt);
-                            return;
-                        }
-                        emitEvent("timeout", evt);
-                    };
-                    target.onabort = function(evt) {
-                        emitEvent("abort", evt);
-                    };
-                    target.onprogress = function(evt) {
-                        if (!retryPendingForThisInstance) {
-                            emitEvent("progress", evt);
-                        }
-                    };
-                    target.onloadstart = function(evt) {
-                        if (attempt === 0) {
-                            emitEvent("loadstart", evt);
-                        }
-                    };
-                    target.onloadend = function(evt) {
-                        if (!retryPendingForThisInstance) {
-                            emitEvent("loadend", evt);
-                        }
-                    };
-                }
-
-                attachRealHandlers(real);
-
-                this.open = function() {
-                    openArgs = Array.prototype.slice.call(arguments);
-                    storedHeaders = [];
-                    aborted = false;
-                    attempt = 0;
-                    if (retryTimer) {
-                        clearTimeout(retryTimer);
-                        retryTimer = null;
-                    }
-                    return real.open.apply(real, openArgs);
-                };
-                this.setRequestHeader = function(name, value) {
-                    storedHeaders.push([name, value]);
-                    return real.setRequestHeader(name, value);
-                };
-                this.send = function(body) {
-                    sendBody = body;
-                    aborted = false;
-                    return real.send(body);
-                };
-                this.abort = function() {
-                    aborted = true;
-                    if (retryTimer) {
-                        clearTimeout(retryTimer);
-                        retryTimer = null;
-                    }
-                    return real.abort();
-                };
-                this.getResponseHeader = function(name) {
-                    return real.getResponseHeader(name);
-                };
-                this.getAllResponseHeaders = function() {
-                    return real.getAllResponseHeaders();
-                };
-                this.overrideMimeType = function(mime) {
-                    currentMimeType = mime;
-                    return real.overrideMimeType(mime);
-                };
-                this.dispatchEvent = function(evt) {
-                    return real.dispatchEvent(evt);
-                };
-                this.addEventListener = function(type, fn, opts) {
-                    if (!listeners[type]) {
-                        listeners[type] = [];
-                    }
-                    for (var i = 0; i < listeners[type].length; i++) {
-                        if (listeners[type][i].fn === fn) {
-                            return;
-                        }
-                    }
-                    listeners[type].push({ fn: fn, opts: opts });
-                };
-                this.removeEventListener = function(type, fn) {
-                    var list = listeners[type];
-                    if (!list) {
-                        return;
-                    }
-                    for (var i = list.length - 1; i >= 0; i--) {
-                        if (list[i].fn === fn) {
-                            list.splice(i, 1);
-                        }
-                    }
-                };
-
-                Object.defineProperties(this, {
-                    readyState: { get: function() { return real.readyState; } },
-                    status: { get: function() { return real.status; } },
-                    statusText: { get: function() { return real.statusText; } },
-                    response: { get: function() { return real.response; } },
-                    responseText: { get: function() { return real.responseText; } },
-                    responseXML: { get: function() { return real.responseXML; } },
-                    responseURL: { get: function() { return real.responseURL; } },
-                    upload: { get: function() { return real.upload; } },
-                    responseType: {
-                        get: function() { return currentResponseType; },
-                        set: function(v) { currentResponseType = v; real.responseType = v; }
-                    },
-                    timeout: {
-                        get: function() { return currentTimeout; },
-                        set: function(v) { currentTimeout = v; real.timeout = v; }
-                    },
-                    withCredentials: {
-                        get: function() { return currentWithCredentials; },
-                        set: function(v) { currentWithCredentials = !!v; real.withCredentials = !!v; }
-                    }
-                });
-
-                var events = ["readystatechange", "load", "error", "timeout", "abort", "progress", "loadstart", "loadend"];
-                for (var ei = 0; ei < events.length; ei++) {
-                    (function(evName) {
-                        var propName = "on" + evName;
-                        Object.defineProperty(self, propName, {
-                            get: function() { return propHandlers[propName] || null; },
-                            set: function(v) { propHandlers[propName] = v; }
-                        });
-                    })(events[ei]);
-                }
-            };
-            WrappedXHR.UNSENT = OrigXHR.UNSENT;
-            WrappedXHR.OPENED = OrigXHR.OPENED;
-            WrappedXHR.HEADERS_RECEIVED = OrigXHR.HEADERS_RECEIVED;
-            WrappedXHR.LOADING = OrigXHR.LOADING;
-            WrappedXHR.DONE = OrigXHR.DONE;
-            WrappedXHR.prototype = OrigXHR.prototype;
-            window.XMLHttpRequest = WrappedXHR;
-        }
     }
+
+    window.__cinejoyApplyVideoFit = function(vid) {
+        if (!vid) {
+            return;
+        }
+        var mode = "";
+        if (vid.classList && vid.classList.contains("object-cover")) {
+            mode = "cover";
+        } else if (vid.classList && vid.classList.contains("object-fill")) {
+            mode = "fill";
+        } else if (vid.classList && vid.classList.contains("object-contain")) {
+            mode = "contain";
+        }
+        if (!mode) {
+            try {
+                var rawSettings = localStorage.getItem("cinejoy_settings");
+                var parsed = rawSettings ? JSON.parse(rawSettings) : null;
+                if (parsed && typeof parsed.videoFitMode === "string") {
+                    mode = parsed.videoFitMode.toLowerCase();
+                }
+            } catch (e) {}
+        }
+        if (mode !== "cover" && mode !== "fill") {
+            mode = "contain";
+        }
+        try {
+            if (window.__cinejoyNative && window.__cinejoyNative.setVideoFitMode) {
+                window.__cinejoyNative.setVideoFitMode(mode);
+            }
+        } catch (eNat) {}
+
+        vid.style.setProperty("width", "100%", "important");
+        vid.style.setProperty("height", "100%", "important");
+        if (mode === "cover") {
+            var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+            var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+            var nw = vid.videoWidth || 0;
+            var nh = vid.videoHeight || 0;
+            if (vw > 0 && vh > 0 && nw > 0 && nh > 0) {
+                var screenRatio = vw / vh;
+                var videoRatio = nw / nh;
+                var scale = Math.max(screenRatio / videoRatio, videoRatio / screenRatio);
+                scale = Math.max(1, Math.min(3, scale));
+                vid.style.setProperty("object-fit", "contain", "important");
+                vid.style.setProperty("transform-origin", "center center", "important");
+                vid.style.setProperty("transform", "scale(" + scale.toFixed(4) + ")", "important");
+            } else {
+                vid.style.setProperty("object-fit", "cover", "important");
+                vid.style.removeProperty("transform");
+            }
+        } else if (mode === "fill") {
+            vid.style.setProperty("object-fit", "fill", "important");
+            vid.style.setProperty("transform", "none", "important");
+        } else {
+            vid.style.setProperty("object-fit", "contain", "important");
+            vid.style.setProperty("transform", "none", "important");
+        }
+    };
+
+    window.__cinejoyBindVideoFit = function(vid) {
+        if (!vid) {
+            return;
+        }
+        window.__cinejoyApplyVideoFit(vid);
+        if (vid.__cjFitBound) {
+            return;
+        }
+        vid.__cjFitBound = true;
+        vid.addEventListener("loadedmetadata", function() { window.__cinejoyApplyVideoFit(vid); });
+        vid.addEventListener("resize", function() { window.__cinejoyApplyVideoFit(vid); });
+        if (typeof MutationObserver !== "undefined") {
+            var mo = new MutationObserver(function() {
+                window.__cinejoyApplyVideoFit(vid);
+            });
+            mo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+        }
+    };
+
+    if (!window.__cinejoyFitGlobalListeners) {
+        window.__cinejoyFitGlobalListeners = true;
+        window.addEventListener("resize", function() {
+            var v = document.querySelector("video");
+            if (v && window.__cinejoyApplyVideoFit) {
+                window.__cinejoyApplyVideoFit(v);
+            }
+        });
+        window.addEventListener("storage", function(ev) {
+            if (!ev || !ev.key || ev.key === "cinejoy_settings") {
+                var v = document.querySelector("video");
+                if (v && window.__cinejoyApplyVideoFit) {
+                    window.__cinejoyApplyVideoFit(v);
+                }
+            }
+        });
+    }
+
+    window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
+        payload: null,
+        dismissedVersion: null,
+        isBottomCenter: false
+    };
+
+    window.__cinejoyRenderUpdateBanner = function() {
+        try {
+            var st = window.__cinejoyUpdateBannerState;
+            var existing = document.getElementById("cinejoy-update-card");
+            if (!st || !st.payload || location.pathname !== "/" || st.dismissedVersion === st.payload.version) {
+                if (existing && existing.parentNode) {
+                    existing.parentNode.removeChild(existing);
+                }
+                return;
+            }
+            if (existing && existing.getAttribute("data-version") === st.payload.version) {
+                return;
+            }
+            if (existing && existing.parentNode) {
+                existing.parentNode.removeChild(existing);
+            }
+            var payload = st.payload;
+            var card = document.createElement("div");
+            card.id = "cinejoy-update-card";
+            card.setAttribute("data-version", payload.version || "");
+            var posCss = st.isBottomCenter
+                ? "left:50%;transform:translateX(-50%);bottom:calc(74px + env(safe-area-inset-bottom, 0px));"
+                : "right:20px;bottom:20px;";
+            card.style.cssText = "position:fixed;" + posCss + "z-index:95;max-width:340px;width:calc(100vw - 32px);background:rgba(15,15,19,0.92);border:1px solid rgba(255,255,255,0.12);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.45);padding:14px 16px;color:rgb(242,244,248);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;box-sizing:border-box;";
+
+            var header = document.createElement("div");
+            header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;";
+            var title = document.createElement("span");
+            title.style.cssText = "font-size:14px;font-weight:700;letter-spacing:-0.01em;color:rgb(255,255,255);";
+            title.textContent = "Update Ready";
+            var pill = document.createElement("span");
+            pill.style.cssText = "font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(255,214,10,0.16);color:rgb(255,214,10);";
+            pill.textContent = "v" + String(payload.version || "");
+            header.appendChild(title);
+            header.appendChild(pill);
+            card.appendChild(header);
+
+            var groups = [
+                { key: "added", label: "Added", color: "rgb(52,211,153)", bg: "rgba(52,211,153,0.14)" },
+                { key: "fixed", label: "Fixed", color: "rgb(251,191,36)", bg: "rgba(251,191,36,0.14)" },
+                { key: "removed", label: "Removed", color: "rgb(248,113,113)", bg: "rgba(248,113,113,0.14)" }
+            ];
+            var listWrap = document.createElement("div");
+            listWrap.style.cssText = "display:flex;flex-direction:column;gap:5px;margin-bottom:12px;max-height:132px;overflow-y:auto;";
+            var totalItems = 0;
+            for (var gi = 0; gi < groups.length; gi++) {
+                var g = groups[gi];
+                var items = Array.isArray(payload[g.key]) ? payload[g.key] : [];
+                for (var ii = 0; ii < items.length && ii < 2; ii++) {
+                    totalItems++;
+                    var row = document.createElement("div");
+                    row.style.cssText = "display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.35;color:rgba(235,238,245,0.88);";
+                    var tag = document.createElement("span");
+                    tag.style.cssText = "flex-shrink:0;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;background:" + g.bg + ";color:" + g.color + ";margin-top:1px;";
+                    tag.textContent = g.label;
+                    var txt = document.createElement("span");
+                    txt.textContent = String(items[ii]);
+                    row.appendChild(tag);
+                    row.appendChild(txt);
+                    listWrap.appendChild(row);
+                }
+            }
+            if (totalItems === 0) {
+                var fallbackRow = document.createElement("div");
+                fallbackRow.style.cssText = "font-size:12px;line-height:1.35;color:rgba(235,238,245,0.78);";
+                fallbackRow.textContent = "Bug fixes and performance improvements.";
+                listWrap.appendChild(fallbackRow);
+            }
+            card.appendChild(listWrap);
+
+            var actions = document.createElement("div");
+            actions.style.cssText = "display:flex;align-items:center;gap:8px;";
+            var primaryBtn = document.createElement("button");
+            primaryBtn.type = "button";
+            primaryBtn.style.cssText = "flex:1;padding:8px 12px;border:none;border-radius:10px;background:rgb(255,214,10);color:rgb(10,10,14);font-size:12px;font-weight:700;cursor:pointer;";
+            primaryBtn.textContent = payload.mode === "download" ? "Download Update" : "Restart Now";
+            primaryBtn.addEventListener("click", function() {
+                try {
+                    if (window.__cinejoyNative && window.__cinejoyNative.applyUpdateNow) {
+                        window.__cinejoyNative.applyUpdateNow();
+                    }
+                } catch (eAct) {}
+            });
+
+            var closeBtn = document.createElement("button");
+            closeBtn.type = "button";
+            closeBtn.style.cssText = "padding:8px 12px;border:1px solid rgba(255,255,255,0.16);border-radius:10px;background:rgba(255,255,255,0.06);color:rgb(225,228,236);font-size:12px;font-weight:600;cursor:pointer;";
+            closeBtn.textContent = "Close";
+            closeBtn.addEventListener("click", function() {
+                st.dismissedVersion = payload.version;
+                try {
+                    if (window.__cinejoyNative && window.__cinejoyNative.dismissUpdateBanner) {
+                        window.__cinejoyNative.dismissUpdateBanner();
+                    }
+                } catch (eDis) {}
+                if (payload.mode !== "download") {
+                    card.textContent = "";
+                    var note = document.createElement("div");
+                    note.style.cssText = "font-size:12px;color:rgba(235,238,245,0.88);text-align:center;padding:2px 0;";
+                    note.textContent = "Update will apply automatically on restart.";
+                    card.appendChild(note);
+                    setTimeout(function() {
+                        if (card.parentNode) {
+                            card.parentNode.removeChild(card);
+                        }
+                    }, 2200);
+                } else if (card.parentNode) {
+                    card.parentNode.removeChild(card);
+                }
+            });
+
+            actions.appendChild(primaryBtn);
+            actions.appendChild(closeBtn);
+            card.appendChild(actions);
+
+            if (document.body) {
+                document.body.appendChild(card);
+            }
+        } catch (e) {}
+    };
+
+    window.__cinejoyShowUpdateBanner = function(payload, isBottomCenter) {
+        window.__cinejoyUpdateBannerState.payload = payload;
+        window.__cinejoyUpdateBannerState.isBottomCenter = !!isBottomCenter;
+        window.__cinejoyRenderUpdateBanner();
+    };
 
     window.__cinejoyReleaseMedia = function(preservePos) {
         try {
@@ -419,7 +469,6 @@ object SpatialNavigationEngine {
     };
 
     try {
-        sessionStorage.removeItem("__cj_nav_retry");
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
         var userQuality = sessionStorage.getItem("__cj_user_quality");
         var rawPlayer = localStorage.getItem("cinejoy_player_local");
@@ -438,6 +487,10 @@ object SpatialNavigationEngine {
 
     private const val FIRESTICK_NAV_HEAD = """
 (function() {
+    if (window !== window.top) {
+        return;
+    }
+
     function applyTvPresets() {
         try {
             localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
@@ -467,7 +520,7 @@ object SpatialNavigationEngine {
     var WATCH_CLASS = "cinejoy-watch-active";
     var HUD_HIDDEN_CLASS = "cinejoy-hud-hidden";
     var HUD_AUTO_HIDE_MS = 3000;
-    var SELECTOR = "a[href], button, input, select, textarea, summary, [role=\"button\"], [role=\"link\"], [role=\"tab\"], [role=\"menuitem\"], [role=\"menuitemradio\"], [role=\"menuitemcheckbox\"], [role=\"option\"], [role=\"slider\"], [onclick], [tabindex], iframe[src*=\"challenges.cloudflare.com\"]";
+    var SELECTOR = "a[href], button, input, select, textarea, summary, [role=\"button\"], [role=\"link\"], [role=\"tab\"], [role=\"menuitem\"], [role=\"menuitemradio\"], [role=\"menuitemcheckbox\"], [role=\"option\"], [role=\"slider\"], [onclick], [tabindex], .turnstile-slot, [data-sitekey], iframe[src*=\"challenges.cloudflare.com\"]";
 
     var state = {
         initialized: true,
@@ -484,7 +537,6 @@ object SpatialNavigationEngine {
         hudHidden: false,
         hudAutoHideTimer: null,
         lastHudElement: null,
-        isNativeFullscreen: false,
         boundVideoRef: null,
         wakeStep: 0
     };
@@ -515,6 +567,25 @@ object SpatialNavigationEngine {
         return false;
     }
 
+    function isTurnstileElement(el) {
+        if (!el) {
+            return false;
+        }
+        if (el.tagName === "IFRAME") {
+            var src = (el.getAttribute("src") || "").toLowerCase();
+            if (src.indexOf("challenges.cloudflare.com") !== -1) {
+                return true;
+            }
+        }
+        if (el.classList && el.classList.contains("turnstile-slot")) {
+            return true;
+        }
+        if (el.hasAttribute && el.hasAttribute("data-sitekey")) {
+            return true;
+        }
+        return false;
+    }
+
     function reportSurfaceTransparency(onWatch) {
         if (state.lastWatchReported === onWatch) {
             return;
@@ -523,6 +594,22 @@ object SpatialNavigationEngine {
         try {
             if (window.__cinejoyNative && window.__cinejoyNative.setWatchSurfaceTransparent) {
                 window.__cinejoyNative.setWatchSurfaceTransparent(!!onWatch);
+            }
+        } catch (e) {}
+    }
+
+    function reportInputFocused(focused) {
+        try {
+            if (window.__cinejoyNative && window.__cinejoyNative.setInputFocused) {
+                window.__cinejoyNative.setInputFocused(!!focused);
+            }
+        } catch (e) {}
+    }
+
+    function reportVideoPlaying(playing) {
+        try {
+            if (window.__cinejoyNative && window.__cinejoyNative.setWebVideoPlaying) {
+                window.__cinejoyNative.setWebVideoPlaying(!!playing);
             }
         } catch (e) {}
     }
@@ -558,7 +645,7 @@ object SpatialNavigationEngine {
     }
 
     function wakePlayerHud() {
-        var root = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector(".player-root") || document.body;
+        var root = document.querySelector(".player-root") || document.body;
         if (!root) {
             return;
         }
@@ -570,35 +657,12 @@ object SpatialNavigationEngine {
         if (isWatchRoute()) {
             state.hudRetryWakeTimer = setTimeout(function() {
                 state.hudRetryWakeTimer = null;
-                var currentRoot = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector(".player-root");
+                var currentRoot = document.querySelector(".player-root");
                 if (isWatchRoute() && currentRoot && ((currentRoot.classList && currentRoot.classList.contains("cursor-none")) || currentRoot.querySelectorAll("button").length === 0)) {
                     dispatchPointerSweep(currentRoot);
                 }
             }, 80);
         }
-    }
-
-    function isInFullscreen() {
-        var nativeFs = false;
-        try {
-            nativeFs = !!(window.__cinejoyNative && window.__cinejoyNative.isFullscreenActive && window.__cinejoyNative.isFullscreenActive());
-        } catch (e) {}
-        return !!(state.isNativeFullscreen || document.fullscreenElement || document.webkitFullscreenElement || nativeFs);
-    }
-
-    function isFullscreenButton(el) {
-        if (!el) {
-            return false;
-        }
-        var aria = (el.getAttribute("aria-label") || "").toLowerCase();
-        var title = (el.getAttribute("title") || "").toLowerCase();
-        var txt = (el.innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
-        return aria.indexOf("fullscreen") !== -1 ||
-            aria.indexOf("full screen") !== -1 ||
-            title.indexOf("fullscreen") !== -1 ||
-            title.indexOf("full screen") !== -1 ||
-            txt === "fullscreen" ||
-            txt === "exit fullscreen";
     }
 
     function isSeekControlElement(el) {
@@ -660,10 +724,7 @@ object SpatialNavigationEngine {
     }
 
     function getPlayerRoot(vid) {
-        return document.fullscreenElement ||
-            document.webkitFullscreenElement ||
-            document.querySelector(".player-root") ||
-            (vid ? vid.parentElement : null);
+        return document.querySelector(".player-root") || (vid ? vid.parentElement : null);
     }
 
     function isProtectedPlayerNode(node, vid) {
@@ -807,54 +868,33 @@ object SpatialNavigationEngine {
             return;
         }
         state.boundVideoRef = vid;
+        if (window.__cinejoyBindVideoFit) {
+            window.__cinejoyBindVideoFit(vid);
+        }
         vid.addEventListener("loadeddata", function() {
             syncWatchPageState();
         });
         vid.addEventListener("error", function() {
+            reportVideoPlaying(false);
             syncWatchPageState();
         });
         vid.addEventListener("play", function() {
+            reportVideoPlaying(true);
             syncWatchPageState();
             scheduleHudAutoHide();
         });
         vid.addEventListener("playing", function() {
+            reportVideoPlaying(true);
             syncWatchPageState();
             scheduleHudAutoHide();
         });
         vid.addEventListener("pause", function() {
+            reportVideoPlaying(false);
             showPlayerControls(false);
         });
-    }
-
-    function onFullscreenChanged(active) {
-        state.isNativeFullscreen = !!active;
-        showPlayerControls(true);
-        setTimeout(function() {
-            syncWatchPageState();
-            markPlayerControlContainers();
-            scanElements(false);
-            var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-            var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-            if (!findActiveOverlay(vw, vh) && !state.hudHidden) {
-                var fsBtn = null;
-                var btns = document.querySelectorAll("button");
-                for (var i = 0; i < btns.length; i++) {
-                    if (isFullscreenButton(btns[i]) && isVisibleElement(btns[i], vw, vh, true)) {
-                        fsBtn = btns[i];
-                        break;
-                    }
-                }
-                var seekBar = findNativeSeekControl();
-                if (fsBtn) {
-                    applyFocus(fsBtn);
-                } else if (seekBar) {
-                    applyFocus(seekBar);
-                } else {
-                    ensureFocus();
-                }
-            }
-            scheduleHudAutoHide();
-        }, 120);
+        vid.addEventListener("ended", function() {
+            reportVideoPlaying(false);
+        });
     }
 
     function isNodeVisiblyRendered(node, stopRoot) {
@@ -880,7 +920,7 @@ object SpatialNavigationEngine {
         if (playerRoot && playerRoot.classList && playerRoot.classList.contains("cursor-none")) {
             return false;
         }
-        var nodes = document.querySelectorAll('[data-cj-seekbar="1"], button[aria-label="Pause"], button[aria-label="Play"], button[aria-label*="Fullscreen"], button[aria-label*="fullscreen"]');
+        var nodes = document.querySelectorAll('[data-cj-seekbar="1"], button[aria-label="Pause"], button[aria-label="Play"]');
         for (var i = 0; i < nodes.length; i++) {
             var el = nodes[i];
             if (!el.getBoundingClientRect) {
@@ -973,7 +1013,12 @@ object SpatialNavigationEngine {
     function syncWatchPageState() {
         var onWatch = isWatchRoute();
         syncWatchGuardTimer(onWatch);
+        if (window.__cinejoyRenderUpdateBanner) {
+            window.__cinejoyRenderUpdateBanner();
+        }
         if (onWatch) {
+            document.documentElement.classList.add(WATCH_CLASS);
+            reportSurfaceTransparency(true);
             var seekInput = document.querySelector('input[aria-label="Seek Video"], input[type="range"]');
             var seekWrapper = (seekInput && seekInput.parentElement) ? seekInput.parentElement : document.querySelector('[role="slider"]');
             if (seekWrapper && seekWrapper.getAttribute("data-cj-seekbar") !== "1") {
@@ -987,11 +1032,9 @@ object SpatialNavigationEngine {
             if (vid) {
                 bindVideoPlaybackEvents(vid);
                 pruneSubtitleTracks(vid);
-            }
-            var playable = isVideoActivelyPlayable(vid);
-            reportSurfaceTransparency(playable);
-            if (playable) {
-                document.documentElement.classList.add(WATCH_CLASS);
+                if (window.__cinejoyApplyVideoFit) {
+                    window.__cinejoyApplyVideoFit(vid);
+                }
                 var cur = vid;
                 while (cur && cur !== document.documentElement) {
                     if (cur.getAttribute("data-cj-trans") !== "1") {
@@ -1003,15 +1046,13 @@ object SpatialNavigationEngine {
                     cur = cur.parentElement;
                 }
                 markPlayerControlContainers();
-                if (!vid.paused && !state.hudHidden && !state.hudAutoHideTimer) {
+                if (isVideoActivelyPlayable(vid) && !vid.paused && !state.hudHidden && !state.hudAutoHideTimer) {
                     scheduleHudAutoHide();
                 }
-            } else {
-                resetHudAutoHide();
-                clearTransparentSurfaceMarks();
             }
         } else {
             reportSurfaceTransparency(false);
+            reportVideoPlaying(false);
             resetHudAutoHide();
             clearTransparentSurfaceMarks();
             var strayVideos = document.querySelectorAll("video");
@@ -1030,7 +1071,8 @@ object SpatialNavigationEngine {
         style.setAttribute(STYLE_ATTR, "true");
         style.type = "text/css";
         style.textContent =
-            "*, *::before, *::after {" +
+            "*:not(.login-backdrop):not(.login-backdrop *):not(.turnstile-wrap):not(.turnstile-wrap *):not(#cinejoy-update-card):not(#cinejoy-update-card *)," +
+            " *::before, *::after {" +
             " backdrop-filter: none !important;" +
             " -webkit-backdrop-filter: none !important;" +
             " transition: none !important;" +
@@ -1038,7 +1080,7 @@ object SpatialNavigationEngine {
             " box-shadow: none !important;" +
             " will-change: auto !important;" +
             " }" +
-            "*:not(.animate-spin) {" +
+            "*:not(.animate-spin):not(.login-backdrop):not(.login-backdrop *):not(.turnstile-wrap):not(.turnstile-wrap *) {" +
             " animation: none !important;" +
             " }" +
             "html .dot-filling, html[data-flat-ui=\"on\"] .dot-filling {" +
@@ -1048,15 +1090,27 @@ object SpatialNavigationEngine {
             "[class*=\"blur-\"]:not([class*=\"backdrop-blur\"]), .ambient-bleed {" +
             " display: none !important;" +
             " }" +
+            "button[aria-label*=\"fullscreen\" i], button[aria-label*=\"full screen\" i], button[title*=\"fullscreen\" i], button[title*=\"full screen\" i] {" +
+            " display: none !important;" +
+            " visibility: hidden !important;" +
+            " pointer-events: none !important;" +
+            " }" +
+            "html." + WATCH_CLASS + " .player-root {" +
+            " position: fixed !important;" +
+            " inset: 0 !important;" +
+            " width: 100dvw !important;" +
+            " height: 100dvh !important;" +
+            " max-width: 100dvw !important;" +
+            " max-height: 100dvh !important;" +
+            " overflow: hidden !important;" +
+            " }" +
             "html .lp-subtitle {" +
             " text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95) !important;" +
             " background-color: rgba(0, 0, 0, 0.72) !important;" +
             " padding: 2px 8px !important;" +
             " border-radius: 4px !important;" +
             " }" +
-            "html." + WATCH_CLASS + ", html." + WATCH_CLASS + " > body, html." + WATCH_CLASS + " .app-shell, html." + WATCH_CLASS + " .player-root, html." + WATCH_CLASS + " video," +
-            " html." + WATCH_CLASS + " *:fullscreen, html." + WATCH_CLASS + " *:-webkit-full-screen," +
-            " html." + WATCH_CLASS + " *::backdrop, html." + WATCH_CLASS + " *::-webkit-backdrop {" +
+            "html." + WATCH_CLASS + ", html." + WATCH_CLASS + " > body, html." + WATCH_CLASS + " .app-shell, html." + WATCH_CLASS + " .player-root, html." + WATCH_CLASS + " video {" +
             " background: transparent !important;" +
             " background-color: transparent !important;" +
             " }" +
@@ -1120,6 +1174,9 @@ object SpatialNavigationEngine {
         var cur = node;
         while (cur && cur !== document.body && cur !== document.documentElement) {
             if (cur.nodeType === 1) {
+                if (cur.id === "cinejoy-update-card") {
+                    return null;
+                }
                 var style = window.getComputedStyle(cur);
                 if (style && style.position === "fixed" && style.display !== "none" && style.visibility !== "hidden") {
                     var rect = cur.getBoundingClientRect();
@@ -1179,7 +1236,7 @@ object SpatialNavigationEngine {
         var bestFixedZ = 99;
         for (var j = 0; j < fixedNodes.length; j++) {
             var f = fixedNodes[j];
-            if (!isNodeDisplayed(f)) {
+            if (f.id === "cinejoy-update-card" || !isNodeDisplayed(f)) {
                 continue;
             }
             var fs = window.getComputedStyle(f);
@@ -1217,6 +1274,9 @@ object SpatialNavigationEngine {
         if (!el || !el.getBoundingClientRect) {
             return false;
         }
+        if (el.closest && el.closest("[inert]")) {
+            return false;
+        }
         if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
             return false;
         }
@@ -1224,13 +1284,16 @@ object SpatialNavigationEngine {
             return false;
         }
         if (el.tagName === "BUTTON") {
-            var bAria = el.getAttribute("aria-label") || "";
-            if (bAria === "Scroll left" || bAria === "Scroll right" || bAria.indexOf("Go to slide ") === 0) {
+            var bAria = (el.getAttribute("aria-label") || "").toLowerCase();
+            var bTitle = (el.getAttribute("title") || "").toLowerCase();
+            if (bAria === "scroll left" || bAria === "scroll right" || bAria.indexOf("go to slide ") === 0 ||
+                bAria.indexOf("fullscreen") !== -1 || bAria.indexOf("full screen") !== -1 ||
+                bTitle.indexOf("fullscreen") !== -1 || bTitle.indexOf("full screen") !== -1) {
                 return false;
             }
         }
         var tabIdx = el.getAttribute("tabindex");
-        if (tabIdx === "-1" && !matchesSelector(el, "a[href], button, input, select, textarea, iframe")) {
+        if (tabIdx === "-1" && !matchesSelector(el, "a[href], button, input, select, textarea, iframe, .turnstile-slot, [data-sitekey]")) {
             return false;
         }
         var rect = el.getBoundingClientRect();
@@ -1241,7 +1304,7 @@ object SpatialNavigationEngine {
         if (rect.width > vw * 0.92 && rect.height > vh * 0.85) {
             return false;
         }
-        if (el.tagName === "DIV") {
+        if (el.tagName === "DIV" && !isTurnstileElement(el)) {
             if (rect.width > vw * 0.70 && rect.height > vh * 0.50 && !isSeekControlElement(el)) {
                 return false;
             }
@@ -1347,18 +1410,30 @@ object SpatialNavigationEngine {
 
         for (var bi = 0; bi < rawList.length; bi++) {
             var outer = rawList[bi].el;
-            if (skip[bi] || outer.tagName !== "BUTTON") {
+            if (skip[bi]) {
                 continue;
             }
-            var outerAria = outer.getAttribute("aria-label") || "";
-            for (var bj = 0; bj < rawList.length; bj++) {
-                if (bi === bj || skip[bj] || rawList[bj].el.tagName !== "BUTTON") {
-                    continue;
+            if (outer.tagName === "BUTTON") {
+                var outerAria = outer.getAttribute("aria-label") || "";
+                for (var bj = 0; bj < rawList.length; bj++) {
+                    if (bi === bj || skip[bj] || rawList[bj].el.tagName !== "BUTTON") {
+                        continue;
+                    }
+                    var inner = rawList[bj].el;
+                    if (outer.contains(inner) && outer !== inner) {
+                        var innerAria = inner.getAttribute("aria-label") || "";
+                        if (outerAria && outerAria === innerAria) {
+                            skip[bi] = true;
+                            break;
+                        }
+                    }
                 }
-                var inner = rawList[bj].el;
-                if (outer.contains(inner) && outer !== inner) {
-                    var innerAria = inner.getAttribute("aria-label") || "";
-                    if (outerAria && outerAria === innerAria) {
+            } else if (isTurnstileElement(outer)) {
+                for (var tj = 0; tj < rawList.length; tj++) {
+                    if (bi === tj || skip[tj]) {
+                        continue;
+                    }
+                    if (outer.contains(rawList[tj].el) && isTurnstileElement(rawList[tj].el)) {
                         skip[bi] = true;
                         break;
                     }
@@ -1430,7 +1505,7 @@ object SpatialNavigationEngine {
         state.currentElement = el;
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-        if (!isWatchRoute() && !findActiveOverlay(vw, vh)) {
+        if (!isWatchRoute() && !findActiveOverlay(vw, vh) && !(el.closest && el.closest("#cinejoy-update-card"))) {
             state.lastBrowseElement = el;
         }
         el.classList.add(FOCUS_CLASS);
@@ -1441,6 +1516,7 @@ object SpatialNavigationEngine {
                 el.focus();
             } catch (e2) {}
         }
+        reportInputFocused(isTextInputControl(el) && document.activeElement === el);
         var overlayNow = findActiveOverlay(vw, vh);
         if (overlayNow) {
             var ovR = overlayNow.getBoundingClientRect();
@@ -1522,7 +1598,7 @@ object SpatialNavigationEngine {
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
             var item = state.spatialMap[i];
-            if (isInHeaderBar(item.el)) {
+            if (isInHeaderBar(item.el) || (item.el.closest && item.el.closest("#cinejoy-update-card"))) {
                 continue;
             }
             var inView = item.bottom > 80 && item.top < vh && item.right > 0 && item.left < vw;
@@ -1877,20 +1953,7 @@ object SpatialNavigationEngine {
         }
     }
 
-    function dispatchPointerEvent(el, type, cx, cy, shouldBubble) {
-        try {
-            var evt = new MouseEvent(type, {
-                bubbles: shouldBubble !== false,
-                cancelable: true,
-                view: window,
-                clientX: cx,
-                clientY: cy
-            });
-            el.dispatchEvent(evt);
-        } catch (e) {}
-    }
-
-    function prepareTapCoords(el) {
+    function prepareTapCoords(el, useTurnstileCheckboxOffset) {
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var rect = el.getBoundingClientRect();
@@ -1904,14 +1967,30 @@ object SpatialNavigationEngine {
             }
             rect = el.getBoundingClientRect();
         }
-        var cx = Math.max(1, Math.min(vw - 1, rect.left + rect.width * 0.5));
+        var rawCx = useTurnstileCheckboxOffset
+            ? (rect.left + Math.min(32, rect.width * 0.14))
+            : (rect.left + rect.width * 0.5);
+        var cx = Math.max(1, Math.min(vw - 1, rawCx));
         var cy = Math.max(1, Math.min(vh - 1, rect.top + rect.height * 0.5));
         if (isTextInputControl(el)) {
             try {
                 el.focus();
             } catch (e3) {}
+            reportInputFocused(true);
         }
         return (cx / vw).toFixed(5) + "," + (cy / vh).toFixed(5);
+    }
+
+    function isMatchingSubmitLabel(txt) {
+        return txt === "sign in" ||
+            txt === "log in" ||
+            txt === "sign up" ||
+            txt === "register" ||
+            txt === "create account" ||
+            txt === "generate my key" ||
+            txt === "create" ||
+            txt === "submit" ||
+            txt === "continue";
     }
 
     function submitParentFormAction(inputEl) {
@@ -1924,7 +2003,7 @@ object SpatialNavigationEngine {
                     for (var bc = 0; bc < btnsCheck.length; bc++) {
                         var bTxt = (btnsCheck[bc].innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
                         var bTitle = (btnsCheck[bc].getAttribute("title") || "").toLowerCase();
-                        if (bTitle === "create & add" || bTxt === "create" || bTxt === "sign in" || bTxt === "submit") {
+                        if (btnsCheck[bc].type === "submit" || bTitle === "create & add" || isMatchingSubmitLabel(bTxt)) {
                             container = cur;
                             break;
                         }
@@ -1939,12 +2018,17 @@ object SpatialNavigationEngine {
         if (!container) {
             return false;
         }
-        var allBtns = container.querySelectorAll("button");
         var addMenuSubmit = container.querySelector('button[title="Create & Add"]');
         if (addMenuSubmit && !addMenuSubmit.disabled) {
             addMenuSubmit.click();
             return true;
         }
+        var typeSubmit = container.querySelector('button[type="submit"]');
+        if (typeSubmit && !typeSubmit.disabled) {
+            typeSubmit.click();
+            return true;
+        }
+        var allBtns = container.querySelectorAll("button");
         var matched = [];
         for (var i = 0; i < allBtns.length; i++) {
             var b = allBtns[i];
@@ -1952,7 +2036,7 @@ object SpatialNavigationEngine {
                 continue;
             }
             var txt = (b.innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
-            if (txt === "create" || txt === "sign in" || txt === "submit") {
+            if (isMatchingSubmitLabel(txt)) {
                 matched.push(b);
             }
         }
@@ -1961,6 +2045,27 @@ object SpatialNavigationEngine {
             return true;
         }
         return false;
+    }
+
+    function findNextVisibleInputInContainer(inputEl) {
+        var container = inputEl.closest ? inputEl.closest("form, .login-backdrop, .add-menu") : null;
+        if (!container) {
+            return null;
+        }
+        var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        var fields = container.querySelectorAll("input, textarea");
+        var visibleFields = [];
+        for (var i = 0; i < fields.length; i++) {
+            if (isTextInputControl(fields[i]) && isVisibleElement(fields[i], vw, vh, true)) {
+                visibleFields.push(fields[i]);
+            }
+        }
+        var idx = visibleFields.indexOf(inputEl);
+        if (idx >= 0 && idx < visibleFields.length - 1) {
+            return visibleFields[idx + 1];
+        }
+        return null;
     }
 
     function clickNativePlayPause() {
@@ -2019,60 +2124,50 @@ object SpatialNavigationEngine {
             return "clicked";
         }
 
-        if (isFullscreenButton(el)) {
-            if (isInFullscreen()) {
-                state.isNativeFullscreen = false;
-                try {
-                    if (document.exitFullscreen) {
-                        document.exitFullscreen();
-                    } else if (document.webkitExitFullscreen) {
-                        document.webkitExitFullscreen();
+        if (isTextInputControl(el)) {
+            if (isEnterKey && document.activeElement === el) {
+                var val = (el.value || "").trim();
+                var nextInput = findNextVisibleInputInContainer(el);
+                if (nextInput) {
+                    applyFocus(nextInput);
+                    return "input-tap:" + prepareTapCoords(nextInput, false);
+                }
+                if (el.id === "account-input") {
+                    var digitsOnly = val.replace(/\D/g, "");
+                    if (digitsOnly.length !== 16) {
+                        return "input-tap:" + prepareTapCoords(el, false);
                     }
-                } catch (eFs) {}
-                try {
-                    if (window.__cinejoyNative && window.__cinejoyNative.exitFullscreen) {
-                        window.__cinejoyNative.exitFullscreen();
+                }
+                if (val.length > 0) {
+                    var submitted = submitParentFormAction(el);
+                    if (!submitted) {
+                        try {
+                            el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                        } catch (eKey) {}
                     }
-                } catch (eFs2) {}
-                showPlayerControls(true);
-                return "clicked";
+                    try {
+                        el.blur();
+                    } catch (eBlur) {}
+                    reportInputFocused(false);
+                    setTimeout(function() {
+                        scanElements(false);
+                        ensureFocus();
+                    }, 140);
+                    return "hide-ime";
+                }
             }
-            showPlayerControls(true);
-            return "tap-fs:" + prepareTapCoords(el);
+            return "input-tap:" + prepareTapCoords(el, false);
         }
 
-        if (isTextInputControl(el)) {
-            if (isEnterKey && document.activeElement === el && (el.value || "").trim().length > 0) {
-                try {
-                    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-                } catch (eKey) {}
-                submitParentFormAction(el);
-                try {
-                    el.blur();
-                } catch (eBlur) {}
-                setTimeout(function() {
-                    scanElements(false);
-                    ensureFocus();
-                }, 140);
-                return "hide-ime";
-            }
-            return "input-tap:" + prepareTapCoords(el);
+        if (isTurnstileElement(el)) {
+            return "tap:" + prepareTapCoords(el, true);
         }
 
         if (el.tagName === "IFRAME") {
-            return "tap:" + prepareTapCoords(el);
+            return "tap:" + prepareTapCoords(el, false);
         }
 
         var hasParentButton = !!(el.parentElement && el.parentElement.closest && el.parentElement.closest("button"));
-        var rect = el.getBoundingClientRect();
-        var cx = rect.left + rect.width * 0.5;
-        var cy = rect.top + rect.height * 0.5;
-
-        dispatchPointerEvent(el, "pointerdown", cx, cy, !hasParentButton);
-        dispatchPointerEvent(el, "mousedown", cx, cy, !hasParentButton);
-        dispatchPointerEvent(el, "pointerup", cx, cy, !hasParentButton);
-        dispatchPointerEvent(el, "mouseup", cx, cy, !hasParentButton);
-
         if (typeof el.click === "function") {
             if (hasParentButton) {
                 var stopNestedClick = function(ev) {
@@ -2088,7 +2183,12 @@ object SpatialNavigationEngine {
                 el.click();
             }
         } else {
-            dispatchPointerEvent(el, "click", cx, cy, !hasParentButton);
+            var rect = el.getBoundingClientRect();
+            var cx = rect.left + rect.width * 0.5;
+            var cy = rect.top + rect.height * 0.5;
+            try {
+                el.dispatchEvent(new MouseEvent("click", { bubbles: !hasParentButton, cancelable: true, view: window, clientX: cx, clientY: cy }));
+            } catch (eClk) {}
         }
 
         setTimeout(function() {
@@ -2108,6 +2208,7 @@ object SpatialNavigationEngine {
             try {
                 activeEl.blur();
             } catch (e) {}
+            reportInputFocused(false);
             return "blur-ime";
         }
 
@@ -2234,6 +2335,9 @@ object SpatialNavigationEngine {
             state.focusListenerInstalled = true;
             document.addEventListener("focusin", function(ev) {
                 var target = ev && ev.target;
+                if (isTextInputControl(target)) {
+                    reportInputFocused(true);
+                }
                 if (!target || target === state.currentElement || !isTextInputControl(target) || !document.body || !document.body.contains(target)) {
                     return;
                 }
@@ -2248,15 +2352,22 @@ object SpatialNavigationEngine {
                     applyFocus(target);
                 }
             }, true);
+            document.addEventListener("focusout", function(ev) {
+                var target = ev && ev.target;
+                if (isTextInputControl(target)) {
+                    reportInputFocused(false);
+                }
+            }, true);
         }
         if (state.observer || !document.body || typeof MutationObserver === "undefined") {
             return;
         }
         state.observer = new MutationObserver(function() {
             if (state.refreshTimer) {
-                clearTimeout(state.refreshTimer);
+                return;
             }
             state.refreshTimer = setTimeout(function() {
+                state.refreshTimer = null;
                 state.cacheTime = 0;
                 syncWatchPageState();
                 var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
@@ -2279,7 +2390,7 @@ object SpatialNavigationEngine {
                         }
                     } catch (e) {}
                 }
-            }, 250);
+            }, 300);
         });
         state.observer.observe(document.body, { childList: true, subtree: true });
     }
@@ -2308,23 +2419,6 @@ object SpatialNavigationEngine {
         dismissActiveOverlay: dismissActiveOverlay,
         toggleVideo: toggleVideo,
         seekVideo: seekVideo,
-        onFullscreenChanged: onFullscreenChanged,
-        getFullscreenTapCoords: function() {
-            var btns = document.querySelectorAll("button");
-            for (var i = 0; i < btns.length; i++) {
-                if (isFullscreenButton(btns[i])) {
-                    var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-                    var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-                    var r = btns[i].getBoundingClientRect();
-                    if (r.width >= 12 && r.height >= 12) {
-                        var cx = Math.max(1, Math.min(vw - 1, r.left + r.width * 0.5));
-                        var cy = Math.max(1, Math.min(vh - 1, r.top + r.height * 0.5));
-                        return (cx / vw).toFixed(5) + "," + (cy / vh).toFixed(5);
-                    }
-                }
-            }
-            return "";
-        },
         releaseOverlay: releaseOverlaySafely,
         getCount: function() { return state.spatialMap.length; }
     };
@@ -2335,6 +2429,10 @@ object SpatialNavigationEngine {
 
     private const val MOBILE_PLAYBACK_SCRIPT = """
 (function() {
+    if (window !== window.top) {
+        return;
+    }
+
     if (window.__cinejoyMobileHud && window.__cinejoyMobileHud.initialized) {
         window.__cinejoyMobileHud.refresh();
         return;
@@ -2370,6 +2468,14 @@ object SpatialNavigationEngine {
         } catch (e) {}
     }
 
+    function reportVideoPlaying(playing) {
+        try {
+            if (window.__cinejoyNative && window.__cinejoyNative.setWebVideoPlaying) {
+                window.__cinejoyNative.setWebVideoPlaying(!!playing);
+            }
+        } catch (e) {}
+    }
+
     function injectMobileStyles() {
         if (document.querySelector("style[" + STYLE_ATTR + "=\"true\"]")) {
             return;
@@ -2378,6 +2484,25 @@ object SpatialNavigationEngine {
         style.setAttribute(STYLE_ATTR, "true");
         style.type = "text/css";
         style.textContent =
+            ".login-backdrop {" +
+            " overflow-y: auto !important;" +
+            " align-items: flex-start !important;" +
+            " padding-top: max(16px, env(safe-area-inset-top, 16px)) !important;" +
+            " }" +
+            "button[aria-label*=\"fullscreen\" i], button[aria-label*=\"full screen\" i], button[title*=\"fullscreen\" i], button[title*=\"full screen\" i] {" +
+            " display: none !important;" +
+            " visibility: hidden !important;" +
+            " pointer-events: none !important;" +
+            " }" +
+            "html." + WATCH_CLASS + " .player-root {" +
+            " position: fixed !important;" +
+            " inset: 0 !important;" +
+            " width: 100dvw !important;" +
+            " height: 100dvh !important;" +
+            " max-width: 100dvw !important;" +
+            " max-height: 100dvh !important;" +
+            " overflow: hidden !important;" +
+            " }" +
             "html." + WATCH_CLASS + ", html." + WATCH_CLASS + " > body, html." + WATCH_CLASS + " .app-shell, html." + WATCH_CLASS + " .player-root, html." + WATCH_CLASS + " video {" +
             " background: transparent !important;" +
             " background-color: transparent !important;" +
@@ -2430,7 +2555,7 @@ object SpatialNavigationEngine {
     }
 
     function hasMountedPlayerControls() {
-        var root = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector(".player-root");
+        var root = document.querySelector(".player-root");
         if (!root) {
             return false;
         }
@@ -2442,7 +2567,7 @@ object SpatialNavigationEngine {
 
     function markHudChrome() {
         var vid = document.querySelector("video");
-        var root = document.fullscreenElement || document.webkitFullscreenElement || document.querySelector(".player-root") || (vid ? vid.parentElement : null);
+        var root = document.querySelector(".player-root") || (vid ? vid.parentElement : null);
         if (!root) {
             return;
         }
@@ -2500,6 +2625,9 @@ object SpatialNavigationEngine {
             watchGuardTimer = setInterval(function() {
                 if (isWatchRoute()) {
                     refresh();
+                } else {
+                    clearInterval(watchGuardTimer);
+                    watchGuardTimer = null;
                 }
             }, 3000);
         } else if (!onWatch && watchGuardTimer) {
@@ -2512,40 +2640,51 @@ object SpatialNavigationEngine {
         injectMobileStyles();
         var onWatch = isWatchRoute();
         syncWatchGuardTimer(onWatch);
+        if (window.__cinejoyRenderUpdateBanner) {
+            window.__cinejoyRenderUpdateBanner();
+        }
         if (onWatch) {
+            document.documentElement.classList.add(WATCH_CLASS);
+            reportTransparency(true);
             var vid = document.querySelector("video");
-            if (vid && boundVid !== vid) {
-                boundVid = vid;
-                vid.addEventListener("loadeddata", refresh);
-                vid.addEventListener("error", refresh);
-                vid.addEventListener("play", function() {
-                    refresh();
-                    scheduleHide();
-                });
-                vid.addEventListener("playing", function() {
-                    refresh();
-                    scheduleHide();
-                });
-                vid.addEventListener("pause", function() {
-                    clearTimer();
-                    document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
-                });
-            }
-            var playable = isVideoActivelyPlayable(vid);
-            reportTransparency(playable);
-            if (playable) {
-                document.documentElement.classList.add(WATCH_CLASS);
+            if (vid) {
+                if (window.__cinejoyBindVideoFit) {
+                    window.__cinejoyBindVideoFit(vid);
+                }
+                if (boundVid !== vid) {
+                    boundVid = vid;
+                    vid.addEventListener("loadeddata", refresh);
+                    vid.addEventListener("error", function() {
+                        reportVideoPlaying(false);
+                        refresh();
+                    });
+                    vid.addEventListener("play", function() {
+                        reportVideoPlaying(true);
+                        refresh();
+                        scheduleHide();
+                    });
+                    vid.addEventListener("playing", function() {
+                        reportVideoPlaying(true);
+                        refresh();
+                        scheduleHide();
+                    });
+                    vid.addEventListener("pause", function() {
+                        reportVideoPlaying(false);
+                        clearTimer();
+                        document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
+                    });
+                    vid.addEventListener("ended", function() {
+                        reportVideoPlaying(false);
+                    });
+                }
                 markHudChrome();
-                if (!vid.paused && !hudTimer && !document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
+                if (isVideoActivelyPlayable(vid) && !vid.paused && !hudTimer && !document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
                     scheduleHide();
                 }
-            } else {
-                clearTimer();
-                document.documentElement.classList.remove(WATCH_CLASS);
-                document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             }
         } else {
             reportTransparency(false);
+            reportVideoPlaying(false);
             clearTimer();
             document.documentElement.classList.remove(WATCH_CLASS);
             document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
@@ -2562,9 +2701,12 @@ object SpatialNavigationEngine {
 
     function scheduleDebouncedRefresh() {
         if (refreshTimer) {
-            clearTimeout(refreshTimer);
+            return;
         }
-        refreshTimer = setTimeout(refresh, 160);
+        refreshTimer = setTimeout(function() {
+            refreshTimer = null;
+            refresh();
+        }, 240);
     }
 
     document.addEventListener("click", function(e) {
@@ -2660,6 +2802,16 @@ object SpatialNavigationEngine {
         }
     }
 
+    fun showUpdateBanner(webView: WebView, payloadJson: String) {
+        runOnUiImmediate(webView) {
+            val bottomCenter = !BuildConfig.IS_TV_PLATFORM
+            safeEvaluateJs(
+                webView,
+                "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner($payloadJson, $bottomCenter); }"
+            )
+        }
+    }
+
     fun refreshMap(webView: WebView) {
         runOnUiImmediate(webView) {
             if (BuildConfig.IS_TV_PLATFORM) {
@@ -2749,22 +2901,6 @@ object SpatialNavigationEngine {
         }
     }
 
-    fun onFullscreenChanged(webView: WebView, active: Boolean) {
-        runOnUiImmediate(webView) {
-            if (BuildConfig.IS_TV_PLATFORM) {
-                safeEvaluateJs(
-                    webView,
-                    "if (window.__cinejoySpatialNav && window.__cinejoySpatialNav.onFullscreenChanged) { window.__cinejoySpatialNav.onFullscreenChanged($active); }"
-                )
-            } else {
-                safeEvaluateJs(
-                    webView,
-                    "if (window.__cinejoyMobileHud) { window.__cinejoyMobileHud.refresh(); }"
-                )
-            }
-        }
-    }
-
     fun moveFocus(webView: WebView, direction: String) {
         if (!BuildConfig.IS_TV_PLATFORM) {
             return
@@ -2779,11 +2915,9 @@ object SpatialNavigationEngine {
 
     fun activateFocusedElement(
         webView: WebView,
-        activeCustomView: View? = null,
         isEnterKey: Boolean = false,
         onShowIme: () -> Unit = {},
-        onHideIme: () -> Unit = {},
-        isFullscreenProvider: () -> Boolean = { false }
+        onHideIme: () -> Unit = {}
     ) {
         if (!BuildConfig.IS_TV_PLATFORM) {
             return
@@ -2799,41 +2933,19 @@ object SpatialNavigationEngine {
                     return@safeEvaluateJs
                 }
                 val isInputTap = cleaned.startsWith("input-tap:")
-                val isFullscreenTap = cleaned.startsWith("tap-fs:")
-                if (cleaned.startsWith("tap:") || isFullscreenTap || isInputTap) {
-                    val rawCoords = when {
-                        isFullscreenTap -> cleaned.removePrefix("tap-fs:")
-                        isInputTap -> cleaned.removePrefix("input-tap:")
-                        else -> cleaned.removePrefix("tap:")
+                if (cleaned.startsWith("tap:") || isInputTap) {
+                    val rawCoords = if (isInputTap) {
+                        cleaned.removePrefix("input-tap:")
+                    } else {
+                        cleaned.removePrefix("tap:")
                     }
                     val coords = rawCoords.split(",")
                     val rx = coords.getOrNull(0)?.toFloatOrNull()
                     val ry = coords.getOrNull(1)?.toFloatOrNull()
                     if (rx != null && ry != null && rx in 0.0f..1.0f && ry in 0.0f..1.0f && webView.width > 0 && webView.height > 0) {
-                        val isFullscreen = isFullscreenProvider()
-                        val targetView = if (isFullscreen && activeCustomView != null) activeCustomView else webView
-                        val tw = if (targetView.width > 0) targetView.width.toFloat() else webView.width.toFloat()
-                        val th = if (targetView.height > 0) targetView.height.toFloat() else webView.height.toFloat()
-                        dispatchTrustedTap(targetView, rx * tw, ry * th)
+                        dispatchTrustedTap(webView, rx * webView.width.toFloat(), ry * webView.height.toFloat())
                         if (isInputTap) {
                             onShowIme()
-                        } else if (isFullscreenTap) {
-                            webView.postDelayed({
-                                if (!isFullscreenProvider()) {
-                                    safeEvaluateJs(
-                                        webView,
-                                        "window.__cinejoySpatialNav ? window.__cinejoySpatialNav.getFullscreenTapCoords() : ''"
-                                    ) { retryRaw ->
-                                        val retryCoords = retryRaw?.trim()?.trim('"').orEmpty().split(",")
-                                        val rrx = retryCoords.getOrNull(0)?.toFloatOrNull()
-                                        val rry = retryCoords.getOrNull(1)?.toFloatOrNull()
-                                        if (rrx != null && rry != null && rrx in 0.0f..1.0f && rry in 0.0f..1.0f && webView.width > 0 && webView.height > 0) {
-                                            dispatchTrustedTap(webView, rrx * webView.width.toFloat(), rry * webView.height.toFloat())
-                                        }
-                                    }
-                                }
-                                refreshMap(webView)
-                            }, 380L)
                         } else {
                             webView.postDelayed({ refreshMap(webView) }, 350L)
                         }
