@@ -79,7 +79,7 @@ object SpatialNavigationEngine {
                 existing = document.createElement("div");
                 existing.id = "cinejoy-auth-status-notice";
                 existing.setAttribute("role", "status");
-                existing.style.cssText = "margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.38);color:rgb(254,243,199);font-size:13px;line-height:1.4;text-align:center;";
+                existing.style.cssText = "margin:12px 24px 0;padding:10px 14px;border-radius:14px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.09);color:rgba(255,255,255,0.72);font-size:12.5px;line-height:1.4;text-align:center;";
                 card.appendChild(existing);
             }
             existing.textContent = message;
@@ -285,27 +285,27 @@ object SpatialNavigationEngine {
             var posCss = st.isBottomCenter
                 ? "left:50%;transform:translateX(-50%);bottom:calc(74px + env(safe-area-inset-bottom, 0px));"
                 : "right:20px;bottom:20px;";
-            card.style.cssText = "position:fixed;" + posCss + "z-index:95;max-width:340px;width:calc(100vw - 32px);background:rgba(15,15,19,0.92);border:1px solid rgba(255,255,255,0.12);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,0.45);padding:14px 16px;color:rgb(242,244,248);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;box-sizing:border-box;";
+            card.style.cssText = "position:fixed;" + posCss + "z-index:95;max-width:340px;width:calc(100vw - 32px);background:rgba(18,18,22,0.94);border:1px solid rgba(255,255,255,0.08);border-radius:24px;box-shadow:0 24px 64px rgba(0,0,0,0.65);padding:18px 20px;color:rgb(255,255,255);font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;box-sizing:border-box;";
 
             var header = document.createElement("div");
-            header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;";
+            header.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:10px;";
             var title = document.createElement("span");
-            title.style.cssText = "font-size:14px;font-weight:700;letter-spacing:-0.01em;color:rgb(255,255,255);";
-            title.textContent = "Update Ready";
+            title.style.cssText = "font-size:15px;font-weight:600;letter-spacing:-0.015em;color:rgb(255,255,255);";
+            title.textContent = "Update available";
             var pill = document.createElement("span");
-            pill.style.cssText = "font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(255,214,10,0.16);color:rgb(255,214,10);";
+            pill.style.cssText = "font-size:12px;font-weight:500;color:rgba(255,255,255,0.45);";
             pill.textContent = "v" + String(payload.version || "");
             header.appendChild(title);
             header.appendChild(pill);
             card.appendChild(header);
 
             var groups = [
-                { key: "added", label: "Added", color: "rgb(52,211,153)", bg: "rgba(52,211,153,0.14)" },
-                { key: "fixed", label: "Fixed", color: "rgb(251,191,36)", bg: "rgba(251,191,36,0.14)" },
-                { key: "removed", label: "Removed", color: "rgb(248,113,113)", bg: "rgba(248,113,113,0.14)" }
+                { key: "added", label: "Added" },
+                { key: "fixed", label: "Fixed" },
+                { key: "removed", label: "Removed" }
             ];
             var listWrap = document.createElement("div");
-            listWrap.style.cssText = "display:flex;flex-direction:column;gap:5px;margin-bottom:12px;max-height:132px;overflow-y:auto;";
+            listWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;margin-bottom:16px;max-height:132px;overflow-y:auto;";
             var totalItems = 0;
             for (var gi = 0; gi < groups.length; gi++) {
                 var g = groups[gi];
@@ -313,9 +313,9 @@ object SpatialNavigationEngine {
                 for (var ii = 0; ii < items.length && ii < 2; ii++) {
                     totalItems++;
                     var row = document.createElement("div");
-                    row.style.cssText = "display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.35;color:rgba(235,238,245,0.88);";
+                    row.style.cssText = "display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:rgba(255,255,255,0.72);";
                     var tag = document.createElement("span");
-                    tag.style.cssText = "flex-shrink:0;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;background:" + g.bg + ";color:" + g.color + ";margin-top:1px;";
+                    tag.style.cssText = "flex-shrink:0;font-size:11px;font-weight:600;color:rgba(255,255,255,0.42);min-width:46px;";
                     tag.textContent = g.label;
                     var txt = document.createElement("span");
                     txt.textContent = String(items[ii]);
@@ -326,7 +326,7 @@ object SpatialNavigationEngine {
             }
             if (totalItems === 0) {
                 var fallbackRow = document.createElement("div");
-                fallbackRow.style.cssText = "font-size:12px;line-height:1.35;color:rgba(235,238,245,0.78);";
+                fallbackRow.style.cssText = "font-size:12.5px;line-height:1.4;color:rgba(255,255,255,0.62);";
                 fallbackRow.textContent = "Bug fixes and performance improvements.";
                 listWrap.appendChild(fallbackRow);
             }
@@ -336,8 +336,8 @@ object SpatialNavigationEngine {
             actions.style.cssText = "display:flex;align-items:center;gap:8px;";
             var primaryBtn = document.createElement("button");
             primaryBtn.type = "button";
-            primaryBtn.style.cssText = "flex:1;padding:8px 12px;border:none;border-radius:10px;background:rgb(255,214,10);color:rgb(10,10,14);font-size:12px;font-weight:700;cursor:pointer;";
-            primaryBtn.textContent = payload.mode === "download" ? "Download Update" : "Restart Now";
+            primaryBtn.style.cssText = "flex:1;height:40px;padding:0 16px;border:none;border-radius:9999px;background:rgb(255,255,255);color:rgb(0,0,0);font-size:13px;font-weight:600;cursor:pointer;";
+            primaryBtn.textContent = payload.mode === "download" ? "Download" : "Restart Now";
             primaryBtn.addEventListener("click", function() {
                 try {
                     if (window.__cinejoyNative && window.__cinejoyNative.applyUpdateNow) {
@@ -348,8 +348,8 @@ object SpatialNavigationEngine {
 
             var closeBtn = document.createElement("button");
             closeBtn.type = "button";
-            closeBtn.style.cssText = "padding:8px 12px;border:1px solid rgba(255,255,255,0.16);border-radius:10px;background:rgba(255,255,255,0.06);color:rgb(225,228,236);font-size:12px;font-weight:600;cursor:pointer;";
-            closeBtn.textContent = "Close";
+            closeBtn.style.cssText = "height:40px;padding:0 16px;border:1px solid rgba(255,255,255,0.08);border-radius:9999px;background:rgba(255,255,255,0.06);color:rgba(255,255,255,0.72);font-size:13px;font-weight:500;cursor:pointer;";
+            closeBtn.textContent = "Later";
             closeBtn.addEventListener("click", function() {
                 st.dismissedVersion = payload.version;
                 try {

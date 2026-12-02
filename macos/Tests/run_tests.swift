@@ -38,8 +38,9 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedServiceHost("sub.cloudflarecaptcha.com"), "sub.cloudflarecaptcha.com allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("dnstest.dev"), "dnstest.dev allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("check.ddos-guard.net"), "check.ddos-guard.net allowed")
-        assertTrue(!AdBlockerRules.isAllowedServiceHost("a.wing.st"), "a.wing.st not allowed")
-        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://a.wing.st/ad.js")), "a.wing.st blocked")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("a.wing.st"), "all non-empty hosts unblocked")
+        assertTrue(!AdBlockerRules.isAllowedServiceHost(""), "empty host rejected")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://a.wing.st/ad.js")), "domains unblocked")
         assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://server2.wing.st/api/auth/login")), "auth login not blocked")
         assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/watch/1")), "cinejoy https valid")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "http://cinejoy.pk/")), "cinejoy http rejected")
@@ -49,20 +50,10 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cinejoy.pk/"), isMainFrame: true), "https cinejoy nav allowed")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: true), "https turnstile nav allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cinejoy.pk/"), isMainFrame: true), "http cinejoy nav rejected")
-        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://evil.example/"), isMainFrame: true), "unknown host nav rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/"), isMainFrame: true), "https nav allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cdn.example/frame"), isMainFrame: false), "http subframe rejected")
 
-        let rulesJSON = AdBlockerRules.buildContentRuleListJSON()
-        assertTrue(rulesJSON != nil, "content rule list JSON builds")
-        let rulesData = rulesJSON!.data(using: .utf8)!
-        let parsedRules = try JSONSerialization.jsonObject(with: rulesData) as! [[String: Any]]
-        assertTrue(parsedRules.count > 60, "rules populated")
-        for rule in parsedRules {
-            let trigger = rule["trigger"] as? [String: Any]
-            assertTrue(trigger?["unless-domain"] == nil, "no unless-domain disabling block rules on cinejoy.pk")
-        }
-        let ignoreRules = parsedRules.filter { ($0["action"] as? [String: Any])?["type"] as? String == "ignore-previous-rules" }
-        assertTrue(ignoreRules.count == 12, "12 ignore-previous-rules allowlist entries")
+        assertTrue(AdBlockerRules.buildContentRuleListJSON() == nil, "content rule list disabled when domains unblocked")
 
         assertTrue(GitHubUpdater.isNewerVersion(tag: "v1.0.4", currentVersion: "1.0.3"), "v1.0.4 > 1.0.3")
         assertTrue(!GitHubUpdater.isNewerVersion(tag: "v1.0.3", currentVersion: "1.0.3"), "v1.0.3 not > 1.0.3")

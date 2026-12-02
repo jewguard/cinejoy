@@ -25,7 +25,7 @@ Every link below always serves the newest version. After the first install, Cine
     <td align="center" width="20%"><b>Fire TV</b><br><sub>Fire Stick and Fire TV</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-firestick.apk">cinejoy-firestick.apk</a></td>
     <td align="center" width="20%"><b>Android</b><br><sub>Phone and tablet</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-android.apk">cinejoy-android.apk</a></td>
     <td align="center" width="20%"><b>iOS</b><br><sub>iPhone and iPad</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-ios.ipa">cinejoy-ios.ipa</a></td>
-    <td align="center" width="20%"><b>macOS</b><br><sub>Apple Silicon</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-macos-arm64.zip">cinejoy-macos-arm64.zip</a></td>
+    <td align="center" width="20%"><b>macOS</b><br><sub>Apple Silicon</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-macos-arm64.dmg">cinejoy-macos-arm64.dmg</a></td>
     <td align="center" width="20%"><b>Windows</b><br><sub>64-bit</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-windows.exe">cinejoy-windows.exe</a></td>
   </tr>
 </table>
@@ -66,7 +66,7 @@ Checksums are on the [release page](https://github.com/jewguard/cinejoy/releases
 <summary><b>Mac</b></summary>
 <br>
 
-1. Unzip and move the app to Applications.
+1. Open the DMG and drag CineJoy to Applications.
 2. On first launch, right-click the app and choose Open.
 
 </details>

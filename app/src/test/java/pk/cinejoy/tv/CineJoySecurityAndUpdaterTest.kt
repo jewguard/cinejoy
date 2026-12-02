@@ -26,11 +26,9 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(AdBlockerFilter.isAllowedServiceHost("check.ddos-guard.net"))
         assertTrue(AdBlockerFilter.isAllowedServiceHost("image.tmdb.org"))
 
-        assertFalse(AdBlockerFilter.isAllowedServiceHost("a.wing.st"))
-        assertFalse(AdBlockerFilter.isAllowedServiceHost("sub.a.wing.st"))
-        assertTrue(AdBlockerFilter.isBlockedUrl("https://a.wing.st/script.js"))
-        assertTrue(AdBlockerFilter.isBlockedUrl("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
-        assertTrue(AdBlockerFilter.isBlockedUrl("https://example.com/popunder/loader.js"))
+        assertTrue(AdBlockerFilter.isAllowedServiceHost("a.wing.st"))
+        assertFalse(AdBlockerFilter.isAllowedServiceHost(""))
+        assertFalse(AdBlockerFilter.isBlockedUrl("https://a.wing.st/script.js"))
         assertFalse(AdBlockerFilter.isBlockedUrl("https://server2.wing.st/api/auth/login"))
         assertFalse(AdBlockerFilter.isBlockedUrl("https://challenges.cloudflare.com/turnstile/v0/api.js"))
         assertFalse(AdBlockerFilter.isBlockedUrl("https://cdn.stream.example/master.m3u8"))
@@ -49,14 +47,12 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://challenges.cloudflare.com/cdn-cgi/challenge", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://cinejoy.pk/", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://server2.wing.st/api/auth/login", isMainFrame = true))
-        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://evil.example/", isMainFrame = true))
-        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://a.wing.st/", isMainFrame = true))
+        assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://cdn.example/", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://cdn.example/frame", isMainFrame = false))
 
         assertTrue(AdBlockerFilter.isAllowedMediaUrl("https://cdn.example.net/video/index.m3u8"))
         assertFalse(AdBlockerFilter.isAllowedMediaUrl("http://cdn.example.net/video/index.m3u8"))
         assertFalse(AdBlockerFilter.isAllowedMediaUrl("file:///etc/passwd"))
-        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://doubleclick.net/track.js"))
     }
 
     @Test

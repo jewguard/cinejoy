@@ -74,27 +74,7 @@ inline bool isCineJoyHost(std::string_view host) {
 }
 
 inline bool isAllowedServiceHost(std::string_view host) {
-    std::string normalized = toLowerAscii(host);
-    if (normalized.empty()) {
-        return false;
-    }
-    if (endsWithHost(normalized, "a.wing.st")) {
-        return false;
-    }
-    if (normalized == "server2.wing.st" ||
-        normalized == "lists2.wing.st" ||
-        normalized == "api2.wing.st" ||
-        normalized == "feb2.wing.st" ||
-        normalized == "imdb2.wing.st" ||
-        normalized == "trailers.wing.st" ||
-        normalized == "dnstest.dev" ||
-        normalized == "check.ddos-guard.net") {
-        return true;
-    }
-    return endsWithHost(normalized, "cinejoy.pk") ||
-        endsWithHost(normalized, "challenges.cloudflare.com") ||
-        endsWithHost(normalized, "cloudflarecaptcha.com") ||
-        endsWithHost(normalized, "tmdb.org");
+    return !host.empty();
 }
 
 inline bool isCineJoyHttpsUrl(std::string_view rawUrl) {
