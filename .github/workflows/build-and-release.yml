@@ -69,17 +69,29 @@ jobs:
           name: cinejoy-android-apks
           path: ${{ runner.temp }}/dist/*.apk
 
-  build-ios:
+  build-apple:
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Install XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
-      - name: Generate Xcode project
-        run: xcodegen generate --spec ios/project.yml --project ios
+      - name: Generate iOS and macOS Xcode projects
+        run: |
+          xcodegen generate --spec ios/project.yml --project ios
+          xcodegen generate --spec macos/project.yml --project macos
+
+      - name: Run macOS Swift unit tests
+        run: |
+          swiftc -target arm64-apple-macosx14.0 \
+            -framework AppKit -framework WebKit -framework CryptoKit \
+            macos/Tests/run_tests.swift \
+            macos/CineJoy/GitHubUpdater.swift \
+            ios/CineJoy/AdBlockerRules.swift \
+            -o "${RUNNER_TEMP}/cinejoy-macos-tests"
+          "${RUNNER_TEMP}/cinejoy-macos-tests"
 
       - name: Build unsigned iOS release app
         run: |
@@ -111,28 +123,6 @@ jobs:
         with:
           name: cinejoy-ios-ipa
           path: ${{ runner.temp }}/dist/cinejoy-ios.ipa
-
-  build-macos:
-    runs-on: macos-15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Install XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-
-      - name: Generate macOS Xcode project
-        run: xcodegen generate --spec macos/project.yml --project macos
-
-      - name: Run macOS Swift unit tests
-        run: |
-          swiftc -target arm64-apple-macosx14.0 \
-            -framework AppKit -framework WebKit -framework CryptoKit \
-            macos/Tests/run_tests.swift \
-            macos/CineJoy/GitHubUpdater.swift \
-            ios/CineJoy/AdBlockerRules.swift \
-            -o "${RUNNER_TEMP}/cinejoy-macos-tests"
-          "${RUNNER_TEMP}/cinejoy-macos-tests"
 
       - name: Build Apple Silicon arm64 macOS app
         run: |
@@ -226,8 +216,7 @@ jobs:
   publish-release:
     needs:
       - build-android
-      - build-ios
-      - build-macos
+      - build-apple
       - build-windows
     runs-on: ubuntu-latest
     permissions:

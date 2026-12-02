@@ -26,8 +26,9 @@ int main() {
     expect(isAllowedServiceHost("cdn.cloudflarecaptcha.com"), "cdn.cloudflarecaptcha.com allowed");
     expect(isAllowedServiceHost("dnstest.dev"), "dnstest.dev allowed");
     expect(isAllowedServiceHost("check.ddos-guard.net"), "check.ddos-guard.net allowed");
-    expect(!isAllowedServiceHost("a.wing.st"), "a.wing.st not allowed");
-    expect(isBlockedUrl("https://a.wing.st/ads.js"), "a.wing.st blocked");
+    expect(isAllowedServiceHost("a.wing.st"), "all non-empty hosts unblocked");
+    expect(!isAllowedServiceHost(""), "empty host rejected");
+    expect(!isBlockedUrl("https://a.wing.st/ads.js"), "domains unblocked");
     expect(!isBlockedUrl("https://server2.wing.st/api/auth/register"), "auth register not blocked");
     expect(isCineJoyHttpsUrl("https://cinejoy.pk/"), "https cinejoy valid");
     expect(!isCineJoyHttpsUrl("http://cinejoy.pk/"), "http cinejoy rejected");
@@ -36,8 +37,8 @@ int main() {
     expect(isAllowedNavigationUrl("https://cinejoy.pk/watch/1", true), "https cinejoy nav allowed");
     expect(isAllowedNavigationUrl("https://challenges.cloudflare.com/turnstile", true), "https turnstile nav allowed");
     expect(!isAllowedNavigationUrl("http://cinejoy.pk/", true), "http cinejoy nav rejected");
-    expect(!isAllowedNavigationUrl("https://a.wing.st/", true), "blocked host nav rejected");
-    expect(!isAllowedNavigationUrl("https://evil.example/", true), "unknown host nav rejected");
+    expect(isAllowedNavigationUrl("https://a.wing.st/", true), "https host nav allowed");
+    expect(isAllowedNavigationUrl("https://cdn.example/", true), "https host nav allowed");
 
     expect(hasExeExtensionCaseInsensitive("C:\\Apps\\cinejoy-windows.exe"), ".exe lowercase accepted");
     expect(hasExeExtensionCaseInsensitive("C:\\Apps\\CINEJOY.EXE"), ".EXE uppercase accepted");

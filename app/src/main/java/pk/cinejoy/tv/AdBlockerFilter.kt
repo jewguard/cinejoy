@@ -96,28 +96,7 @@ object AdBlockerFilter {
     }
 
     fun isAllowedServiceHost(host: String?): Boolean {
-        if (host.isNullOrBlank()) {
-            return false
-        }
-        val normalized = host.lowercase(Locale.US)
-        if (normalized == "a.wing.st" || normalized.endsWith(".a.wing.st")) {
-            return false
-        }
-        return isCineJoyHost(normalized) ||
-            normalized == "server2.wing.st" ||
-            normalized == "lists2.wing.st" ||
-            normalized == "api2.wing.st" ||
-            normalized == "feb2.wing.st" ||
-            normalized == "imdb2.wing.st" ||
-            normalized == "trailers.wing.st" ||
-            normalized == "challenges.cloudflare.com" ||
-            normalized.endsWith(".challenges.cloudflare.com") ||
-            normalized == "cloudflarecaptcha.com" ||
-            normalized.endsWith(".cloudflarecaptcha.com") ||
-            normalized == "dnstest.dev" ||
-            normalized == "check.ddos-guard.net" ||
-            normalized == "tmdb.org" ||
-            normalized.endsWith(".tmdb.org")
+        return !host.isNullOrBlank()
     }
 
     fun isCineJoyHttpsUrl(rawUrl: String?): Boolean {
