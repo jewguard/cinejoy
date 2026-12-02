@@ -82,7 +82,7 @@ Checksums are on the [release page](https://github.com/jewguard/cinejoy/releases
 
 ## Highlights
 
-- Hardware-accelerated playback on Android, Fire TV and iOS
+- Hardware-accelerated playback on every platform
 - Picture-in-Picture and AirPlay on iOS
 - Full D-pad navigation on Fire TV
 - Controls hide automatically after 3 seconds
