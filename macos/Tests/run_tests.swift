@@ -29,6 +29,10 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedServiceHost("cinejoy.pk"), "cinejoy.pk allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("server2.wing.st"), "server2.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("lists2.wing.st"), "lists2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("api2.wing.st"), "api2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("feb2.wing.st"), "feb2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("imdb2.wing.st"), "imdb2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("trailers.wing.st"), "trailers.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("challenges.cloudflare.com"), "challenges.cloudflare.com allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("cloudflarecaptcha.com"), "cloudflarecaptcha.com allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("sub.cloudflarecaptcha.com"), "sub.cloudflarecaptcha.com allowed")
@@ -58,12 +62,22 @@ enum MacTestRunner {
             assertTrue(trigger?["unless-domain"] == nil, "no unless-domain disabling block rules on cinejoy.pk")
         }
         let ignoreRules = parsedRules.filter { ($0["action"] as? [String: Any])?["type"] as? String == "ignore-previous-rules" }
-        assertTrue(ignoreRules.count == 8, "8 ignore-previous-rules allowlist entries")
+        assertTrue(ignoreRules.count == 12, "12 ignore-previous-rules allowlist entries")
 
         assertTrue(GitHubUpdater.isNewerVersion(tag: "v1.0.4", currentVersion: "1.0.3"), "v1.0.4 > 1.0.3")
         assertTrue(!GitHubUpdater.isNewerVersion(tag: "v1.0.3", currentVersion: "1.0.3"), "v1.0.3 not > 1.0.3")
         assertTrue(!GitHubUpdater.isNewerVersion(tag: "v1.0.4-rc1", currentVersion: "1.0.3"), "prerelease tag rejected")
         assertTrue(!GitHubUpdater.isNewerVersion(tag: "1.0.4", currentVersion: "1.0.3"), "missing v prefix rejected")
+
+        assertTrue(GitHubUpdater.shouldStageUpdate(tag: "v1.0.4", currentVersion: "1.0.3", alreadyStagedVersion: nil), "fresh newer tag stages")
+        assertTrue(GitHubUpdater.shouldStageUpdate(tag: "v1.0.5", currentVersion: "1.0.3", alreadyStagedVersion: "1.0.4"), "newer than staged tag stages")
+        assertTrue(!GitHubUpdater.shouldStageUpdate(tag: "v1.0.4", currentVersion: "1.0.3", alreadyStagedVersion: "1.0.4"), "same staged version is not re-staged")
+        assertTrue(!GitHubUpdater.shouldStageUpdate(tag: "v1.0.4", currentVersion: "1.0.4", alreadyStagedVersion: nil), "current version never stages")
+        assertTrue(GitHubUpdater.shouldShowBanner(stagedVersion: "1.0.4", dismissedVersion: nil), "banner shown for new version")
+        assertTrue(!GitHubUpdater.shouldShowBanner(stagedVersion: "1.0.4", dismissedVersion: "1.0.4"), "dismissed version banner suppressed")
+        assertTrue(!GitHubUpdater.shouldShowBanner(stagedVersion: "", dismissedVersion: nil), "empty staged version suppresses banner")
+        assertTrue(GitHubUpdater.periodicCheckIntervalSeconds == 2700.0, "macOS updater repeats every 45 minutes")
+        assertTrue(GitHubUpdater.initialCheckDelaySeconds < 10.0, "macOS updater initial launch check is prompt")
 
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-macos-arm64.zip")!), "github.com allowed")
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/file")!), "objects.githubusercontent.com allowed")

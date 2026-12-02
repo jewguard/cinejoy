@@ -79,23 +79,6 @@ enum CineJoyWebScripts {
         } catch (e) {}
     }
 
-    function disableFullscreenApis() {
-        try {
-            var noopPromise = function() { return Promise.resolve(); };
-            if (typeof Element !== "undefined" && Element.prototype) {
-                try { Element.prototype.requestFullscreen = noopPromise; } catch (e1) {}
-                try { Element.prototype.webkitRequestFullscreen = noopPromise; } catch (e2) {}
-                try { Element.prototype.webkitEnterFullscreen = function() {}; } catch (e3) {}
-            }
-            if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype) {
-                try { HTMLVideoElement.prototype.webkitEnterFullscreen = function() {}; } catch (e4) {}
-                try { HTMLVideoElement.prototype.webkitRequestFullscreen = noopPromise; } catch (e5) {}
-            }
-        } catch (e) {}
-    }
-
-    disableFullscreenApis();
-
     if (!window.__cinejoyNetInstalled) {
         window.__cinejoyNetInstalled = true;
 
@@ -294,8 +277,11 @@ enum CineJoyWebScripts {
             "button, a, input, textarea, select { touch-action: manipulation; }" +
             "input, textarea, select { font-size: 16px !important; }" +
             ".login-backdrop { overflow-y: auto !important; -webkit-overflow-scrolling: touch !important; align-items: flex-start !important; padding-top: max(20px, env(safe-area-inset-top, 20px)) !important; }" +
-            "button[aria-label*='fullscreen' i], button[aria-label*='full screen' i], button[title*='fullscreen' i], button[title*='full screen' i] { display: none !important; visibility: hidden !important; pointer-events: none !important; }" +
             "html." + WATCH_CLASS + " .player-root { position: fixed !important; inset: 0 !important; width: 100dvw !important; height: 100dvh !important; max-width: 100dvw !important; max-height: 100dvh !important; overflow: hidden !important; }" +
+            ".player-root video { width: 100% !important; height: 100% !important; transform: none !important; }" +
+            ".player-root video.object-cover { object-fit: cover !important; }" +
+            ".player-root video.object-fill { object-fit: fill !important; }" +
+            ".player-root video.object-contain { object-fit: contain !important; }" +
             "[data-cj-hud-chrome='1'] { transition: opacity 180ms ease !important; }" +
             "html." + WATCH_CLASS + "." + HUD_HIDDEN_CLASS + " [data-cj-hud-chrome='1'] { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }";
         var target = document.head || document.documentElement;
@@ -317,12 +303,16 @@ enum CineJoyWebScripts {
             return;
         }
         var mode = "";
+        var hasClass = false;
         if (vid.classList && vid.classList.contains("object-cover")) {
             mode = "cover";
+            hasClass = true;
         } else if (vid.classList && vid.classList.contains("object-fill")) {
             mode = "fill";
+            hasClass = true;
         } else if (vid.classList && vid.classList.contains("object-contain")) {
             mode = "contain";
+            hasClass = true;
         }
         if (!mode) {
             try {
@@ -336,34 +326,10 @@ enum CineJoyWebScripts {
         if (mode !== "cover" && mode !== "fill") {
             mode = "contain";
         }
-        postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
-
-        vid.style.setProperty("width", "100%", "important");
-        vid.style.setProperty("height", "100%", "important");
-        if (mode === "cover") {
-            var vw = window.innerWidth || document.documentElement.clientWidth || 0;
-            var vh = window.innerHeight || document.documentElement.clientHeight || 0;
-            var nw = vid.videoWidth || 0;
-            var nh = vid.videoHeight || 0;
-            if (vw > 0 && vh > 0 && nw > 0 && nh > 0) {
-                var screenRatio = vw / vh;
-                var videoRatio = nw / nh;
-                var scale = Math.max(screenRatio / videoRatio, videoRatio / screenRatio);
-                scale = Math.max(1, Math.min(3, scale));
-                vid.style.setProperty("object-fit", "contain", "important");
-                vid.style.setProperty("transform-origin", "center center", "important");
-                vid.style.setProperty("transform", "scale(" + scale.toFixed(4) + ")", "important");
-            } else {
-                vid.style.setProperty("object-fit", "cover", "important");
-                vid.style.removeProperty("transform");
-            }
-        } else if (mode === "fill") {
-            vid.style.setProperty("object-fit", "fill", "important");
-            vid.style.setProperty("transform", "none", "important");
-        } else {
-            vid.style.setProperty("object-fit", "contain", "important");
-            vid.style.setProperty("transform", "none", "important");
+        if (!hasClass && vid.classList) {
+            vid.classList.add("object-" + mode);
         }
+        postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
     }
 
     window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {

@@ -29,6 +29,7 @@ private final class MacPopupWindowController: NSWindowController, WKNavigationDe
             backing: .buffered,
             defer: false
         )
+        win.appearance = NSAppearance(named: .darkAqua)
         win.title = "CineJoy"
         win.backgroundColor = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
         win.contentView = popup
@@ -70,30 +71,41 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var errorMessageLabel: NSTextField?
     private var errorStatusLabel: NSTextField?
     private var errorRetryTimer: Timer?
+    private var updateInitialTimer: Timer?
+    private var updatePeriodicTimer: Timer?
     private var failedAttempts = 0
     private var lastFailedURL: URL = MainWindowController.homeURL
     private var pendingUpdateBannerJSON: String?
+    private var pendingUpdateBannerVersion: String?
+    private var dismissedBannerVersion: String?
     private var activePopup: MacPopupWindowController?
 
     init(updater: GitHubUpdater) {
         self.updater = updater
-        let screenFrame = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let winWidth = min(1280.0, max(800.0, visible.width - 40.0))
+        let winHeight = min(800.0, max(500.0, visible.height - 40.0))
+        let originX = visible.origin.x + floor((visible.width - winWidth) / 2.0)
+        let originY = visible.origin.y + floor((visible.height - winHeight) / 2.0)
+        let contentRect = NSRect(x: originX, y: originY, width: winWidth, height: winHeight)
         let win = NSWindow(
-            contentRect: screenFrame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            contentRect: contentRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.appearance = NSAppearance(named: .darkAqua)
         win.title = "CineJoy"
-        win.titleVisibility = .hidden
-        win.titlebarAppearsTransparent = true
+        win.titlebarAppearsTransparent = false
         win.backgroundColor = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
+        win.minSize = NSSize(width: 800, height: 500)
+        win.isMovable = true
         win.collectionBehavior = [.fullScreenPrimary, .managed]
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
         setupWebView(in: win)
-        startUpdateCheck()
+        scheduleUpdateChecks()
     }
 
     required init?(coder: NSCoder) {
@@ -102,17 +114,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     deinit {
         errorRetryTimer?.invalidate()
+        updateInitialTimer?.invalidate()
+        updatePeriodicTimer?.invalidate()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative")
     }
 
-    func showAndEnterFullscreen() {
-        guard let win = window else { return }
-        win.makeKeyAndOrderFront(nil)
-        if !win.styleMask.contains(.fullScreen) {
-            DispatchQueue.main.async {
-                win.toggleFullScreen(nil)
-            }
-        }
+    func showWindow() {
+        window?.makeKeyAndOrderFront(nil)
     }
 
     func reloadWebView() {
@@ -160,7 +168,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         config.userContentController = contentController
         config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.preferences.isElementFullscreenEnabled = false
+        config.preferences.isElementFullscreenEnabled = true
         config.applicationNameForUserAgent = dynamicMacSafariApplicationName()
 
         let wk = WKWebView(frame: rootView.bounds, configuration: config)
@@ -181,9 +189,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         webView.load(URLRequest(url: initialURL))
     }
 
-    private func startUpdateCheck() {
+    private func scheduleUpdateChecks() {
+        updateInitialTimer?.invalidate()
+        updatePeriodicTimer?.invalidate()
+
+        updateInitialTimer = Timer.scheduledTimer(
+            withTimeInterval: GitHubUpdater.initialCheckDelaySeconds,
+            repeats: false
+        ) { [weak self] _ in
+            self?.runUpdateCheck()
+        }
+        if let timer = updateInitialTimer {
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        updatePeriodicTimer = Timer.scheduledTimer(
+            withTimeInterval: GitHubUpdater.periodicCheckIntervalSeconds,
+            repeats: true
+        ) { [weak self] _ in
+            self?.runUpdateCheck()
+        }
+        if let timer = updatePeriodicTimer {
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func runUpdateCheck() {
         updater.checkForUpdate { [weak self] staged in
             guard let self = self, let staged = staged, let json = staged.toBannerJSON() else { return }
+            self.pendingUpdateBannerVersion = staged.version
             self.pendingUpdateBannerJSON = json
             self.pushUpdateBannerIfReady()
         }
@@ -191,6 +225,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     private func pushUpdateBannerIfReady() {
         guard let json = pendingUpdateBannerJSON,
+              let version = pendingUpdateBannerVersion,
+              GitHubUpdater.shouldShowBanner(stagedVersion: version, dismissedVersion: dismissedBannerVersion),
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
@@ -237,8 +273,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 NSWorkspace.shared.open(releaseURL)
             }
         case "dismissUpdateBanner":
+            if let version = pendingUpdateBannerVersion ?? updater.stagedUpdate?.version {
+                dismissedBannerVersion = version
+            }
             pendingUpdateBannerJSON = nil
+            pendingUpdateBannerVersion = nil
             updater.armDeferredApply()
+        case "toggleFullscreen":
+            toggleFullscreen()
         default:
             break
         }

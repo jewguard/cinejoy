@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <wrl.h>
@@ -23,11 +24,28 @@ namespace {
 
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 1;
 constexpr UINT_PTR kErrorRetryTimerId = 101;
+constexpr UINT_PTR kUpdateInitialTimerId = 102;
+constexpr UINT_PTR kUpdatePeriodicTimerId = 103;
 constexpr int kRetryButtonId = 201;
 constexpr const wchar_t* kWindowClassName = L"CineJoyMainWindowClass";
 constexpr const wchar_t* kPopupClassName = L"CineJoyPopupWindowClass";
 constexpr const wchar_t* kErrorOverlayClassName = L"CineJoyErrorOverlayClass";
 constexpr const wchar_t* kHomeUrl = L"https://cinejoy.pk";
+
+void applyDarkTitlebar(HWND hwnd) {
+    BOOL useDark = TRUE;
+    constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+    constexpr DWORD kDwmwaUseImmersiveDarkModeLegacy = 19;
+    constexpr DWORD kDwmwaBorderColor = 34;
+    constexpr DWORD kDwmwaCaptionColor = 35;
+    if (FAILED(DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &useDark, sizeof(useDark)))) {
+        DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkModeLegacy, &useDark, sizeof(useDark));
+    }
+    COLORREF darkCaption = RGB(5, 5, 5);
+    COLORREF darkBorder = RGB(38, 38, 42);
+    DwmSetWindowAttribute(hwnd, kDwmwaCaptionColor, &darkCaption, sizeof(darkCaption));
+    DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &darkBorder, sizeof(darkBorder));
+}
 
 struct PopupWindowState {
     HWND hwnd = nullptr;
@@ -41,16 +59,18 @@ struct AppState {
     HWND errorTitleHwnd = nullptr;
     HWND errorStatusHwnd = nullptr;
     HWND errorRetryBtnHwnd = nullptr;
-    bool isBorderlessFullscreen = true;
+    bool isBorderlessFullscreen = false;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
     ComPtr<ICoreWebView2Environment> env;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
     std::mutex updateMutex;
     std::optional<cinejoy::win_updater::StagedUpdate> stagedUpdate;
+    std::string dismissedBannerVersion;
     bool deferredApplyArmed = false;
     bool launchedUpdater = false;
     std::atomic<bool> shuttingDown{false};
+    std::atomic<bool> updateCheckInFlight{false};
     std::atomic<HINTERNET> activeUpdateSession{nullptr};
     std::thread updateThread;
     int failedNavAttempts = 0;
@@ -187,13 +207,13 @@ void showErrorOverlay(const std::wstring& failedUrl) {
 }
 
 void setBorderlessFullscreen(HWND hwnd, bool enable) {
-    if (!gState) return;
+    if (!gState || gState->isBorderlessFullscreen == enable) return;
     DWORD style = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
     if (enable) {
         GetWindowPlacement(hwnd, &gState->savedPlacement);
         MONITORINFO mi{sizeof(MONITORINFO)};
         if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+            SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
             SetWindowPos(
                 hwnd,
                 HWND_TOP,
@@ -206,7 +226,7 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
         }
         gState->isBorderlessFullscreen = true;
     } else {
-        SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
+        SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW | WS_VISIBLE);
         SetWindowPlacement(hwnd, &gState->savedPlacement);
         SetWindowPos(
             hwnd,
@@ -218,6 +238,15 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
         );
         gState->isBorderlessFullscreen = false;
+        if (gState->webview) {
+            BOOL containsFs = FALSE;
+            if (SUCCEEDED(gState->webview->get_ContainsFullScreenElement(&containsFs)) && containsFs) {
+                gState->webview->ExecuteScript(
+                    L"if (document.fullscreenElement && typeof document.exitFullscreen === 'function') { try { document.exitFullscreen(); } catch (e) {} }",
+                    nullptr
+                );
+            }
+        }
     }
     resizeWebView();
 }
@@ -240,6 +269,11 @@ void pushUpdateBannerIfReady() {
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
         if (!gState->stagedUpdate.has_value()) {
+            return;
+        }
+        if (!cinejoy::updater::shouldShowUpdateBanner(
+                gState->stagedUpdate->version,
+                gState->dismissedBannerVersion)) {
             return;
         }
         bannerJson = gState->stagedUpdate->bannerJson;
@@ -300,9 +334,14 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         }
     } else if (*msgType == "dismissUpdateBanner") {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
-        if (gState->stagedUpdate.has_value() && gState->stagedUpdate->canApplyInPlace) {
-            gState->deferredApplyArmed = true;
+        if (gState->stagedUpdate.has_value()) {
+            gState->dismissedBannerVersion = gState->stagedUpdate->version;
+            if (gState->stagedUpdate->canApplyInPlace) {
+                gState->deferredApplyArmed = true;
+            }
         }
+    } else if (*msgType == "toggleFullscreen") {
+        setBorderlessFullscreen(gState->hwnd, !gState->isBorderlessFullscreen);
     }
 }
 
@@ -473,6 +512,7 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
         deferral->Complete();
         return;
     }
+    applyDarkTitlebar(popupHwnd);
 
     auto* popupState = new PopupWindowState();
     popupState->hwnd = popupHwnd;
@@ -604,6 +644,19 @@ void initWebView2(HWND hwnd) {
                             );
 
                             EventRegistrationToken token{};
+                            gState->webview->add_ContainsFullScreenElementChanged(
+                                Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+                                    [hwnd](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+                                        BOOL containsFs = FALSE;
+                                        if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&containsFs))) {
+                                            setBorderlessFullscreen(hwnd, containsFs == TRUE);
+                                        }
+                                        return S_OK;
+                                    }
+                                ).Get(),
+                                &token
+                            );
+
                             gState->webview->add_NewWindowRequested(
                                 Callback<ICoreWebView2NewWindowRequestedEventHandler>(
                                     [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
@@ -673,9 +726,14 @@ void initWebView2(HWND hwnd) {
                                         args->get_VirtualKey(&vkey);
                                         if ((kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
                                              kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) &&
-                                            vkey == VK_F11 && gState) {
-                                            setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
-                                            args->put_Handled(TRUE);
+                                            gState) {
+                                            if (vkey == VK_F11) {
+                                                setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
+                                                args->put_Handled(TRUE);
+                                            } else if (vkey == VK_ESCAPE && gState->isBorderlessFullscreen) {
+                                                setBorderlessFullscreen(hwnd, false);
+                                                args->put_Handled(TRUE);
+                                            }
                                         }
                                         return S_OK;
                                     }
@@ -722,8 +780,65 @@ LRESULT CALLBACK errorOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+void triggerBackgroundUpdateCheck(HWND hwnd) {
+    if (!gState || gState->shuttingDown.load()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(gState->updateMutex);
+        if (gState->launchedUpdater) {
+            return;
+        }
+    }
+    bool expected = false;
+    if (!gState->updateCheckInFlight.compare_exchange_strong(expected, true)) {
+        return;
+    }
+    if (gState->updateThread.joinable()) {
+        gState->updateThread.join();
+    }
+    std::string alreadyStagedVersion;
+    {
+        std::lock_guard<std::mutex> lock(gState->updateMutex);
+        if (gState->stagedUpdate.has_value()) {
+            alreadyStagedVersion = gState->stagedUpdate->version;
+        }
+    }
+    auto stateRef = gState;
+    gState->updateThread = std::thread([stateRef, hwnd, alreadyStagedVersion]() {
+        struct InFlightGuard {
+            std::atomic<bool>& flag;
+            ~InFlightGuard() { flag.store(false); }
+        } guard{stateRef->updateCheckInFlight};
+
+        auto staged = cinejoy::win_updater::checkAndStageLatest(
+            CINEJOY_VERSION,
+            alreadyStagedVersion,
+            &stateRef->shuttingDown,
+            &stateRef->activeUpdateSession
+        );
+        if (staged.has_value() && !stateRef->shuttingDown.load()) {
+            {
+                std::lock_guard<std::mutex> lock(stateRef->updateMutex);
+                stateRef->stagedUpdate = std::move(*staged);
+            }
+            if (!stateRef->shuttingDown.load()) {
+                PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
+            }
+        }
+    });
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            if (mmi != nullptr) {
+                mmi->ptMinTrackSize.x = 800;
+                mmi->ptMinTrackSize.y = 500;
+            }
+            return 0;
+        }
         case WM_SIZE:
             resizeWebView();
             return 0;
@@ -740,10 +855,23 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 gState->webview->Navigate(gState->lastFailedUrl.c_str());
                 return 0;
             }
+            if (wParam == kUpdateInitialTimerId) {
+                KillTimer(hwnd, kUpdateInitialTimerId);
+                triggerBackgroundUpdateCheck(hwnd);
+                return 0;
+            }
+            if (wParam == kUpdatePeriodicTimerId) {
+                triggerBackgroundUpdateCheck(hwnd);
+                return 0;
+            }
             break;
         case WM_KEYDOWN:
             if (wParam == VK_F11 && gState) {
                 setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
+                return 0;
+            }
+            if (wParam == VK_ESCAPE && gState && gState->isBorderlessFullscreen) {
+                setBorderlessFullscreen(hwnd, false);
                 return 0;
             }
             break;
@@ -756,6 +884,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd, kErrorRetryTimerId);
+            KillTimer(hwnd, kUpdateInitialTimerId);
+            KillTimer(hwnd, kUpdatePeriodicTimerId);
             triggerDeferredUpdateIfArmed();
             stopUpdateThreadSafely();
             PostQuitMessage(0);
@@ -819,22 +949,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof(MONITORINFO)};
-    int x = 0;
-    int y = 0;
+    int x = 80;
+    int y = 60;
     int w = 1280;
-    int h = 720;
+    int h = 800;
     if (GetMonitorInfoW(monitor, &mi)) {
-        x = mi.rcMonitor.left;
-        y = mi.rcMonitor.top;
-        w = mi.rcMonitor.right - mi.rcMonitor.left;
-        h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        int workW = mi.rcWork.right - mi.rcWork.left;
+        int workH = mi.rcWork.bottom - mi.rcWork.top;
+        w = std::min(1280, std::max(800, workW - 40));
+        h = std::min(800, std::max(500, workH - 40));
+        x = mi.rcWork.left + (workW - w) / 2;
+        y = mi.rcWork.top + (workH - h) / 2;
     }
 
     HWND hwnd = CreateWindowExW(
         0,
         kWindowClassName,
         L"CineJoy",
-        WS_POPUP | WS_VISIBLE,
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         x,
         y,
         w,
@@ -850,8 +982,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
+    applyDarkTitlebar(hwnd);
     gState->hwnd = hwnd;
-    gState->savedPlacement.rcNormalPosition = RECT{x + 80, y + 60, x + 1360, y + 780};
+    gState->savedPlacement.rcNormalPosition = RECT{x, y, x + w, y + h};
     gState->savedPlacement.showCmd = SW_SHOWNORMAL;
 
     ShowWindow(hwnd, SW_SHOW);
@@ -859,23 +992,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     initWebView2(hwnd);
 
-    auto stateRef = gState;
-    gState->updateThread = std::thread([stateRef, hwnd]() {
-        auto staged = cinejoy::win_updater::checkAndStageLatest(
-            CINEJOY_VERSION,
-            &stateRef->shuttingDown,
-            &stateRef->activeUpdateSession
-        );
-        if (staged.has_value() && !stateRef->shuttingDown.load()) {
-            {
-                std::lock_guard<std::mutex> lock(stateRef->updateMutex);
-                stateRef->stagedUpdate = std::move(*staged);
-            }
-            if (!stateRef->shuttingDown.load()) {
-                PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
-            }
-        }
-    });
+    SetTimer(hwnd, kUpdateInitialTimerId, cinejoy::updater::kUpdateInitialCheckDelayMs, nullptr);
+    SetTimer(hwnd, kUpdatePeriodicTimerId, cinejoy::updater::kUpdateCheckIntervalMs, nullptr);
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

@@ -7,7 +7,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -21,11 +23,63 @@ import java.util.Locale
 
 class CineJoyWebChromeClient(
     private val context: Context,
-    private val derivedUserAgent: String
+    private val derivedUserAgent: String,
+    private val fullscreenContainer: ViewGroup? = null,
+    private val onFullscreenChanged: (Boolean) -> Unit = {}
 ) : WebChromeClient() {
 
     private var activePopupDialog: Dialog? = null
     private var activePopupWebView: WebView? = null
+    private var customView: View? = null
+    private var customViewCallback: CustomViewCallback? = null
+
+    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+        val host = fullscreenContainer
+        if (view == null || host == null) {
+            callback?.onCustomViewHidden()
+            return
+        }
+        if (customView != null) {
+            onHideCustomView()
+        }
+        customView = view
+        customViewCallback = callback
+        view.setBackgroundColor(Color.BLACK)
+        host.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        onFullscreenChanged(true)
+    }
+
+    override fun onHideCustomView() {
+        val view = customView
+        val callback = customViewCallback
+        customView = null
+        customViewCallback = null
+        if (view != null) {
+            try {
+                (view.parent as? ViewGroup)?.removeView(view)
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            callback?.onCustomViewHidden()
+        } catch (_: Throwable) {
+        }
+        onFullscreenChanged(false)
+    }
+
+    fun exitCustomViewIfActive(): Boolean {
+        if (customView == null) {
+            return false
+        }
+        onHideCustomView()
+        return true
+    }
 
     private val defaultPosterBitmap: Bitmap by lazy {
         Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {

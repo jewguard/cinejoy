@@ -58,6 +58,7 @@ target_link_libraries(cinejoy-windows PRIVATE
     shlwapi
     user32
     gdi32
+    dwmapi
     advapi32
     version
 )

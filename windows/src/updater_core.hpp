@@ -12,6 +12,10 @@
 
 namespace cinejoy::updater {
 
+inline constexpr uint32_t kUpdateInitialCheckDelayMs = 1500u;
+inline constexpr uint32_t kUpdateCheckIntervalSeconds = 45u * 60u;
+inline constexpr uint32_t kUpdateCheckIntervalMs = kUpdateCheckIntervalSeconds * 1000u;
+
 struct SemVer {
     int major = 0;
     int minor = 0;
@@ -124,6 +128,24 @@ inline bool isNewerVersion(std::string_view candidateTag, std::string_view curre
     }
     return std::tie(cand->major, cand->minor, cand->patch) >
         std::tie(curr->major, curr->minor, curr->patch);
+}
+
+inline bool shouldStageUpdate(
+    std::string_view candidateTag,
+    std::string_view currentVersion,
+    std::string_view alreadyStagedVersion
+) {
+    if (!isNewerVersion(candidateTag, currentVersion)) {
+        return false;
+    }
+    if (!alreadyStagedVersion.empty() && !isNewerVersion(candidateTag, alreadyStagedVersion)) {
+        return false;
+    }
+    return true;
+}
+
+inline bool shouldShowUpdateBanner(std::string_view stagedVersion, std::string_view dismissedVersion) {
+    return !stagedVersion.empty() && stagedVersion != dismissedVersion;
 }
 
 inline bool isAllowedDownloadUrl(std::string_view rawUrl) {

@@ -73,6 +73,8 @@ final class GitHubUpdateNotifier {
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!
     static let fallbackReleasesPageURL = URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!
     static let maxMetadataBytes = 1024 * 1024
+    static let initialCheckDelaySeconds: TimeInterval = 1.5
+    static let periodicCheckIntervalSeconds: TimeInterval = 45.0 * 60.0
     private static let dismissedKey = "cinejoy_ios_dismissed_update_version"
 
     private let currentVersion: String

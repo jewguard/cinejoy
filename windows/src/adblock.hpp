@@ -83,6 +83,10 @@ inline bool isAllowedServiceHost(std::string_view host) {
     }
     if (normalized == "server2.wing.st" ||
         normalized == "lists2.wing.st" ||
+        normalized == "api2.wing.st" ||
+        normalized == "feb2.wing.st" ||
+        normalized == "imdb2.wing.st" ||
+        normalized == "trailers.wing.st" ||
         normalized == "dnstest.dev" ||
         normalized == "check.ddos-guard.net") {
         return true;

@@ -57,6 +57,9 @@ class GitHubUpdater(
 
     companion object {
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/jewguard/cinejoy/releases/latest"
+        const val UPDATE_INITIAL_CHECK_DELAY_MS = 1_500L
+        const val UPDATE_CHECK_INTERVAL_SECONDS = 45 * 60
+        const val UPDATE_CHECK_INTERVAL_MS = UPDATE_CHECK_INTERVAL_SECONDS * 1000L
         private const val SHA256SUMS_NAME = "SHA256SUMS.txt"
         private const val MAX_METADATA_BYTES = 1024L * 1024L
         private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L

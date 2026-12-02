@@ -106,6 +106,10 @@ object AdBlockerFilter {
         return isCineJoyHost(normalized) ||
             normalized == "server2.wing.st" ||
             normalized == "lists2.wing.st" ||
+            normalized == "api2.wing.st" ||
+            normalized == "feb2.wing.st" ||
+            normalized == "imdb2.wing.st" ||
+            normalized == "trailers.wing.st" ||
             normalized == "challenges.cloudflare.com" ||
             normalized.endsWith(".challenges.cloudflare.com") ||
             normalized == "cloudflarecaptcha.com" ||
