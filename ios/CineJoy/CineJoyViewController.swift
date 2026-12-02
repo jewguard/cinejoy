@@ -89,6 +89,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var errorOverlayView: UIView?
     private var errorStatusLabel: UILabel?
     private var errorRetryTimer: Timer?
+    private var updateInitialTimer: Timer?
+    private var updatePeriodicTimer: Timer?
     private var keyboardHideObserver: NSObjectProtocol?
     private var failedNavigationAttempt = 0
     private var lastFailedURL: URL?
@@ -121,18 +123,41 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             self.webView.configuration.userContentController.add(list)
         }
 
-        updateNotifier.checkForUpdate { [weak self] notice in
-            guard let self = self, let notice = notice, let json = notice.toBannerJSON() else { return }
-            self.pendingUpdateBannerJSON = json
-            self.pushUpdateBannerIfReady()
-        }
+        scheduleUpdateChecks()
 
         let initialURL = CrashGuard.consumeRecoveryURL()
         webView.load(URLRequest(url: initialURL))
     }
 
+    private func scheduleUpdateChecks() {
+        updateInitialTimer?.invalidate()
+        updatePeriodicTimer?.invalidate()
+
+        let initial = Timer(timeInterval: GitHubUpdateNotifier.initialCheckDelaySeconds, repeats: false) { [weak self] _ in
+            self?.runUpdateCheck()
+        }
+        RunLoop.main.add(initial, forMode: .common)
+        updateInitialTimer = initial
+
+        let periodic = Timer(timeInterval: GitHubUpdateNotifier.periodicCheckIntervalSeconds, repeats: true) { [weak self] _ in
+            self?.runUpdateCheck()
+        }
+        RunLoop.main.add(periodic, forMode: .common)
+        updatePeriodicTimer = periodic
+    }
+
+    private func runUpdateCheck() {
+        updateNotifier.checkForUpdate { [weak self] notice in
+            guard let self = self, let notice = notice, let json = notice.toBannerJSON() else { return }
+            self.pendingUpdateBannerJSON = json
+            self.pushUpdateBannerIfReady()
+        }
+    }
+
     deinit {
         errorRetryTimer?.invalidate()
+        updateInitialTimer?.invalidate()
+        updatePeriodicTimer?.invalidate()
         if let obs = keyboardHideObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -182,6 +207,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         config.allowsAirPlayForMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        if #available(iOS 15.4, *) {
+            config.preferences.isElementFullscreenEnabled = true
+        }
         config.websiteDataStore = .default()
         config.applicationNameForUserAgent = dynamicSafariApplicationName()
 

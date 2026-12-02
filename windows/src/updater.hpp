@@ -433,6 +433,7 @@ inline bool winHttpFetchWithValidatedRedirects(
 
 inline std::optional<StagedUpdate> checkAndStageLatest(
     const std::string& currentVersion,
+    const std::string& alreadyStagedVersion,
     std::atomic<bool>* shuttingDown,
     std::atomic<HINTERNET>* activeSessionSlot
 ) {
@@ -458,7 +459,7 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         return std::nullopt;
     }
     auto tagName = updater::extractJsonStringField(releaseBody, "tag_name");
-    if (!tagName || !updater::isNewerVersion(*tagName, currentVersion)) {
+    if (!tagName || !updater::shouldStageUpdate(*tagName, currentVersion, alreadyStagedVersion)) {
         return std::nullopt;
     }
 

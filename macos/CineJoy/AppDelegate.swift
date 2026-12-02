@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMainMenu()
         let controller = MainWindowController(updater: updater)
         mainWindowController = controller
-        controller.showAndEnterFullscreen()
+        controller.showWindow()
         NSApp.activate(ignoringOtherApps: true)
     }
 

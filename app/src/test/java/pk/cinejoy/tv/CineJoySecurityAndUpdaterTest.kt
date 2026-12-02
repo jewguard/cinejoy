@@ -89,6 +89,13 @@ class CineJoySecurityAndUpdaterTest {
     }
 
     @Test
+    fun updaterRunsEveryFortyFiveMinutes() {
+        assertEquals(2700, GitHubUpdater.UPDATE_CHECK_INTERVAL_SECONDS)
+        assertEquals(2_700_000L, GitHubUpdater.UPDATE_CHECK_INTERVAL_MS)
+        assertEquals(1_500L, GitHubUpdater.UPDATE_INITIAL_CHECK_DELAY_MS)
+    }
+
+    @Test
     fun updaterDownloadHostSha256AndBoundedStreamChecks() {
         assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
         assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123"))

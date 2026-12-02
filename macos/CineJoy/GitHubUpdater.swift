@@ -198,6 +198,8 @@ final class GitHubUpdater {
     static let expectedAppName = "CineJoy.app"
     static let assetName = "cinejoy-macos-arm64.zip"
     static let checksumsAssetName = "SHA256SUMS.txt"
+    static let initialCheckDelaySeconds: TimeInterval = 1.5
+    static let periodicCheckIntervalSeconds: TimeInterval = 45.0 * 60.0
     static let maxMetadataBytes = 1024 * 1024
     static let maxDownloadBytes: Int64 = 200 * 1024 * 1024
     static let allowedDownloadHosts: Set<String> = [
@@ -207,11 +209,36 @@ final class GitHubUpdater {
     ]
 
     private let currentVersion: String
+    private let updatesRootOverride: URL?
+    private let targetBundleOverride: URL?
+    private let checkLock = NSLock()
+    private var isChecking = false
     private(set) var stagedUpdate: MacStagedUpdate?
     private(set) var isDeferredApplyArmed = false
 
-    init(currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.3") {
+    init(
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.3",
+        updatesRootOverride: URL? = nil,
+        targetBundleOverride: URL? = nil
+    ) {
         self.currentVersion = currentVersion
+        self.updatesRootOverride = updatesRootOverride
+        self.targetBundleOverride = targetBundleOverride
+    }
+
+    static func shouldStageUpdate(tag: String, currentVersion: String, alreadyStagedVersion: String?) -> Bool {
+        guard isNewerVersion(tag: tag, currentVersion: currentVersion) else {
+            return false
+        }
+        if let staged = alreadyStagedVersion, !staged.isEmpty,
+           !isNewerVersion(tag: tag, currentVersion: staged) {
+            return false
+        }
+        return true
+    }
+
+    static func shouldShowBanner(stagedVersion: String, dismissedVersion: String?) -> Bool {
+        return !stagedVersion.isEmpty && stagedVersion != dismissedVersion
     }
 
     static func updatesRootURL() -> URL? {
@@ -448,12 +475,31 @@ final class GitHubUpdater {
     }
 
     func checkForUpdate(completion: @escaping (MacStagedUpdate?) -> Void) {
+        checkLock.lock()
+        if isChecking {
+            checkLock.unlock()
+            return
+        }
+        isChecking = true
+        let alreadyStagedVersion = stagedUpdate?.version
+        checkLock.unlock()
+
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
-            let result = self.fetchAndStageLatest()
+            let result = self.fetchAndStageLatest(alreadyStagedVersion: alreadyStagedVersion)
+            self.checkLock.lock()
+            self.isChecking = false
+            self.checkLock.unlock()
             DispatchQueue.main.async {
-                self.stagedUpdate = result
-                completion(result)
+                if let newStaged = result {
+                    self.stagedUpdate = newStaged
+                    if !newStaged.canApplyInPlace {
+                        self.isDeferredApplyArmed = false
+                    }
+                    completion(newStaged)
+                } else {
+                    completion(nil)
+                }
             }
         }
     }
@@ -491,7 +537,7 @@ final class GitHubUpdater {
         }
     }
 
-    private func fetchAndStageLatest() -> MacStagedUpdate? {
+    private func fetchAndStageLatest(alreadyStagedVersion: String?) -> MacStagedUpdate? {
         var req = URLRequest(url: Self.latestReleaseAPIURL)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("CineJoy-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
@@ -505,7 +551,7 @@ final class GitHubUpdater {
             return nil
         }
         guard let tagName = json["tag_name"] as? String,
-              Self.isNewerVersion(tag: tagName, currentVersion: currentVersion),
+              Self.shouldStageUpdate(tag: tagName, currentVersion: currentVersion, alreadyStagedVersion: alreadyStagedVersion),
               let assets = json["assets"] as? [[String: Any]] else {
             return nil
         }
@@ -514,7 +560,7 @@ final class GitHubUpdater {
             ?? Self.fallbackReleasesPageURL
         let changelog = Self.parseShortChangelog((json["body"] as? String) ?? "")
 
-        let currentBundle = Bundle.main.bundleURL.standardizedFileURL
+        let currentBundle = (targetBundleOverride ?? Bundle.main.bundleURL).standardizedFileURL
         if !Self.isTargetBundleWritable(currentBundle) {
             return MacStagedUpdate(
                 version: cleanVersion,
@@ -555,7 +601,7 @@ final class GitHubUpdater {
             return nil
         }
 
-        guard let updatesRoot = Self.updatesRootURL() else {
+        guard let updatesRoot = updatesRootOverride ?? Self.updatesRootURL() else {
             return nil
         }
         let stageRoot = updatesRoot.appendingPathComponent(cleanVersion, isDirectory: true)

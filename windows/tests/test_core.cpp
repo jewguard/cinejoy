@@ -73,6 +73,17 @@ int main() {
     expect(!isNewerVersion("v1.0.4-alpha", "1.0.3"), "prerelease rejected");
     expect(!isNewerVersion("1.0.4", "1.0.3"), "no v prefix rejected");
 
+    expect(shouldStageUpdate("v1.0.4", "1.0.3", ""), "fresh newer tag stages");
+    expect(shouldStageUpdate("v1.0.5", "1.0.3", "1.0.4"), "newer than staged tag stages");
+    expect(!shouldStageUpdate("v1.0.4", "1.0.3", "1.0.4"), "same staged version is not re-staged");
+    expect(!shouldStageUpdate("v1.0.4", "1.0.4", ""), "current version never stages");
+    expect(shouldShowUpdateBanner("1.0.4", ""), "banner shown for new version");
+    expect(!shouldShowUpdateBanner("1.0.4", "1.0.4"), "dismissed version banner suppressed");
+    expect(!shouldShowUpdateBanner("", ""), "empty staged version suppresses banner");
+    expect(kUpdateCheckIntervalSeconds == 2700u, "Windows updater repeats every 45 minutes");
+    expect(kUpdateCheckIntervalMs == 2700000u, "Windows updater interval in milliseconds");
+    expect(kUpdateInitialCheckDelayMs < 10000u, "Windows updater initial launch check is prompt");
+
     expect(isAllowedDownloadUrl("https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe"), "github allowed");
     expect(isAllowedDownloadUrl("https://objects.githubusercontent.com/abc"), "objects allowed");
     expect(isAllowedDownloadUrl("https://release-assets.githubusercontent.com/def"), "release-assets allowed");

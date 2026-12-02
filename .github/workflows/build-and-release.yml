@@ -148,7 +148,7 @@ jobs:
             MARKETING_VERSION="${APP_VERSION}" \
             CURRENT_PROJECT_VERSION="${VERSION_NUM}"
 
-      - name: Verify arm64-only binary and package zip
+      - name: Verify arm64-only binary and package zip and dmg
         run: |
           APP_PATH="macos/DerivedData/Build/Products/Release/CineJoy.app"
           BIN_PATH="${APP_PATH}/Contents/MacOS/CineJoy"
@@ -157,12 +157,31 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/dist"
           ditto -c -k --keepParent "${APP_PATH}" "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
           test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
+          DMG_STAGE="${RUNNER_TEMP}/dmg-stage"
+          rm -rf "${DMG_STAGE}"
+          mkdir -p "${DMG_STAGE}"
+          ditto "${APP_PATH}" "${DMG_STAGE}/CineJoy.app"
+          ln -s /Applications "${DMG_STAGE}/Applications"
+          hdiutil create -volname "CineJoy" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+          rm -rf "${DMG_STAGE}"
+          test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+          hdiutil verify "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+          DMG_MOUNT="${RUNNER_TEMP}/dmg-mount"
+          rm -rf "${DMG_MOUNT}"
+          mkdir -p "${DMG_MOUNT}"
+          hdiutil attach "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg" -mountpoint "${DMG_MOUNT}" -nobrowse -readonly
+          test -d "${DMG_MOUNT}/CineJoy.app"
+          test -L "${DMG_MOUNT}/Applications"
+          test "$(readlink "${DMG_MOUNT}/Applications")" = "/Applications"
+          hdiutil detach "${DMG_MOUNT}"
 
-      - name: Upload macOS arm64 zip
+      - name: Upload macOS arm64 zip and dmg
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cinejoy-macos-arm64
-          path: ${{ runner.temp }}/dist/cinejoy-macos-arm64.zip
+          path: |
+            ${{ runner.temp }}/dist/cinejoy-macos-arm64.zip
+            ${{ runner.temp }}/dist/cinejoy-macos-arm64.dmg
 
   build-windows:
     runs-on: windows-latest
@@ -231,7 +250,7 @@ jobs:
           name: cinejoy-ios-ipa
           path: release-assets
 
-      - name: Download macOS arm64 zip
+      - name: Download macOS arm64 zip and dmg
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: cinejoy-macos-arm64
@@ -250,12 +269,14 @@ jobs:
           test -s release-assets/cinejoy-android.apk
           test -s release-assets/cinejoy-ios.ipa
           test -s release-assets/cinejoy-macos-arm64.zip
+          test -s release-assets/cinejoy-macos-arm64.dmg
           test -s release-assets/cinejoy-windows.exe
           (cd release-assets && sha256sum \
             cinejoy-firestick.apk \
             cinejoy-android.apk \
             cinejoy-ios.ipa \
             cinejoy-macos-arm64.zip \
+            cinejoy-macos-arm64.dmg \
             cinejoy-windows.exe > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
@@ -342,6 +363,7 @@ jobs:
             ./release-assets/cinejoy-android.apk \
             ./release-assets/cinejoy-ios.ipa \
             ./release-assets/cinejoy-macos-arm64.zip \
+            ./release-assets/cinejoy-macos-arm64.dmg \
             ./release-assets/cinejoy-windows.exe \
             ./release-assets/SHA256SUMS.txt \
             --title "CineJoy ${TAG_NAME}" \

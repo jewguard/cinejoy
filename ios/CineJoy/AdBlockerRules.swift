@@ -85,6 +85,10 @@ enum AdBlockerRules {
     static let allowedServiceExactHosts: [String] = [
         "server2.wing.st",
         "lists2.wing.st",
+        "api2.wing.st",
+        "feb2.wing.st",
+        "imdb2.wing.st",
+        "trailers.wing.st",
         "dnstest.dev",
         "check.ddos-guard.net"
     ]

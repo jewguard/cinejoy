@@ -29,6 +29,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -89,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     private var crashRecoveryCount = 0
     private var crashWindowStartMs = 0L
     private var pendingUpdateBannerJson: String? = null
+    private var updatePeriodicRunnable: Runnable? = null
     private val splashFallbackRunnable = Runnable { markInitialContentReady() }
 
     private fun runIfTrustedOrigin(action: () -> Unit) {
@@ -315,15 +317,56 @@ class MainActivity : AppCompatActivity() {
             assetName = BuildConfig.UPDATE_ASSET_NAME
         )
         updater.checkPendingDeferredInstallAsync(allowPermissionPrompt = true)
-        updater.checkForUpdateAsync { info ->
-            pendingUpdateBannerJson = info.toBannerJson()
-            pushUpdateBannerIfReady()
+        schedulePeriodicUpdateChecks()
+
+        if (!BuildConfig.IS_TV_PLATFORM) {
+            onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (::chromeClient.isInitialized && chromeClient.exitCustomViewIfActive()) {
+                        return
+                    }
+                    if (::exoPlayerController.isInitialized && exoPlayerController.isVisible()) {
+                        exoPlayerController.handleKeyEvent(KeyEvent.KEYCODE_BACK)
+                        return
+                    }
+                    if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
+                        SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
+                    } else {
+                        finish()
+                    }
+                }
+            })
         }
 
         val initialUrl = CineJoyApplication.consumeRecoveryUrl(this)
         syncOrientationForRoute(initialUrl.contains("/watch/"))
         enterFullscreenImmersiveMode()
         cinejoyWebView.loadUrl(initialUrl)
+    }
+
+    private fun runUpdateCheck() {
+        if (isWebViewDestroyed || !::updater.isInitialized) {
+            return
+        }
+        updater.checkForUpdateAsync { info ->
+            pendingUpdateBannerJson = info.toBannerJson()
+            pushUpdateBannerIfReady()
+        }
+    }
+
+    private fun schedulePeriodicUpdateChecks() {
+        updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = object : Runnable {
+            override fun run() {
+                if (isWebViewDestroyed) {
+                    return
+                }
+                runUpdateCheck()
+                mainHandler.postDelayed(this, GitHubUpdater.UPDATE_CHECK_INTERVAL_MS)
+            }
+        }
+        updatePeriodicRunnable = runnable
+        mainHandler.postDelayed(runnable, GitHubUpdater.UPDATE_INITIAL_CHECK_DELAY_MS)
     }
 
     private fun configureDisplayCutoutMode() {
@@ -344,7 +387,11 @@ class MainActivity : AppCompatActivity() {
 
         chromeClient = CineJoyWebChromeClient(
             context = this,
-            derivedUserAgent = derivedUserAgent
+            derivedUserAgent = derivedUserAgent,
+            fullscreenContainer = rootContainer,
+            onFullscreenChanged = { _ ->
+                enterFullscreenImmersiveMode()
+            }
         )
 
         targetWebView.webViewClient = CineJoyWebViewClient(
@@ -469,6 +516,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (::chromeClient.isInitialized) {
+                chromeClient.exitCustomViewIfActive()
                 chromeClient.dismissPopup()
             }
             val oldWebView = cinejoyWebView
@@ -737,6 +785,9 @@ class MainActivity : AppCompatActivity() {
 
         if (!BuildConfig.IS_TV_PLATFORM) {
             if (keyCode == KeyEvent.KEYCODE_BACK && action == KeyEvent.ACTION_DOWN) {
+                if (::chromeClient.isInitialized && chromeClient.exitCustomViewIfActive()) {
+                    return true
+                }
                 if (cinejoyWebView.canGoBack()) {
                     SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
                 } else {
@@ -819,6 +870,9 @@ class MainActivity : AppCompatActivity() {
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> SpatialNavigationEngine.seekVideo(cinejoyWebView, 10)
             KeyEvent.KEYCODE_MEDIA_REWIND -> SpatialNavigationEngine.seekVideo(cinejoyWebView, -10)
             KeyEvent.KEYCODE_BACK -> {
+                if (::chromeClient.isInitialized && chromeClient.exitCustomViewIfActive()) {
+                    return
+                }
                 SpatialNavigationEngine.handleBackKey(
                     cinejoyWebView,
                     onBlurIme = {
@@ -912,11 +966,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(splashFallbackRunnable)
+        updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
+        updatePeriodicRunnable = null
         cancelErrorRetryTimer()
         if (::updater.isInitialized) {
             updater.shutdown()
         }
         if (::chromeClient.isInitialized) {
+            chromeClient.exitCustomViewIfActive()
             chromeClient.dismissPopup()
         }
         if (::exoPlayerController.isInitialized) {

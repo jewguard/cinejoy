@@ -86,23 +86,6 @@ object SpatialNavigationEngine {
         } catch (e) {}
     }
 
-    function disableFullscreenApis() {
-        try {
-            var noopPromise = function() { return Promise.resolve(); };
-            if (typeof Element !== "undefined" && Element.prototype) {
-                try { Element.prototype.requestFullscreen = noopPromise; } catch (e1) {}
-                try { Element.prototype.webkitRequestFullscreen = noopPromise; } catch (e2) {}
-                try { Element.prototype.webkitEnterFullscreen = function() {}; } catch (e3) {}
-            }
-            if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype) {
-                try { HTMLVideoElement.prototype.webkitEnterFullscreen = function() {}; } catch (e4) {}
-                try { HTMLVideoElement.prototype.webkitRequestFullscreen = noopPromise; } catch (e5) {}
-            }
-        } catch (e) {}
-    }
-
-    disableFullscreenApis();
-
     if (!window.__cinejoyNetInstalled) {
         window.__cinejoyNetInstalled = true;
 
@@ -175,17 +158,44 @@ object SpatialNavigationEngine {
         }
     }
 
+    function ensureVideoFitStyles() {
+        try {
+            if (document.querySelector("style[data-cinejoy-video-fit='true']")) {
+                return;
+            }
+            var style = document.createElement("style");
+            style.setAttribute("data-cinejoy-video-fit", "true");
+            style.type = "text/css";
+            style.textContent =
+                ".player-root video { width: 100% !important; height: 100% !important; transform: none !important; }" +
+                ".player-root video.object-cover { object-fit: cover !important; }" +
+                ".player-root video.object-fill { object-fit: fill !important; }" +
+                ".player-root video.object-contain { object-fit: contain !important; }";
+            var target = document.head || document.documentElement;
+            if (target) {
+                target.appendChild(style);
+            }
+        } catch (e) {}
+    }
+
+    ensureVideoFitStyles();
+
     window.__cinejoyApplyVideoFit = function(vid) {
         if (!vid) {
             return;
         }
+        ensureVideoFitStyles();
         var mode = "";
+        var hasClass = false;
         if (vid.classList && vid.classList.contains("object-cover")) {
             mode = "cover";
+            hasClass = true;
         } else if (vid.classList && vid.classList.contains("object-fill")) {
             mode = "fill";
+            hasClass = true;
         } else if (vid.classList && vid.classList.contains("object-contain")) {
             mode = "contain";
+            hasClass = true;
         }
         if (!mode) {
             try {
@@ -199,38 +209,14 @@ object SpatialNavigationEngine {
         if (mode !== "cover" && mode !== "fill") {
             mode = "contain";
         }
+        if (!hasClass && vid.classList) {
+            vid.classList.add("object-" + mode);
+        }
         try {
             if (window.__cinejoyNative && window.__cinejoyNative.setVideoFitMode) {
                 window.__cinejoyNative.setVideoFitMode(mode);
             }
         } catch (eNat) {}
-
-        vid.style.setProperty("width", "100%", "important");
-        vid.style.setProperty("height", "100%", "important");
-        if (mode === "cover") {
-            var vw = window.innerWidth || document.documentElement.clientWidth || 0;
-            var vh = window.innerHeight || document.documentElement.clientHeight || 0;
-            var nw = vid.videoWidth || 0;
-            var nh = vid.videoHeight || 0;
-            if (vw > 0 && vh > 0 && nw > 0 && nh > 0) {
-                var screenRatio = vw / vh;
-                var videoRatio = nw / nh;
-                var scale = Math.max(screenRatio / videoRatio, videoRatio / screenRatio);
-                scale = Math.max(1, Math.min(3, scale));
-                vid.style.setProperty("object-fit", "contain", "important");
-                vid.style.setProperty("transform-origin", "center center", "important");
-                vid.style.setProperty("transform", "scale(" + scale.toFixed(4) + ")", "important");
-            } else {
-                vid.style.setProperty("object-fit", "cover", "important");
-                vid.style.removeProperty("transform");
-            }
-        } else if (mode === "fill") {
-            vid.style.setProperty("object-fit", "fill", "important");
-            vid.style.setProperty("transform", "none", "important");
-        } else {
-            vid.style.setProperty("object-fit", "contain", "important");
-            vid.style.setProperty("transform", "none", "important");
-        }
     };
 
     window.__cinejoyBindVideoFit = function(vid) {
@@ -1090,11 +1076,6 @@ object SpatialNavigationEngine {
             "[class*=\"blur-\"]:not([class*=\"backdrop-blur\"]), .ambient-bleed {" +
             " display: none !important;" +
             " }" +
-            "button[aria-label*=\"fullscreen\" i], button[aria-label*=\"full screen\" i], button[title*=\"fullscreen\" i], button[title*=\"full screen\" i] {" +
-            " display: none !important;" +
-            " visibility: hidden !important;" +
-            " pointer-events: none !important;" +
-            " }" +
             "html." + WATCH_CLASS + " .player-root {" +
             " position: fixed !important;" +
             " inset: 0 !important;" +
@@ -1285,10 +1266,7 @@ object SpatialNavigationEngine {
         }
         if (el.tagName === "BUTTON") {
             var bAria = (el.getAttribute("aria-label") || "").toLowerCase();
-            var bTitle = (el.getAttribute("title") || "").toLowerCase();
-            if (bAria === "scroll left" || bAria === "scroll right" || bAria.indexOf("go to slide ") === 0 ||
-                bAria.indexOf("fullscreen") !== -1 || bAria.indexOf("full screen") !== -1 ||
-                bTitle.indexOf("fullscreen") !== -1 || bTitle.indexOf("full screen") !== -1) {
+            if (bAria === "scroll left" || bAria === "scroll right" || bAria.indexOf("go to slide ") === 0) {
                 return false;
             }
         }
@@ -2488,11 +2466,6 @@ object SpatialNavigationEngine {
             " overflow-y: auto !important;" +
             " align-items: flex-start !important;" +
             " padding-top: max(16px, env(safe-area-inset-top, 16px)) !important;" +
-            " }" +
-            "button[aria-label*=\"fullscreen\" i], button[aria-label*=\"full screen\" i], button[title*=\"fullscreen\" i], button[title*=\"full screen\" i] {" +
-            " display: none !important;" +
-            " visibility: hidden !important;" +
-            " pointer-events: none !important;" +
             " }" +
             "html." + WATCH_CLASS + " .player-root {" +
             " position: fixed !important;" +
