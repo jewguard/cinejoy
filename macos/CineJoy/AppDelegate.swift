@@ -6,6 +6,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updater = GitHubUpdater()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        URLCache.shared = URLCache(
+            memoryCapacity: 8 * 1024 * 1024,
+            diskCapacity: 40 * 1024 * 1024,
+            diskPath: nil
+        )
         buildMainMenu()
         let controller = MainWindowController(updater: updater)
         mainWindowController = controller

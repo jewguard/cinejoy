@@ -2,17 +2,60 @@ import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
-final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
+final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
 
     static let resilientHTTPS = "cinejoy-resilient-https"
     static let resilientHTTP = "cinejoy-resilient-http"
+    static let maxManifestBytes = 4 * 1024 * 1024
 
     private static let uriRegex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"", options: [])
 
+    private final class ActiveLoadState {
+        let loadingRequest: AVAssetResourceLoadingRequest
+        let targetURL: URL
+        let attempt: Int
+        var task: URLSessionDataTask?
+        var statusCode = 0
+        var resolvedURL: URL
+        var mimeType = ""
+        var expectedContentLength: Int64 = -1
+        var acceptRanges = ""
+        var contentRangeHeader: String?
+        var isManifest = false
+        var isContentInfoPopulated = false
+        var hasDeliveredBytes = false
+        var requestedOffset: Int64 = 0
+        var requestedLength = 0
+        var requestsToEnd = true
+        var remainingToSkip: Int64 = 0
+        var remainingToDeliver: Int64?
+        var manifestBuffer: Data?
+        var shouldRetryInComplete = false
+        var completedByRangeLimit = false
+
+        init(
+            loadingRequest: AVAssetResourceLoadingRequest,
+            targetURL: URL,
+            attempt: Int
+        ) {
+            self.loadingRequest = loadingRequest
+            self.targetURL = targetURL
+            self.attempt = attempt
+            self.resolvedURL = targetURL
+            self.requestedOffset = loadingRequest.dataRequest?.requestedOffset ?? 0
+            self.requestedLength = loadingRequest.dataRequest?.requestedLength ?? 0
+            self.requestsToEnd = loadingRequest.dataRequest?.requestsAllDataToEndOfResource ?? true
+        }
+    }
+
     private let maxRetries = 4
     private let workQueue = DispatchQueue(label: "pk.cinejoy.ios.resilient-media", qos: .userInitiated)
-    private let session: URLSession
-    private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
+    private let delegateOpQueue: OperationQueue
+    private var session: URLSession!
+    private var activeLoads: [Int: ActiveLoadState] = [:]
+    private var loadByRequest: [ObjectIdentifier: Int] = [:]
+    private var pendingRetries: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var isInvalidated = false
     private let customHeaders: [String: String]
 
     static func resilientURL(from originalURL: URL) -> URL {
@@ -49,14 +92,19 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     init(customHeaders: [String: String] = [:]) {
         self.customHeaders = customHeaders
-        let config = URLSessionConfiguration.default
+        let opQueue = OperationQueue()
+        opQueue.maxConcurrentOperationCount = 1
+        opQueue.underlyingQueue = workQueue
+        self.delegateOpQueue = opQueue
+        super.init()
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 15.0
         config.timeoutIntervalForResource = 45.0
         config.waitsForConnectivity = true
-        config.httpMaximumConnectionsPerHost = 6
+        config.httpMaximumConnectionsPerHost = 4
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config)
-        super.init()
+        self.session = URLSession(configuration: config, delegate: self, delegateQueue: opQueue)
     }
 
     deinit {
@@ -65,13 +113,22 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     func invalidate() {
         workQueue.async { [weak self] in
-            guard let self = self else { return }
-            for task in self.activeTasks.values {
-                task.cancel()
+            guard let self = self, !self.isInvalidated else { return }
+            self.isInvalidated = true
+            for retryItem in self.pendingRetries.values {
+                retryItem.cancel()
             }
-            self.activeTasks.removeAll()
+            self.pendingRetries.removeAll()
+            for state in self.activeLoads.values {
+                state.task?.cancel()
+                if !state.loadingRequest.isFinished {
+                    state.loadingRequest.finishLoading(with: URLError(.cancelled))
+                }
+            }
+            self.activeLoads.removeAll()
+            self.loadByRequest.removeAll()
+            self.session.invalidateAndCancel()
         }
-        session.invalidateAndCancel()
     }
 
     func resourceLoader(
@@ -82,7 +139,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
               let targetURL = Self.originalURL(from: reqURL) else {
             return false
         }
-        if AdBlockerRules.isBlocked(targetURL) {
+        if !AdBlockerRules.isAllowedMediaURL(targetURL.absoluteString) {
             loadingRequest.finishLoading(with: URLError(.cancelled))
             return true
         }
@@ -96,10 +153,15 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         _ resourceLoader: AVAssetResourceLoader,
         didCancel loadingRequest: AVAssetResourceLoadingRequest
     ) {
-        let key = ObjectIdentifier(loadingRequest)
+        let reqKey = ObjectIdentifier(loadingRequest)
         workQueue.async { [weak self] in
-            if let task = self?.activeTasks.removeValue(forKey: key) {
-                task.cancel()
+            guard let self = self else { return }
+            if let retryItem = self.pendingRetries.removeValue(forKey: reqKey) {
+                retryItem.cancel()
+            }
+            if let taskId = self.loadByRequest.removeValue(forKey: reqKey),
+               let state = self.activeLoads.removeValue(forKey: taskId) {
+                state.task?.cancel()
             }
             if !loadingRequest.isFinished {
                 loadingRequest.finishLoading(with: URLError(.cancelled))
@@ -112,7 +174,9 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         targetURL: URL,
         attempt: Int
     ) {
-        if loadingRequest.isFinished {
+        let reqKey = ObjectIdentifier(loadingRequest)
+        pendingRetries.removeValue(forKey: reqKey)
+        if isInvalidated || loadingRequest.isFinished {
             return
         }
         if loadingRequest.isCancelled {
@@ -126,115 +190,297 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             urlRequest.setValue(headerVal, forHTTPHeaderField: headerKey)
         }
 
-        let isPlaylist = targetURL.pathExtension.lowercased() == "m3u8"
-        let requestedOffset = loadingRequest.dataRequest?.requestedOffset ?? 0
-        let requestedLength = loadingRequest.dataRequest?.requestedLength ?? 0
-        let requestsToEnd = loadingRequest.dataRequest?.requestsAllDataToEndOfResource ?? true
-        if !isPlaylist, loadingRequest.dataRequest != nil {
-            if !requestsToEnd && requestedLength > 0 {
-                let end = requestedOffset + Int64(requestedLength) - 1
-                urlRequest.setValue("bytes=\(requestedOffset)-\(end)", forHTTPHeaderField: "Range")
-            } else if requestedOffset > 0 {
-                urlRequest.setValue("bytes=\(requestedOffset)-", forHTTPHeaderField: "Range")
+        let state = ActiveLoadState(loadingRequest: loadingRequest, targetURL: targetURL, attempt: attempt)
+        let isLikelyPlaylist = targetURL.pathExtension.lowercased() == "m3u8"
+        if isLikelyPlaylist {
+            state.isManifest = true
+            state.manifestBuffer = Data()
+        } else if loadingRequest.dataRequest != nil {
+            if !state.requestsToEnd && state.requestedLength > 0 {
+                let end = state.requestedOffset + Int64(state.requestedLength) - 1
+                urlRequest.setValue("bytes=\(state.requestedOffset)-\(end)", forHTTPHeaderField: "Range")
+            } else if state.requestedOffset > 0 {
+                urlRequest.setValue("bytes=\(state.requestedOffset)-", forHTTPHeaderField: "Range")
             }
         }
 
-        let reqKey = ObjectIdentifier(loadingRequest)
-        let task = session.dataTask(with: urlRequest) { [weak self] data, response, error in
-            guard let self = self else { return }
-            self.workQueue.async { [weak self] in
-                guard let self = self else { return }
-                self.activeTasks.removeValue(forKey: reqKey)
-                if loadingRequest.isFinished {
-                    return
-                }
-                if loadingRequest.isCancelled {
-                    loadingRequest.finishLoading(with: URLError(.cancelled))
-                    return
-                }
-
-                let httpResponse = response as? HTTPURLResponse
-                let statusCode = httpResponse?.statusCode ?? 0
-                let isRetryableHTTP = statusCode == 408 || statusCode == 429 || (statusCode >= 500 && statusCode <= 599)
-                let nsError = error as NSError?
-                let isCanceledErr = nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled
-
-                if !isCanceledErr && (error != nil || isRetryableHTTP) && attempt < self.maxRetries {
-                    let baseDelay = min(0.35 * pow(2.0, Double(attempt)), 3.2)
-                    let jitter = Double.random(in: 0.0...0.12)
-                    self.workQueue.asyncAfter(deadline: .now() + baseDelay + jitter) { [weak self] in
-                        self?.performRequest(for: loadingRequest, targetURL: targetURL, attempt: attempt + 1)
-                    }
-                    return
-                }
-
-                if let err = error {
-                    loadingRequest.finishLoading(with: err)
-                    return
-                }
-                if statusCode >= 400 {
-                    loadingRequest.finishLoading(with: URLError(.badServerResponse))
-                    return
-                }
-
-                var payload = data ?? Data()
-                let resolvedURL = httpResponse?.url ?? targetURL
-                let mimeType = (httpResponse?.mimeType ?? "").lowercased()
-                let isManifest = resolvedURL.pathExtension.lowercased() == "m3u8" ||
-                    mimeType.contains("mpegurl") ||
-                    Self.looksLikeM3U8Playlist(payload)
-
-                if isManifest, let text = String(data: payload, encoding: .utf8) {
-                    let rewritten = Self.rewritePlaylist(text, baseURL: resolvedURL)
-                    if let rewrittenData = rewritten.data(using: .utf8) {
-                        payload = rewrittenData
-                    }
-                }
-
-                if let infoRequest = loadingRequest.contentInformationRequest {
-                    infoRequest.contentType = Self.resolveUTI(mimeType: mimeType, url: resolvedURL, isManifest: isManifest)
-                    if isManifest {
-                        infoRequest.isByteRangeAccessSupported = false
-                        infoRequest.contentLength = Int64(payload.count)
-                    } else {
-                        let acceptRanges = (httpResponse?.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
-                        infoRequest.isByteRangeAccessSupported = acceptRanges.contains("bytes") || statusCode == 206
-                        if let totalLength = Self.extractTotalLength(from: httpResponse, fallbackCount: payload.count) {
-                            infoRequest.contentLength = totalLength
-                        }
-                    }
-                }
-
-                if let dataRequest = loadingRequest.dataRequest {
-                    let responsePayload: Data
-                    let needsSlice = !isManifest && statusCode == 200 &&
-                        (requestedOffset > 0 || (!requestsToEnd && requestedLength > 0 && requestedLength < payload.count))
-                    if needsSlice {
-                        let startIdx = Int(min(requestedOffset, Int64(payload.count)))
-                        if !requestsToEnd && requestedLength > 0 {
-                            let endIdx = min(payload.count, startIdx + requestedLength)
-                            responsePayload = payload.subdata(in: startIdx..<endIdx)
-                        } else {
-                            responsePayload = payload.subdata(in: startIdx..<payload.count)
-                        }
-                    } else {
-                        responsePayload = payload
-                    }
-                    dataRequest.respond(with: responsePayload)
-                }
-                loadingRequest.finishLoading()
-            }
-        }
-        activeTasks[reqKey] = task
+        let task = session.dataTask(with: urlRequest)
+        state.task = task
+        activeLoads[task.taskIdentifier] = state
+        loadByRequest[reqKey] = task.taskIdentifier
         task.resume()
     }
 
-    private static func looksLikeM3U8Playlist(_ data: Data) -> Bool {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard !isInvalidated,
+              let url = request.url,
+              AdBlockerRules.isAllowedMediaURL(url.absoluteString) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard !isInvalidated, let state = activeLoads[dataTask.taskIdentifier] else {
+            completionHandler(.cancel)
+            return
+        }
+        if state.loadingRequest.isFinished || state.loadingRequest.isCancelled {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        if let url = http.url, !AdBlockerRules.isAllowedMediaURL(url.absoluteString) {
+            completionHandler(.cancel)
+            return
+        }
+
+        state.statusCode = http.statusCode
+        state.resolvedURL = http.url ?? state.targetURL
+        state.mimeType = (http.mimeType ?? "").lowercased()
+        state.expectedContentLength = http.expectedContentLength
+        state.acceptRanges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
+        state.contentRangeHeader = http.value(forHTTPHeaderField: "Content-Range")
+
+        let isRetryable = http.statusCode == 408 || http.statusCode == 429 || (http.statusCode >= 500 && http.statusCode <= 599)
+        if isRetryable && state.attempt < maxRetries && !state.hasDeliveredBytes {
+            state.shouldRetryInComplete = true
+            completionHandler(.cancel)
+            return
+        }
+        if http.statusCode >= 400 {
+            completionHandler(.cancel)
+            return
+        }
+
+        if state.resolvedURL.pathExtension.lowercased() == "m3u8" || state.mimeType.contains("mpegurl") {
+            state.isManifest = true
+            if state.manifestBuffer == nil {
+                state.manifestBuffer = Data()
+            }
+            if state.expectedContentLength > Int64(Self.maxManifestBytes) {
+                completionHandler(.cancel)
+                return
+            }
+        } else if !state.isManifest && http.statusCode == 200 {
+            state.remainingToSkip = state.requestedOffset
+            if !state.requestsToEnd && state.requestedLength > 0 {
+                state.remainingToDeliver = Int64(state.requestedLength)
+            }
+        }
+
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !isInvalidated, let state = activeLoads[dataTask.taskIdentifier] else {
+            dataTask.cancel()
+            return
+        }
+        if state.loadingRequest.isFinished || state.loadingRequest.isCancelled {
+            dataTask.cancel()
+            return
+        }
+
+        if !state.isManifest && !state.hasDeliveredBytes && !state.isContentInfoPopulated {
+            if Self.looksLikeM3U8Playlist(data) {
+                state.isManifest = true
+                state.manifestBuffer = Data()
+            } else {
+                populateContentInfo(for: state)
+            }
+        }
+
+        if state.isManifest {
+            let currentCount = state.manifestBuffer?.count ?? 0
+            if currentCount + data.count > Self.maxManifestBytes {
+                state.manifestBuffer = nil
+                dataTask.cancel()
+                return
+            }
+            state.manifestBuffer?.append(data)
+            return
+        }
+
+        if !state.isContentInfoPopulated {
+            populateContentInfo(for: state)
+        }
+
+        let slice = Self.sliceForRangeDelivery(
+            chunkCount: data.count,
+            remainingToSkip: state.remainingToSkip,
+            remainingToDeliver: state.remainingToDeliver
+        )
+        state.remainingToSkip = slice.nextSkip
+        state.remainingToDeliver = slice.nextDeliver
+
+        if slice.sliceEnd > slice.sliceStart, let dataRequest = state.loadingRequest.dataRequest {
+            let outChunk: Data
+            if slice.sliceStart == 0 && slice.sliceEnd == data.count {
+                outChunk = data
+            } else {
+                outChunk = data.subdata(in: slice.sliceStart..<slice.sliceEnd)
+            }
+            state.hasDeliveredBytes = true
+            dataRequest.respond(with: outChunk)
+        }
+
+        if slice.reachedLimit {
+            state.completedByRangeLimit = true
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let state = activeLoads.removeValue(forKey: task.taskIdentifier) else {
+            return
+        }
+        let reqKey = ObjectIdentifier(state.loadingRequest)
+        loadByRequest.removeValue(forKey: reqKey)
+
+        if isInvalidated || state.loadingRequest.isFinished {
+            return
+        }
+        if state.loadingRequest.isCancelled {
+            state.loadingRequest.finishLoading(with: URLError(.cancelled))
+            return
+        }
+        if Self.isRangeLimitCompletion(
+            completedByRangeLimit: state.completedByRangeLimit,
+            requestCancelled: state.loadingRequest.isCancelled
+        ) {
+            state.loadingRequest.finishLoading()
+            return
+        }
+
+        let isRetryableHTTP = state.shouldRetryInComplete ||
+            state.statusCode == 408 || state.statusCode == 429 || (state.statusCode >= 500 && state.statusCode <= 599)
+        let nsError = error as NSError?
+        let isCanceledErr = nsError?.domain == NSURLErrorDomain && nsError?.code == NSURLErrorCancelled
+        let canRetryTransport = (error != nil && !isCanceledErr) || state.shouldRetryInComplete || (error == nil && isRetryableHTTP)
+
+        if canRetryTransport && !state.hasDeliveredBytes && state.attempt < maxRetries {
+            let baseDelay = min(0.35 * pow(2.0, Double(state.attempt)), 3.2)
+            let jitter = Double.random(in: 0.0...0.12)
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isInvalidated else { return }
+                self.performRequest(for: state.loadingRequest, targetURL: state.targetURL, attempt: state.attempt + 1)
+            }
+            pendingRetries[reqKey] = item
+            workQueue.asyncAfter(deadline: .now() + baseDelay + jitter, execute: item)
+            return
+        }
+
+        if let err = error, !state.shouldRetryInComplete {
+            state.loadingRequest.finishLoading(with: err)
+            return
+        }
+        if state.statusCode >= 400 || state.statusCode == 0 {
+            state.loadingRequest.finishLoading(with: URLError(.badServerResponse))
+            return
+        }
+
+        if state.isManifest {
+            var payload = state.manifestBuffer ?? Data()
+            if let text = String(data: payload, encoding: .utf8) {
+                let rewritten = Self.rewritePlaylist(text, baseURL: state.resolvedURL)
+                if let rewrittenData = rewritten.data(using: .utf8) {
+                    payload = rewrittenData
+                }
+            }
+            if let infoRequest = state.loadingRequest.contentInformationRequest {
+                infoRequest.contentType = "com.apple.m3u-playlist"
+                infoRequest.isByteRangeAccessSupported = false
+                infoRequest.contentLength = Int64(payload.count)
+            }
+            if let dataRequest = state.loadingRequest.dataRequest {
+                dataRequest.respond(with: payload)
+            }
+            state.loadingRequest.finishLoading()
+            return
+        }
+
+        state.loadingRequest.finishLoading()
+    }
+
+    private func populateContentInfo(for state: ActiveLoadState) {
+        state.isContentInfoPopulated = true
+        guard let infoRequest = state.loadingRequest.contentInformationRequest else {
+            return
+        }
+        infoRequest.contentType = Self.resolveUTI(
+            mimeType: state.mimeType,
+            url: state.resolvedURL,
+            isManifest: false
+        )
+        infoRequest.isByteRangeAccessSupported = state.acceptRanges.contains("bytes") || state.statusCode == 206
+        if let totalLength = Self.extractTotalLength(
+            contentRange: state.contentRangeHeader,
+            expectedContentLength: state.expectedContentLength,
+            fallbackCount: 0
+        ), totalLength > 0 {
+            infoRequest.contentLength = totalLength
+        }
+    }
+
+    static func looksLikeM3U8Playlist(_ data: Data) -> Bool {
         guard data.count >= 7,
               let prefix = String(data: data.prefix(16), encoding: .utf8) else {
             return false
         }
         return prefix.hasPrefix("\u{23}EXTM3U")
+    }
+
+    static func sliceForRangeDelivery(
+        chunkCount: Int,
+        remainingToSkip: Int64,
+        remainingToDeliver: Int64?
+    ) -> (sliceStart: Int, sliceEnd: Int, nextSkip: Int64, nextDeliver: Int64?, reachedLimit: Bool) {
+        if let remDeliver = remainingToDeliver, remDeliver <= 0 {
+            return (0, 0, remainingToSkip, 0, true)
+        }
+        var sliceStart = 0
+        var nextSkip = remainingToSkip
+        if nextSkip > 0 {
+            if nextSkip >= Int64(chunkCount) {
+                return (0, 0, nextSkip - Int64(chunkCount), remainingToDeliver, false)
+            }
+            sliceStart = Int(nextSkip)
+            nextSkip = 0
+        }
+        var sliceEnd = chunkCount
+        var nextDeliver = remainingToDeliver
+        var reachedLimit = false
+        if let remDeliver = remainingToDeliver {
+            let available = Int64(sliceEnd - sliceStart)
+            if available >= remDeliver {
+                sliceEnd = sliceStart + Int(remDeliver)
+                nextDeliver = 0
+                reachedLimit = true
+            } else {
+                nextDeliver = remDeliver - available
+            }
+        }
+        return (sliceStart, sliceEnd, nextSkip, nextDeliver, reachedLimit)
+    }
+
+    static func isRangeLimitCompletion(completedByRangeLimit: Bool, requestCancelled: Bool) -> Bool {
+        return completedByRangeLimit && !requestCancelled
     }
 
     private static func resolveUTI(mimeType: String, url: URL, isManifest: Bool) -> String {
@@ -253,24 +499,25 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         return UTType.mpeg4Movie.identifier
     }
 
-    private static func extractTotalLength(from response: HTTPURLResponse?, fallbackCount: Int) -> Int64? {
-        guard let response = response else {
-            return Int64(fallbackCount)
-        }
-        if let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
+    static func extractTotalLength(
+        contentRange: String?,
+        expectedContentLength: Int64,
+        fallbackCount: Int
+    ) -> Int64? {
+        if let contentRange = contentRange,
            let slashIdx = contentRange.lastIndex(of: "/") {
             let totalPart = contentRange[contentRange.index(after: slashIdx)...].trimmingCharacters(in: .whitespaces)
             if let total = Int64(totalPart) {
                 return total
             }
         }
-        if response.expectedContentLength > 0 {
-            return response.expectedContentLength
+        if expectedContentLength > 0 {
+            return expectedContentLength
         }
-        return Int64(fallbackCount)
+        return fallbackCount > 0 ? Int64(fallbackCount) : nil
     }
 
-    private static func rewritePlaylist(_ content: String, baseURL: URL) -> String {
+    static func rewritePlaylist(_ content: String, baseURL: URL) -> String {
         let lines = content.components(separatedBy: .newlines)
         var rewrittenLines: [String] = []
         rewrittenLines.reserveCapacity(lines.count)

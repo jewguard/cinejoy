@@ -8,10 +8,8 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import java.util.Locale
 
 class CineJoyWebViewClient(
     private val onPageStart: (WebView, String) -> Unit,
@@ -26,17 +24,6 @@ class CineJoyWebViewClient(
     }
 
     private var lastVisitedUrl: String = ""
-
-    override fun shouldInterceptRequest(
-        view: WebView?,
-        request: WebResourceRequest?
-    ): WebResourceResponse? {
-        val url = request?.url ?: return null
-        if (AdBlockerFilter.isBlocked(url)) {
-            return AdBlockerFilter.createEmptyResponse()
-        }
-        return null
-    }
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         return handleNavigation(request?.url, request?.isForMainFrame ?: true)
@@ -64,7 +51,6 @@ class CineJoyWebViewClient(
         if (view != null && url != null && url != "about:blank") {
             lastVisitedUrl = url
             CineJoyApplication.saveLastUrl(view.context, url)
-            onPageStart(view, url)
             onPageReady(view, url)
         }
     }
@@ -129,17 +115,6 @@ class CineJoyWebViewClient(
         if (uri == null) {
             return true
         }
-        val rawUrl = uri.toString()
-        if (rawUrl == "about:blank") {
-            return false
-        }
-        val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
-        if (AdBlockerFilter.isBlocked(uri)) {
-            return true
-        }
-        if (isMainFrame) {
-            return !(scheme == "https" && AdBlockerFilter.isAllowedServiceHost(uri.host))
-        }
-        return scheme != "https"
+        return !AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame)
     }
 }

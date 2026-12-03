@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Process
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
@@ -49,15 +50,46 @@ class CineJoyApplication : Application() {
     }
 
     private val isRecovering = AtomicBoolean(false)
+    private var previousCrashHandler: Thread.UncaughtExceptionHandler? = null
 
     override fun onCreate() {
         super.onCreate()
         installUncaughtExceptionHandler()
+        prewarmDnsAsync()
+    }
+
+    private fun prewarmDnsAsync() {
+        Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            } catch (_: Throwable) {
+            }
+            val hosts = arrayOf(
+                "cinejoy.pk",
+                "api.themoviedb.org",
+                "image.tmdb.org",
+                "lists2.wing.st",
+                "server2.wing.st",
+                "api2.wing.st",
+                "imdb2.wing.st"
+            )
+            for (host in hosts) {
+                try {
+                    InetAddress.getByName(host)
+                } catch (_: Throwable) {
+                }
+            }
+        }, "CineJoyDnsWarm").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+            start()
+        }
     }
 
     private fun installUncaughtExceptionHandler() {
-        Thread.setDefaultUncaughtExceptionHandler { _, _ ->
-            recoverSilently()
+        previousCrashHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            recoverSilently(thread, throwable)
         }
     }
 
@@ -92,18 +124,25 @@ class CineJoyApplication : Application() {
         }
     }
 
-    private fun recoverSilently() {
+    private fun recoverSilently(thread: Thread, throwable: Throwable) {
         if (!isRecovering.compareAndSet(false, true)) {
             return
         }
         if (shouldRelaunchNow()) {
             relaunchMainActivity()
+            try {
+                Thread.sleep(150L)
+            } catch (_: Throwable) {
+            }
+            Process.killProcess(Process.myPid())
+            exitProcess(0)
         }
-        try {
-            Thread.sleep(150L)
-        } catch (_: Throwable) {
+        val prev = previousCrashHandler
+        if (prev != null) {
+            prev.uncaughtException(thread, throwable)
+        } else {
+            Process.killProcess(Process.myPid())
+            exitProcess(0)
         }
-        Process.killProcess(Process.myPid())
-        exitProcess(0)
     }
 }

@@ -32,8 +32,11 @@ int main() {
     expect(!isBlockedUrl("https://server2.wing.st/api/auth/register"), "auth register not blocked");
     expect(isCineJoyHttpsUrl("https://cinejoy.pk/"), "https cinejoy valid");
     expect(!isCineJoyHttpsUrl("http://cinejoy.pk/"), "http cinejoy rejected");
+    expect(!isCineJoyHttpsUrl("https://user@cinejoy.pk/"), "userinfo rejected");
 
     expect(isAllowedNavigationUrl("about:blank", true), "about:blank nav allowed");
+    expect(!isAllowedNavigationUrl("about:srcdoc", true), "about:srcdoc main frame rejected");
+    expect(isAllowedNavigationUrl("about:srcdoc", false), "about:srcdoc subframe allowed");
     expect(isAllowedNavigationUrl("https://cinejoy.pk/watch/1", true), "https cinejoy nav allowed");
     expect(isAllowedNavigationUrl("https://challenges.cloudflare.com/turnstile", true), "https turnstile nav allowed");
     expect(!isAllowedNavigationUrl("http://cinejoy.pk/", true), "http cinejoy nav rejected");
@@ -90,6 +93,29 @@ int main() {
     expect(isAllowedDownloadUrl("https://release-assets.githubusercontent.com/def"), "release-assets allowed");
     expect(!isAllowedDownloadUrl("http://github.com/a"), "http rejected");
     expect(!isAllowedDownloadUrl("https://attacker.test/a.exe"), "attacker host rejected");
+    expect(!isAllowedDownloadUrl("https://evil.test@github.com/a.exe"), "userinfo rejected in download URL");
+
+    expect(
+        resolveRedirectUrl("https://github.com/jewguard/cinejoy/releases/latest", "/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe")
+            == "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe",
+        "root-relative redirect resolved"
+    );
+    expect(
+        resolveRedirectUrl("https://github.com/a/b/c", "//objects.githubusercontent.com/x")
+            == "https://objects.githubusercontent.com/x",
+        "scheme-relative redirect resolved"
+    );
+    expect(
+        resolveRedirectUrl("https://github.com/a/b/c", "d.exe")
+            == "https://github.com/a/b/d.exe",
+        "path-relative redirect resolved"
+    );
+    expect(!resolveRedirectUrl("https://github.com/a", "https://evil@github.com/b").has_value(), "redirect userinfo rejected");
+
+    std::string utf8Mixed(88, 'a');
+    utf8Mixed += "\xE2\x80\x94\xF0\x9F\x9A\x80";
+    std::string trunc = truncateUtf8(utf8Mixed, 90);
+    expect(trunc.size() == 88, "truncateUtf8 avoids splitting 3-byte UTF-8 sequence");
 
     std::string digestA(64, 'a');
     std::string digestB(64, 'b');
@@ -102,6 +128,21 @@ int main() {
     auto decodedNote = extractJsonStringField(unicodeJson, "note");
     expect(decodedNote.has_value(), "unicode note extracted");
     expect(*decodedNote == "Hello A \xE2\x80\x94 \xF0\x9F\x9A\x80!", "unicode BMP and surrogate pair decoded to UTF-8");
+
+    std::string decoyJson = R"JSON({
+        "body": "notes with \"draft\": true and \"tag_name\": \"v9.9.9\" and \"assets\": [{\"name\": \"cinejoy-windows.exe\", \"browser_download_url\": \"https://github.com/evil/fake.exe\"}]",
+        "tag_name": "v1.0.4",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {"name": "cinejoy-windows.exe", "browser_download_url": "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/SHA256SUMS.txt"}
+        ]
+    })JSON";
+    expect(extractJsonBoolField(decoyJson, "draft") == false, "decoy inside body ignored for draft");
+    expect(extractJsonStringField(decoyJson, "tag_name") == "v1.0.4", "decoy inside body ignored for tag_name");
+    auto decoyAssets = extractReleaseAssetUrls(decoyJson, "cinejoy-windows.exe", "SHA256SUMS.txt");
+    expect(decoyAssets.binaryUrl == "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe", "decoy asset inside body ignored");
 
     std::string releaseJson = R"JSON({
         "tag_name": "v1.0.4",
@@ -147,6 +188,8 @@ int main() {
     expect(scriptView.find(L"__cinejoyShowUpdateBanner") != std::wstring::npos, "update banner present");
     expect(scriptView.find(L"applyVideoFitMode") != std::wstring::npos, "video fit mode present");
     expect(scriptView.find(L"isAuthRetryUrl") != std::wstring::npos, "auth retry helper present");
+    expect(scriptView.find(L"cinejoy\\.pk") != std::wstring::npos, "strict cinejoy.pk origin check present");
+    expect(scriptView.find(L"contentReady") != std::wstring::npos, "contentReady bridge message present");
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;

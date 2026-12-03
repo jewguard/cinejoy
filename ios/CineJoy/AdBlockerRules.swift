@@ -3,35 +3,8 @@ import WebKit
 
 enum AdBlockerRules {
 
-    static let blockedHosts: Set<String> = []
-
-    static let blockedPathFragments: [String] = []
-
-    static let mediaExtensions: [String] = [
-        ".m3u8",
-        ".mp4",
-        ".ts",
-        ".vtt",
-        ".srt"
-    ]
-
-    static let allowedServiceExactHosts: [String] = [
-        "server2.wing.st",
-        "lists2.wing.st",
-        "api2.wing.st",
-        "feb2.wing.st",
-        "imdb2.wing.st",
-        "trailers.wing.st",
-        "dnstest.dev",
-        "check.ddos-guard.net"
-    ]
-
-    static let allowedServiceSuffixHosts: [String] = [
-        "cinejoy.pk",
-        "challenges.cloudflare.com",
-        "cloudflarecaptcha.com",
-        "tmdb.org"
-    ]
+    private static let legacyRuleListIdentifier = "cinejoy-adblock-rules-v3"
+    private static let legacyMigrationKey = "cinejoy_removed_legacy_rules_v3"
 
     static func isCineJoyHost(_ host: String?) -> Bool {
         guard let host = host, !host.isEmpty else {
@@ -50,6 +23,8 @@ enum AdBlockerRules {
 
     static func isCineJoyHttpsURL(_ url: URL?) -> Bool {
         guard let url = url,
+              url.user == nil,
+              url.password == nil,
               url.scheme?.lowercased() == "https",
               isCineJoyHost(url.host) else {
             return false
@@ -61,10 +36,16 @@ enum AdBlockerRules {
         guard let url = url else {
             return false
         }
-        if url.absoluteString == "about:blank" {
+        let raw = url.absoluteString
+        if raw == "about:blank" {
             return true
         }
-        guard url.scheme?.lowercased() == "https",
+        if !isMainFrame && raw == "about:srcdoc" {
+            return true
+        }
+        guard url.user == nil,
+              url.password == nil,
+              url.scheme?.lowercased() == "https",
               !isBlocked(url) else {
             return false
         }
@@ -76,6 +57,8 @@ enum AdBlockerRules {
 
     static func isAllowedMediaURL(_ urlString: String) -> Bool {
         guard let url = URL(string: urlString),
+              url.user == nil,
+              url.password == nil,
               url.scheme?.lowercased() == "https",
               let host = url.host,
               !host.isEmpty,
@@ -94,24 +77,17 @@ enum AdBlockerRules {
     }
 
     static func compileContentRuleList(completion: @escaping (WKContentRuleList?) -> Void) {
-        WKContentRuleListStore.default().removeContentRuleList(forIdentifier: "cinejoy-adblock-rules-v3") { _ in
+        if UserDefaults.standard.bool(forKey: legacyMigrationKey) {
+            DispatchQueue.main.async {
+                completion(nil)
+            }
+            return
+        }
+        WKContentRuleListStore.default().removeContentRuleList(forIdentifier: legacyRuleListIdentifier) { _ in
+            UserDefaults.standard.set(true, forKey: legacyMigrationKey)
             DispatchQueue.main.async {
                 completion(nil)
             }
         }
-    }
-
-    private static func matchesBlockedDomain(_ host: String) -> Bool {
-        var current = host
-        while !current.isEmpty {
-            if blockedHosts.contains(current) {
-                return true
-            }
-            guard let dotIndex = current.firstIndex(of: ".") else {
-                break
-            }
-            current = String(current[current.index(after: dotIndex)...])
-        }
-        return false
     }
 }

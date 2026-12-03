@@ -41,6 +41,8 @@ jobs:
             KEYSTORE_FILE="${RUNNER_TEMP}/cinejoy-release.keystore"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; release APKs will use debug signing."
           fi
 
       - name: Set up Gradle
@@ -62,6 +64,25 @@ jobs:
           test -n "${APKSIGNER}"
           "${APKSIGNER}" verify "${RUNNER_TEMP}/dist/cinejoy-firestick.apk"
           "${APKSIGNER}" verify "${RUNNER_TEMP}/dist/cinejoy-android.apk"
+          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
+          test -n "${AAPT2}"
+          python3 - "${AAPT2}" "${RUNNER_TEMP}/dist/cinejoy-firestick.apk" "${RUNNER_TEMP}/dist/cinejoy-android.apk" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          aapt2, fs_apk, and_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+          for apk in (fs_apk, and_apk):
+              out = subprocess.check_output([aapt2, "dump", "resources", apk], text=True)
+              assert "ic_launcher_foreground" in out, f"ic_launcher_foreground missing from {apk}"
+              assert "mipmap/ic_launcher" in out, f"mipmap/ic_launcher missing from {apk}"
+          fs_out = subprocess.check_output([aapt2, "dump", "resources", fs_apk], text=True)
+          m = re.search(r"drawable/tv_banner\b([\s\S]*?)(?:\n\s*resource |\ntype |\Z)", fs_out)
+          assert m, "tv_banner missing from Firestick APK"
+          block = m.group(1)
+          for density in ("xhdpi", "xxhdpi", "xxxhdpi"):
+              assert density in block, f"tv_banner missing {density} density in Firestick APK"
+          PY
 
       - name: Upload Android APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -93,6 +114,17 @@ jobs:
             -o "${RUNNER_TEMP}/cinejoy-macos-tests"
           "${RUNNER_TEMP}/cinejoy-macos-tests"
 
+      - name: Run iOS Swift unit tests
+        run: |
+          swiftc -target arm64-apple-macosx14.0 \
+            -framework Foundation -framework WebKit -framework AVFoundation -framework UniformTypeIdentifiers \
+            ios/Tests/run_tests.swift \
+            ios/CineJoy/GitHubUpdateNotifier.swift \
+            ios/CineJoy/ResilientMediaLoader.swift \
+            ios/CineJoy/AdBlockerRules.swift \
+            -o "${RUNNER_TEMP}/cinejoy-ios-tests"
+          "${RUNNER_TEMP}/cinejoy-ios-tests"
+
       - name: Build unsigned iOS release app
         run: |
           xcodebuild build \
@@ -117,6 +149,10 @@ jobs:
           rm -rf ios/Payload
           test -s "${RUNNER_TEMP}/dist/cinejoy-ios.ipa"
           unzip -l "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" | grep -q "Payload/CineJoy.app/Info.plist"
+          unzip -l "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" | grep -q "Payload/CineJoy.app/Assets.car"
+          plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "UILaunchScreen"
+          plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "LaunchBackground"
+          plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "SplashLogo"
 
       - name: Upload iOS IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -144,6 +180,8 @@ jobs:
           BIN_PATH="${APP_PATH}/Contents/MacOS/CineJoy"
           test -x "${BIN_PATH}"
           test "$(lipo -archs "${BIN_PATH}")" = "arm64"
+          test -s "${APP_PATH}/Contents/Resources/AppIcon.icns"
+          test -s "${APP_PATH}/Contents/Resources/Assets.car"
           mkdir -p "${RUNNER_TEMP}/dist"
           ditto -c -k --keepParent "${APP_PATH}" "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
           test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
@@ -203,6 +241,28 @@ jobs:
           $size = (Get-Item $exe).Length
           Write-Host "Windows exe size: $size bytes"
           if ($size -le 0 -or $size -ge 2097152) { throw "Unexpected exe size: $size" }
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class CjResCheck {
+              [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+              public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+              [DllImport("kernel32.dll", SetLastError = true)]
+              public static extern IntPtr FindResourceW(IntPtr hModule, IntPtr lpName, IntPtr lpType);
+              [DllImport("kernel32.dll", SetLastError = true)]
+              public static extern bool FreeLibrary(IntPtr hModule);
+          }
+          "@
+          $hMod = [CjResCheck]::LoadLibraryExW($exe, [IntPtr]::Zero, 2)
+          if ($hMod -eq [IntPtr]::Zero) { throw "LoadLibraryExW failed on $exe" }
+          try {
+              $hIcon = [CjResCheck]::FindResourceW($hMod, [IntPtr]101, [IntPtr]14)
+              if ($hIcon -eq [IntPtr]::Zero) { throw "Missing RT_GROUP_ICON 101 in $exe" }
+              $hSplash = [CjResCheck]::FindResourceW($hMod, [IntPtr]102, [IntPtr]10)
+              if ($hSplash -eq [IntPtr]::Zero) { throw "Missing RT_RCDATA 102 in $exe" }
+          } finally {
+              [void][CjResCheck]::FreeLibrary($hMod)
+          }
           $distDir = Join-Path $env:RUNNER_TEMP "dist"
           New-Item -ItemType Directory -Force -Path $distDir | Out-Null
           Copy-Item $exe (Join-Path $distDir "cinejoy-windows.exe")

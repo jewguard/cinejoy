@@ -1,0 +1,7 @@
+#ifndef CINEJOY_RESOURCE_H
+#define CINEJOY_RESOURCE_H
+
+#define IDI_APP_ICON 101
+#define IDR_SPLASH_LOGO 102
+
+#endif

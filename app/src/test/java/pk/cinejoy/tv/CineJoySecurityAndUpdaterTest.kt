@@ -49,6 +49,10 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://server2.wing.st/api/auth/login", isMainFrame = true))
         assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://cdn.example/", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://cdn.example/frame", isMainFrame = false))
+        assertTrue(AdBlockerFilter.isAllowedNavigationUrl("about:srcdoc", isMainFrame = false))
+        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("about:srcdoc", isMainFrame = true))
+        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://user@cinejoy.pk/", isMainFrame = true))
+        assertFalse(AdBlockerFilter.isCineJoyHttpsUrl("https://user@cinejoy.pk/"))
 
         assertTrue(AdBlockerFilter.isAllowedMediaUrl("https://cdn.example.net/video/index.m3u8"))
         assertFalse(AdBlockerFilter.isAllowedMediaUrl("http://cdn.example.net/video/index.m3u8"))
@@ -98,6 +102,7 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://release-assets.githubusercontent.com/asset/456"))
         assertFalse(GitHubUpdater.isAllowedDownloadUrl("http://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
         assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://evil.example.com/cinejoy-android.apk"))
+        assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://evil@github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
 
         val small = GitHubUpdater.readStreamBounded(ByteArrayInputStream("hello".toByteArray()), 10)
         assertNotNull(small)
@@ -169,5 +174,55 @@ class CineJoySecurityAndUpdaterTest {
         assertNotNull(json)
         assertTrue(json.contains("\"version\":\"1.0.4\""))
         assertTrue(json.contains("\"mode\":\"apply\""))
+    }
+
+    @Test
+    fun bridgeTokenManagerEnforcesPerLoadOriginAndRotation() {
+        val manager = BridgeTokenManager()
+        assertNull(manager.rotateToken("https://evil.example/"))
+        assertNull(manager.rotateToken("http://cinejoy.pk/"))
+        assertNull(manager.rotateToken("https://user@cinejoy.pk/"))
+
+        val t1 = manager.rotateToken("https://cinejoy.pk/watch/1")
+        assertNotNull(t1)
+        assertEquals(64, t1!!.length)
+        assertTrue(manager.validateCall(t1, "https://cinejoy.pk/watch/1", isMainFrame = true))
+        assertFalse(manager.validateCall(null, "https://cinejoy.pk/watch/1", isMainFrame = true))
+        assertFalse(manager.validateCall("wrong", "https://cinejoy.pk/watch/1", isMainFrame = true))
+        assertFalse(manager.validateCall(t1, "https://cinejoy.pk/watch/1", isMainFrame = false))
+        assertFalse(manager.validateCall(t1, "https://evil.example/", isMainFrame = true))
+        assertFalse(manager.validateCall(t1, "http://cinejoy.pk/watch/1", isMainFrame = true))
+
+        val t2 = manager.rotateToken("https://www.cinejoy.pk/")
+        assertNotNull(t2)
+        assertFalse(t1 == t2)
+        assertFalse(manager.validateCall(t1, "https://www.cinejoy.pk/", isMainFrame = true))
+        assertTrue(manager.validateCall(t2, "https://www.cinejoy.pk/", isMainFrame = true))
+
+        manager.invalidate()
+        assertFalse(manager.validateCall(t2, "https://www.cinejoy.pk/", isMainFrame = true))
+    }
+
+    @Test
+    fun coreScriptGatesOriginAndDoesNotLeakToken() {
+        val token = "deadbeef".repeat(8)
+        val script = SpatialNavigationEngine.buildCoreScript(token)
+        assertTrue(script.contains("window !== window.top"))
+        assertTrue(script.contains("location.protocol !== \"https:\""))
+        assertTrue(script.contains("cinejoy\\.pk"))
+        assertTrue(script.contains("(\"$token\")"))
+        assertTrue(script.contains("__cinejoyCoreSyncToken"))
+        assertTrue(script.contains("Object.defineProperty"))
+        assertFalse(script.contains("window._tk"))
+        assertFalse(script.contains("window.__cinejoyBridgeToken"))
+
+        val syncScript = SpatialNavigationEngine.buildCoreTokenSyncScript(token)
+        assertTrue(syncScript.contains("window!==window.top"))
+        assertTrue(syncScript.contains("location.protocol!==\"https:\""))
+        assertTrue(syncScript.contains("cinejoy\\.pk"))
+        assertTrue(syncScript.contains("(\"$token\")"))
+        assertTrue(syncScript.contains("__cinejoyCoreSyncToken"))
+        assertFalse(syncScript.contains("window._tk"))
+        assertFalse(syncScript.contains("window.__cinejoyBridgeToken"))
     }
 }

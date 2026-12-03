@@ -87,6 +87,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             return
         }
         close()
+        try? AVAudioSession.sharedInstance().setActive(true)
         activeURLString = urlString
         activeHeaders = headers
         savedPositionSeconds = max(0, startPositionSeconds)
@@ -113,6 +114,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         }
         topChromeBar = nil
         fitToggleButton = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         onVisibilityChanged(false)
     }
 
@@ -134,6 +136,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         }
         shouldRestoreOnForeground = true
         tearDownPlayerResources()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func restoreFromBackground() {
@@ -144,6 +147,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             return
         }
         retryAttempt = 0
+        try? AVAudioSession.sharedInstance().setActive(true)
         buildAndPresentPlayer(originalURL: url, headers: activeHeaders, seekSeconds: savedPositionSeconds)
     }
 
@@ -161,8 +165,8 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "pk.cinejoy.ios.avloader"))
 
         let playerItem = AVPlayerItem(asset: asset)
-        playerItem.preferredForwardBufferDuration = 20.0
-        playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        playerItem.preferredForwardBufferDuration = 8.0
+        playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
 
         let avPlayer = AVPlayer(playerItem: playerItem)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
@@ -218,9 +222,13 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         applyFitMode(currentFitMode)
         scheduleControlsAutoHide()
 
-        statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard let self = self else { return }
+        statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self, weak avPlayer] item, _ in
             DispatchQueue.main.async {
+                guard let self = self,
+                      let avPlayer = avPlayer,
+                      self.player === avPlayer else {
+                    return
+                }
                 switch item.status {
                 case .readyToPlay:
                     self.retryAttempt = 0
@@ -278,7 +286,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         let routePicker = AVRoutePickerView()
         routePicker.translatesAutoresizingMaskIntoConstraints = false
         routePicker.tintColor = .white
-        routePicker.activeTintColor = .systemYellow
+        routePicker.activeTintColor = UIColor(red: 149.0 / 255.0, green: 1.0, blue: 80.0 / 255.0, alpha: 1.0)
         routePicker.backgroundColor = UIColor(white: 0.08, alpha: 0.72)
         routePicker.layer.cornerRadius = 18
         routePicker.prioritizesVideoDevices = true
@@ -412,6 +420,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             player = nil
         }
         if let pvc = playerViewController {
+            if pvc.presentedViewController != nil {
+                pvc.dismiss(animated: false, completion: nil)
+            }
             pvc.player = nil
             pvc.willMove(toParent: nil)
             pvc.view.removeFromSuperview()

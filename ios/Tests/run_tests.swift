@@ -1,0 +1,119 @@
+import Foundation
+
+func assertTrue(_ cond: @autoclosure () -> Bool, _ msg: String) {
+    if !cond() {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+func assertEqual<T: Equatable>(_ a: T, _ b: T, _ msg: String) {
+    if a != b {
+        fputs("FAIL: \(msg) (got \(a), expected \(b))\n", stderr)
+        exit(1)
+    }
+}
+
+@main
+enum IOSTestRunner {
+    static func main() throws {
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:blank"), isMainFrame: true), "about:blank allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: true), "about:srcdoc main frame rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: false), "about:srcdoc subframe allowed")
+        assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/")), "cinejoy https valid")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://user@cinejoy.pk/")), "userinfo rejected")
+
+        assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!), "api.github.com allowed")
+        assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!), "github.com allowed")
+        assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "http://api.github.com/test")!), "http rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil.example/test")!), "evil host rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil@api.github.com/test")!), "userinfo rejected")
+
+        assertTrue(GitHubUpdateNotifier.isNewer(tag: "v1.0.8", than: "1.0.7"), "v1.0.8 > 1.0.7")
+        assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.7", than: "1.0.7"), "same version not newer")
+        assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.8-beta", than: "1.0.7"), "prerelease rejected")
+        assertTrue(GitHubUpdateNotifier.periodicCheckIntervalSeconds == 2700.0, "iOS repeats every 45 min")
+        assertTrue(GitHubUpdateNotifier.initialCheckDelaySeconds < 10.0, "iOS initial check delay bounded")
+
+        let suiteName = "pk.cinejoy.ios.test.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+        let notifier = GitHubUpdateNotifier(currentVersion: "1.0.7", defaults: testDefaults)
+        assertTrue(notifier.storedEtagIfValid() == nil, "no initial ETag")
+        notifier.saveEtag("\"abc123\"")
+        assertEqual(notifier.storedEtagIfValid(), "\"abc123\"", "ETag persisted for matching version")
+        let upgradedNotifier = GitHubUpdateNotifier(currentVersion: "1.0.8", defaults: testDefaults)
+        assertTrue(upgradedNotifier.storedEtagIfValid() == nil, "ETag invalidated on version change")
+        notifier.cancel()
+
+        let cl = GitHubUpdateNotifier.parseShortChangelog("### Added\n- Fast splash\n### Fixed\n- Audio session timing\n### Removed\n- Polling timer\n")
+        assertEqual(cl.added, ["Fast splash"], "iOS changelog added")
+        assertEqual(cl.fixed, ["Audio session timing"], "iOS changelog fixed")
+        assertEqual(cl.removed, ["Polling timer"], "iOS changelog removed")
+
+        let origHTTPS = URL(string: "https://cdn.example.com/hls/master.m3u8?token=abc")!
+        let wrappedHTTPS = ResilientMediaLoader.resilientURL(from: origHTTPS)
+        assertTrue(wrappedHTTPS.scheme == ResilientMediaLoader.resilientHTTPS, "https scheme rewritten")
+        assertEqual(ResilientMediaLoader.originalURL(from: wrappedHTTPS), origHTTPS, "https scheme roundtrip")
+
+        assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")
+        assertTrue(!ResilientMediaLoader.looksLikeM3U8Playlist(Data([0x47, 0x40, 0x11, 0x10, 0x00, 0x47, 0x00, 0x00])), "ignores TS packet")
+        assertEqual(ResilientMediaLoader.extractTotalLength(contentRange: "bytes 0-1023/65536", expectedContentLength: 1024, fallbackCount: 0), 65536, "parses Content-Range total")
+        assertTrue(ResilientMediaLoader.maxManifestBytes == 4 * 1024 * 1024, "manifest cap set to 4 MB")
+
+        let baseM3U8 = URL(string: "https://cdn.example.com/stream/playlist.m3u8")!
+        let samplePlaylist = "\u{23}EXTM3U\n\u{23}EXT-X-KEY:METHOD=AES-128,URI=\"keys/k1.key\"\nseg001.ts\n"
+        let rewritten = ResilientMediaLoader.rewritePlaylist(samplePlaylist, baseURL: baseM3U8)
+        assertTrue(rewritten.contains("URI=\"cinejoy-resilient-https://cdn.example.com/stream/keys/k1.key\""), "rewrites URI attribute")
+        assertTrue(rewritten.contains("cinejoy-resilient-https://cdn.example.com/stream/seg001.ts"), "rewrites relative segment URL")
+
+        let probeSlice = ResilientMediaLoader.sliceForRangeDelivery(
+            chunkCount: 16384,
+            remainingToSkip: 0,
+            remainingToDeliver: 2
+        )
+        assertEqual(probeSlice.sliceStart, 0, "probe slice starts at 0")
+        assertEqual(probeSlice.sliceEnd, 2, "probe slice caps at 2 bytes")
+        assertEqual(probeSlice.nextDeliver ?? -1, 0, "probe remaining delivery exhausted")
+        assertTrue(probeSlice.reachedLimit, "probe marks reachedLimit immediately")
+
+        let skipSlice1 = ResilientMediaLoader.sliceForRangeDelivery(
+            chunkCount: 8,
+            remainingToSkip: 10,
+            remainingToDeliver: 4
+        )
+        assertEqual(skipSlice1.sliceStart, 0, "full skip chunk starts at 0")
+        assertEqual(skipSlice1.sliceEnd, 0, "full skip chunk delivers nothing")
+        assertEqual(skipSlice1.nextSkip, 2, "2 bytes left to skip")
+        assertTrue(!skipSlice1.reachedLimit, "not done while skipping")
+
+        let skipSlice2 = ResilientMediaLoader.sliceForRangeDelivery(
+            chunkCount: 8,
+            remainingToSkip: skipSlice1.nextSkip,
+            remainingToDeliver: skipSlice1.nextDeliver
+        )
+        assertEqual(skipSlice2.sliceStart, 2, "resumes at offset 2")
+        assertEqual(skipSlice2.sliceEnd, 6, "ends at offset 6")
+        assertEqual(skipSlice2.nextDeliver ?? -1, 0, "exact range delivered")
+        assertTrue(skipSlice2.reachedLimit, "marks reachedLimit on partial overlap")
+
+        assertTrue(
+            ResilientMediaLoader.isRangeLimitCompletion(completedByRangeLimit: true, requestCancelled: false),
+            "bounded range task cancel completes loading cleanly"
+        )
+        assertTrue(
+            !ResilientMediaLoader.isRangeLimitCompletion(completedByRangeLimit: true, requestCancelled: true),
+            "cancelled AVAssetResourceLoadingRequest still fails as cancelled"
+        )
+        assertTrue(
+            !ResilientMediaLoader.isRangeLimitCompletion(completedByRangeLimit: false, requestCancelled: false),
+            "non-range task without limit flag does not short-circuit"
+        )
+
+        let loader = ResilientMediaLoader()
+        loader.invalidate()
+
+        print("ALL IOS SWIFT TESTS PASSED")
+    }
+}
