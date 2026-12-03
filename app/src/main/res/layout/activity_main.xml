@@ -4,13 +4,13 @@
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/black">
+    android:background="#FF050505">
 
     <WebView
         android:id="@+id/cinejoyWebView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/black"
+        android:background="#FF050505"
         android:focusable="true"
         android:focusableInTouchMode="true" />
 
@@ -18,7 +18,7 @@
         android:id="@+id/nativePlayerView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/black"
+        android:background="#FF050505"
         android:visibility="gone"
         app:auto_show="true"
         app:hide_on_touch="true"
@@ -60,7 +60,7 @@
             android:layout_marginBottom="12dp"
             android:gravity="center"
             android:text="CineJoy Connection Issue"
-            android:textColor="#FFFFD60A"
+            android:textColor="#FF95FF50"
             android:textSize="24sp"
             android:textStyle="bold" />
 
@@ -89,7 +89,7 @@
             android:id="@+id/errorRetryButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:backgroundTint="#FFFFD60A"
+            android:backgroundTint="#FF95FF50"
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:paddingStart="28dp"

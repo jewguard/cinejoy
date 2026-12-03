@@ -1,5 +1,6 @@
 package pk.cinejoy.tv
 
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
@@ -35,7 +36,7 @@ class CineJoyExoPlayerController(
 
     companion object {
         private const val CONTROLLER_TIMEOUT_MS = 3000
-        private const val MAX_PLAYBACK_RETRIES = 3
+        private const val MAX_PLAYBACK_RETRIES = 2
         private const val SEEK_INCREMENT_MS = 10_000L
     }
 
@@ -46,6 +47,9 @@ class CineJoyExoPlayerController(
     private var resumeAfterForeground = false
     private var retryCount = 0
     private var currentFitMode: String = "contain"
+    private val bandwidthMeter: DefaultBandwidthMeter by lazy {
+        DefaultBandwidthMeter.Builder(activity).build()
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRetryRunnable: Runnable? = null
 
@@ -288,16 +292,26 @@ class CineJoyExoPlayerController(
     private fun prepareAndPlay(url: String, headers: Map<String, String>, positionMs: Long) {
         releasePlayerInstance()
 
+        val isTv = BuildConfig.IS_TV_PLATFORM
         val renderersFactory = DefaultRenderersFactory(activity)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
 
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(activity).build()
-        val trackSelector = DefaultTrackSelector(activity)
+        val trackSelector = DefaultTrackSelector(activity).apply {
+            if (isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setParameters(buildUponParameters().setTunnelingEnabled(true))
+            }
+        }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 60_000, 1_500, 3_000)
-            .setBackBuffer(10_000, true)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBufferDurationsMs(
+                if (isTv) 10_000 else 12_000,
+                if (isTv) 20_000 else 25_000,
+                750,
+                1_500
+            )
+            .setTargetBufferBytes(if (isTv) 16 * 1024 * 1024 else 24 * 1024 * 1024)
+            .setBackBuffer(if (isTv) 0 else 3_000, false)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val httpFactory = OkHttpDataSource.Factory(ResilientNetworkClient.okHttpClient)

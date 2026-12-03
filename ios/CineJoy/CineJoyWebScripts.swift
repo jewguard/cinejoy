@@ -7,6 +7,34 @@ enum CineJoyWebScripts {
     if (window !== window.top) {
         return;
     }
+    if (location.protocol !== "https:" || !/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)) {
+        return;
+    }
+
+    (function injectPreconnectHints() {
+        try {
+            var target = document.head || document.documentElement;
+            if (!target || target.querySelector("link[data-cj-preconnect='1']")) {
+                return;
+            }
+            var hosts = [
+                "https://api.themoviedb.org",
+                "https://image.tmdb.org",
+                "https://lists2.wing.st",
+                "https://server2.wing.st",
+                "https://api2.wing.st",
+                "https://imdb2.wing.st"
+            ];
+            for (var i = 0; i < hosts.length; i++) {
+                var link = document.createElement("link");
+                link.rel = "preconnect";
+                link.href = hosts[i];
+                link.crossOrigin = "anonymous";
+                link.setAttribute("data-cj-preconnect", "1");
+                target.appendChild(link);
+            }
+        } catch (e) {}
+    })();
 
     function isMediaRetryUrl(url) {
         if (!url) {
@@ -116,6 +144,11 @@ enum CineJoyWebScripts {
                             ? isTransientRetryStatus(response.status)
                             : isGatewayRetryStatus(response.status);
                         if (shouldRetry && attempt < maxRetries) {
+                            if (response && response.body && typeof response.body.cancel === "function") {
+                                try {
+                                    response.body.cancel();
+                                } catch (eBody) {}
+                            }
                             return new Promise(function(resolve, reject) {
                                 var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
                                 setTimeout(function() {
@@ -238,6 +271,9 @@ enum CineJoyWebScripts {
     if (window !== window.top) {
         return;
     }
+    if (location.protocol !== "https:" || !/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)) {
+        return;
+    }
     if (window.__cinejoyIosController && window.__cinejoyIosController.initialized) {
         window.__cinejoyIosController.refresh();
         return;
@@ -249,23 +285,45 @@ enum CineJoyWebScripts {
     var HUD_AUTO_HIDE_MS = 3000;
     var hudTimer = null;
     var refreshTimer = null;
-    var watchGuardTimer = null;
     var boundVid = null;
+    var boundClassMo = null;
+    var bodyMo = null;
+    var viewportChecked = false;
+    var stylesInjected = false;
     var lastReportedWatch = null;
+    var lastReportedUrl = "";
+    var lastPostedFitMode = "";
     var contentReadySent = false;
 
     function ensureViewportMeta() {
+        if (viewportChecked) {
+            return;
+        }
         var existing = document.querySelector('meta[name="viewport"]');
         if (!existing) {
-            var meta = document.createElement("meta");
-            meta.name = "viewport";
-            meta.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover");
-            (document.head || document.documentElement).appendChild(meta);
+            var target = document.head || document.documentElement;
+            if (target) {
+                var meta = document.createElement("meta");
+                meta.name = "viewport";
+                meta.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover");
+                target.appendChild(meta);
+                viewportChecked = true;
+            }
+        } else {
+            viewportChecked = true;
         }
     }
 
     function injectSafeAreaAndHudStyles() {
+        if (stylesInjected) {
+            return;
+        }
+        var target = document.head || document.documentElement;
+        if (!target) {
+            return;
+        }
         if (document.querySelector("style[" + STYLE_ATTR + "='true']")) {
+            stylesInjected = true;
             return;
         }
         var style = document.createElement("style");
@@ -284,10 +342,8 @@ enum CineJoyWebScripts {
             ".player-root video.object-contain { object-fit: contain !important; }" +
             "[data-cj-hud-chrome='1'] { transition: opacity 180ms ease !important; }" +
             "html." + WATCH_CLASS + "." + HUD_HIDDEN_CLASS + " [data-cj-hud-chrome='1'] { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }";
-        var target = document.head || document.documentElement;
-        if (target) {
-            target.appendChild(style);
-        }
+        target.appendChild(style);
+        stylesInjected = true;
     }
 
     function postBridgeMessage(payload) {
@@ -329,7 +385,10 @@ enum CineJoyWebScripts {
         if (!hasClass && vid.classList) {
             vid.classList.add("object-" + mode);
         }
-        postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
+        if (lastPostedFitMode !== mode) {
+            lastPostedFitMode = mode;
+            postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
+        }
     }
 
     window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
@@ -480,10 +539,11 @@ enum CineJoyWebScripts {
     }
 
     function reportRouteState(onWatch) {
-        if (lastReportedWatch === onWatch) {
+        if (lastReportedWatch === onWatch && lastReportedUrl === location.href) {
             return;
         }
         lastReportedWatch = onWatch;
+        lastReportedUrl = location.href;
         postBridgeMessage({
             type: "routeChanged",
             url: location.href,
@@ -590,6 +650,14 @@ enum CineJoyWebScripts {
         hudTimer = setTimeout(hideHud, HUD_AUTO_HIDE_MS);
     }
 
+    function detachVideoObserver() {
+        if (boundClassMo) {
+            boundClassMo.disconnect();
+            boundClassMo = null;
+        }
+        boundVid = null;
+    }
+
     function applyVideoHardwareAttributes(vid) {
         if (!vid) {
             return;
@@ -600,6 +668,7 @@ enum CineJoyWebScripts {
         vid.playsInline = true;
         applyVideoFitMode(vid);
         if (boundVid !== vid) {
+            detachVideoObserver();
             boundVid = vid;
             vid.addEventListener("loadedmetadata", function() { applyVideoFitMode(vid); });
             vid.addEventListener("loadeddata", refresh);
@@ -617,39 +686,35 @@ enum CineJoyWebScripts {
                 document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             });
             if (typeof MutationObserver !== "undefined") {
-                var classMo = new MutationObserver(function() {
+                boundClassMo = new MutationObserver(function() {
                     applyVideoFitMode(vid);
                 });
-                classMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+                boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
             }
         }
     }
 
-    function syncWatchGuardTimer(onWatch) {
-        if (onWatch && !watchGuardTimer) {
-            watchGuardTimer = setInterval(function() {
-                if (isWatchRoute()) {
-                    refresh();
-                } else {
-                    clearInterval(watchGuardTimer);
-                    watchGuardTimer = null;
-                }
-            }, 3000);
-        } else if (!onWatch && watchGuardTimer) {
-            clearInterval(watchGuardTimer);
-            watchGuardTimer = null;
+    function syncBodyObserver(onWatch) {
+        var shouldObserve = !contentReadySent || (onWatch && (!boundVid || !hasMountedPlayerControls()));
+        if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
+            bodyMo = new MutationObserver(scheduleDebouncedRefresh);
+            bodyMo.observe(document.body, { childList: true, subtree: true });
+        } else if (!shouldObserve && bodyMo) {
+            bodyMo.disconnect();
+            bodyMo = null;
         }
     }
 
     function refresh() {
         ensureViewportMeta();
         injectSafeAreaAndHudStyles();
-        repositionModalsForKeyboard();
+        if (boundVid && (!document.body || !document.body.contains(boundVid))) {
+            detachVideoObserver();
+        }
         if (window.__cinejoyRenderUpdateBanner) {
             window.__cinejoyRenderUpdateBanner();
         }
         var onWatch = isWatchRoute();
-        syncWatchGuardTimer(onWatch);
         if (onWatch) {
             document.documentElement.classList.add(WATCH_CLASS);
             reportRouteState(true);
@@ -664,6 +729,10 @@ enum CineJoyWebScripts {
         } else {
             reportRouteState(false);
             clearTimer();
+            lastPostedFitMode = "";
+            if (boundVid || boundClassMo) {
+                detachVideoObserver();
+            }
             document.documentElement.classList.remove(WATCH_CLASS);
             document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
         }
@@ -674,6 +743,7 @@ enum CineJoyWebScripts {
                 postBridgeMessage({ type: "contentReady" });
             }
         }
+        syncBodyObserver(onWatch);
     }
 
     function scheduleDebouncedRefresh() {
@@ -750,15 +820,20 @@ enum CineJoyWebScripts {
     }
     window.addEventListener("popstate", scheduleDebouncedRefresh);
 
-    if (typeof MutationObserver !== "undefined" && document.body) {
-        var observer = new MutationObserver(scheduleDebouncedRefresh);
-        observer.observe(document.body, { childList: true, subtree: true });
-    }
-
     window.__cinejoyIosController = {
         initialized: true,
         refresh: refresh
     };
+
+    try {
+        var pendingResumeRaw = sessionStorage.getItem("__cj_bg_resume");
+        if (pendingResumeRaw) {
+            var pendingInfo = JSON.parse(pendingResumeRaw);
+            if (pendingInfo && pendingInfo.path === location.pathname && !pendingInfo.cleared && window.__cinejoyResumeMedia) {
+                window.__cinejoyResumeMedia();
+            }
+        }
+    } catch (eResume) {}
 
     refresh();
 })();

@@ -7,6 +7,34 @@ enum DesktopWebScripts {
     if (window !== window.top) {
         return;
     }
+    if (location.protocol !== "https:" || !/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)) {
+        return;
+    }
+
+    (function injectPreconnectHints() {
+        try {
+            var target = document.head || document.documentElement;
+            if (!target || target.querySelector("link[data-cj-preconnect='1']")) {
+                return;
+            }
+            var hosts = [
+                "https://api.themoviedb.org",
+                "https://image.tmdb.org",
+                "https://lists2.wing.st",
+                "https://server2.wing.st",
+                "https://api2.wing.st",
+                "https://imdb2.wing.st"
+            ];
+            for (var i = 0; i < hosts.length; i++) {
+                var link = document.createElement("link");
+                link.rel = "preconnect";
+                link.href = hosts[i];
+                link.crossOrigin = "anonymous";
+                link.setAttribute("data-cj-preconnect", "1");
+                target.appendChild(link);
+            }
+        } catch (e) {}
+    })();
 
     function isMediaRetryUrl(url) {
         if (!url) {
@@ -115,6 +143,11 @@ enum DesktopWebScripts {
                             ? isTransientRetryStatus(response.status)
                             : isGatewayRetryStatus(response.status);
                         if (shouldRetry && attempt < maxRetries) {
+                            if (response && response.body && typeof response.body.cancel === "function") {
+                                try {
+                                    response.body.cancel();
+                                } catch (eBody) {}
+                            }
                             return new Promise(function(resolve, reject) {
                                 var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
                                 setTimeout(function() {
@@ -161,6 +194,9 @@ enum DesktopWebScripts {
     if (window !== window.top) {
         return;
     }
+    if (location.protocol !== "https:" || !/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)) {
+        return;
+    }
     if (window.__cinejoyDesktopController && window.__cinejoyDesktopController.initialized) {
         window.__cinejoyDesktopController.refresh();
         return;
@@ -168,7 +204,10 @@ enum DesktopWebScripts {
 
     var WATCH_CLASS = "cinejoy-watch-active";
     var STYLE_ATTR = "data-cinejoy-desktop-style";
+    var stylesInjected = false;
     var boundVid = null;
+    var boundClassMo = null;
+    var bodyMo = null;
     var refreshTimer = null;
     var lastUrl = "";
     var contentReadySent = false;
@@ -182,7 +221,15 @@ enum DesktopWebScripts {
     }
 
     function injectStyles() {
+        if (stylesInjected) {
+            return;
+        }
+        var target = document.head || document.documentElement;
+        if (!target) {
+            return;
+        }
         if (document.querySelector("style[" + STYLE_ATTR + "='true']")) {
+            stylesInjected = true;
             return;
         }
         var style = document.createElement("style");
@@ -195,10 +242,8 @@ enum DesktopWebScripts {
             ".player-root video.object-cover { object-fit: cover !important; }" +
             ".player-root video.object-fill { object-fit: fill !important; }" +
             ".player-root video.object-contain { object-fit: contain !important; }";
-        var target = document.head || document.documentElement;
-        if (target) {
-            target.appendChild(style);
-        }
+        target.appendChild(style);
+        stylesInjected = true;
     }
 
     function applyVideoFitMode(vid) {
@@ -234,6 +279,25 @@ enum DesktopWebScripts {
         }
     }
 
+    function detachVideoObserver() {
+        if (boundClassMo) {
+            boundClassMo.disconnect();
+            boundClassMo = null;
+        }
+        boundVid = null;
+    }
+
+    function syncBodyObserver(onWatch) {
+        var shouldObserve = !contentReadySent || (onWatch && !boundVid);
+        if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
+            bodyMo = new MutationObserver(scheduleRefresh);
+            bodyMo.observe(document.body, { childList: true, subtree: true });
+        } else if (!shouldObserve && bodyMo) {
+            bodyMo.disconnect();
+            bodyMo = null;
+        }
+    }
+
     function isEditableTarget(el) {
         if (!el) {
             return false;
@@ -249,7 +313,7 @@ enum DesktopWebScripts {
     }
 
     window.addEventListener("keydown", function(ev) {
-        if (!ev || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) {
+        if (!ev || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
             return;
         }
         var key = (ev.key || "").toLowerCase();
@@ -396,6 +460,9 @@ enum DesktopWebScripts {
 
     function refresh() {
         injectStyles();
+        if (boundVid && (!document.body || !document.body.contains(boundVid))) {
+            detachVideoObserver();
+        }
         var onWatch = location.pathname.indexOf("/watch/") !== -1;
         if (onWatch) {
             document.documentElement.classList.add(WATCH_CLASS);
@@ -403,16 +470,20 @@ enum DesktopWebScripts {
             if (vid) {
                 applyVideoFitMode(vid);
                 if (boundVid !== vid) {
+                    detachVideoObserver();
                     boundVid = vid;
                     vid.addEventListener("loadedmetadata", function() { applyVideoFitMode(vid); });
                     if (typeof MutationObserver !== "undefined") {
-                        var classMo = new MutationObserver(function() { applyVideoFitMode(vid); });
-                        classMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+                        boundClassMo = new MutationObserver(function() { applyVideoFitMode(vid); });
+                        boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
                     }
                 }
             }
         } else {
             document.documentElement.classList.remove(WATCH_CLASS);
+            if (boundVid || boundClassMo) {
+                detachVideoObserver();
+            }
         }
         if (window.__cinejoyRenderUpdateBanner) {
             window.__cinejoyRenderUpdateBanner();
@@ -428,6 +499,7 @@ enum DesktopWebScripts {
                 postBridgeMessage({ type: "contentReady" });
             }
         }
+        syncBodyObserver(onWatch);
     }
 
     function scheduleRefresh() {
@@ -470,11 +542,6 @@ enum DesktopWebScripts {
         }
     }
     window.addEventListener("popstate", scheduleRefresh);
-
-    if (typeof MutationObserver !== "undefined" && document.body) {
-        var observer = new MutationObserver(scheduleRefresh);
-        observer.observe(document.body, { childList: true, subtree: true });
-    }
 
     window.__cinejoyDesktopController = {
         initialized: true,

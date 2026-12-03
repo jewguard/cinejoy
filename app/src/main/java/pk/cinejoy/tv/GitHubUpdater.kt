@@ -8,8 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -22,7 +24,9 @@ import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -70,6 +74,8 @@ class GitHubUpdater(
         private const val KEY_STAGED_SHA = "staged_sha"
         private const val KEY_APPLY_ON_NEXT_OPEN = "apply_on_next_open"
         private const val KEY_DISMISSED_VERSION = "dismissed_version"
+        private const val KEY_ETAG_VERSION = "etag_app_version"
+        private const val KEY_ETAG_VALUE = "latest_release_etag"
 
         private val SEMVER_TAG_REGEX = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
         private val SEMVER_PLAIN_REGEX = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
@@ -117,6 +123,9 @@ class GitHubUpdater(
                 val uri = URI(rawUrl.trim())
                 val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
                 val host = uri.host?.lowercase(Locale.US) ?: return false
+                if (!uri.rawUserInfo.isNullOrEmpty()) {
+                    return false
+                }
                 scheme == "https" && ALLOWED_DOWNLOAD_HOSTS.contains(host)
             } catch (_: Throwable) {
                 false
@@ -144,7 +153,7 @@ class GitHubUpdater(
 
         fun readStreamBounded(input: InputStream, maxBytes: Long): ByteArray? {
             val out = ByteArrayOutputStream()
-            val buf = ByteArray(8 * 1024)
+            val buf = ByteArray(64 * 1024)
             var total = 0L
             while (true) {
                 val read = input.read(buf)
@@ -227,10 +236,14 @@ class GitHubUpdater(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
+    private val checkExecutor: ExecutorService = newBackgroundExecutor("CineJoyUpdaterCheck")
+    private val applyExecutor: ExecutorService = newBackgroundExecutor("CineJoyUpdaterApply")
     private val isShutdown = AtomicBoolean(false)
+    private val isChecking = AtomicBoolean(false)
     private val isApplying = AtomicBoolean(false)
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = ResilientNetworkClient.okHttpClient.newBuilder()
+        .dispatcher(Dispatcher())
+        .callTimeout(180, TimeUnit.SECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
@@ -241,13 +254,35 @@ class GitHubUpdater(
     private var latestStaged: StagedUpdateInfo? = null
 
     @Volatile
+    private var sessionEtag: String? = null
+
+    @Volatile
     private var awaitingInstallPermission = false
+
+    private fun newBackgroundExecutor(threadName: String): ExecutorService {
+        return Executors.newSingleThreadExecutor { runnable ->
+            Thread({
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                } catch (_: Throwable) {
+                }
+                runnable.run()
+            }, threadName).apply {
+                isDaemon = true
+            }
+        }
+    }
 
     private fun updatesDirectory(): File = File(appContext.filesDir, "updates")
 
     fun shutdown() {
         if (isShutdown.compareAndSet(false, true)) {
-            executor.shutdownNow()
+            try {
+                httpClient.dispatcher.cancelAll()
+            } catch (_: Throwable) {
+            }
+            checkExecutor.shutdownNow()
+            applyExecutor.shutdownNow()
         }
     }
 
@@ -255,38 +290,42 @@ class GitHubUpdater(
         if (isShutdown.get() || !isApplying.compareAndSet(false, true)) {
             return
         }
-        executor.execute {
-            try {
-                val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                if (!prefs.getBoolean(KEY_APPLY_ON_NEXT_OPEN, false)) {
-                    return@execute
-                }
-                if (!allowPermissionPrompt && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    !appContext.packageManager.canRequestPackageInstalls()
-                ) {
-                    return@execute
-                }
-                val version = prefs.getString(KEY_STAGED_VERSION, null) ?: return@execute
-                val path = prefs.getString(KEY_STAGED_PATH, null) ?: return@execute
-                val expectedSha = prefs.getString(KEY_STAGED_SHA, null) ?: return@execute
-                if (!isNewerVersion("v$version", currentVersion)) {
-                    clearStagedState()
-                    return@execute
-                }
-                val apkFile = File(path)
-                if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, expectedSha)) {
-                    clearStagedState()
-                    return@execute
-                }
-                mainHandler.post {
-                    if (!isShutdown.get()) {
-                        launchApkInstallerOnMain(apkFile, allowPermissionPrompt)
+        try {
+            applyExecutor.execute {
+                try {
+                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean(KEY_APPLY_ON_NEXT_OPEN, false)) {
+                        return@execute
                     }
+                    if (!allowPermissionPrompt && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !appContext.packageManager.canRequestPackageInstalls()
+                    ) {
+                        return@execute
+                    }
+                    val version = prefs.getString(KEY_STAGED_VERSION, null) ?: return@execute
+                    val path = prefs.getString(KEY_STAGED_PATH, null) ?: return@execute
+                    val expectedSha = prefs.getString(KEY_STAGED_SHA, null) ?: return@execute
+                    if (!isNewerVersion("v$version", currentVersion)) {
+                        clearStagedState()
+                        return@execute
+                    }
+                    val apkFile = File(path)
+                    if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, expectedSha)) {
+                        clearStagedState()
+                        return@execute
+                    }
+                    mainHandler.post {
+                        if (!isShutdown.get()) {
+                            launchApkInstallerOnMain(apkFile, allowPermissionPrompt)
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    isApplying.set(false)
                 }
-            } catch (_: Throwable) {
-            } finally {
-                isApplying.set(false)
             }
+        } catch (_: RejectedExecutionException) {
+            isApplying.set(false)
         }
     }
 
@@ -298,24 +337,30 @@ class GitHubUpdater(
     }
 
     fun checkForUpdateAsync(onReady: (StagedUpdateInfo) -> Unit) {
-        if (isShutdown.get()) {
+        if (isShutdown.get() || !isChecking.compareAndSet(false, true)) {
             return
         }
-        executor.execute {
-            try {
-                val info = fetchAndStageLatest() ?: return@execute
-                latestStaged = info
-                val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val dismissed = prefs.getString(KEY_DISMISSED_VERSION, null)
-                if (dismissed != info.version && !isShutdown.get()) {
-                    mainHandler.post {
-                        if (!isShutdown.get()) {
-                            onReady(info)
+        try {
+            checkExecutor.execute {
+                try {
+                    val info = fetchAndStageLatest() ?: return@execute
+                    latestStaged = info
+                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val dismissed = prefs.getString(KEY_DISMISSED_VERSION, null)
+                    if (dismissed != info.version && !isShutdown.get()) {
+                        mainHandler.post {
+                            if (!isShutdown.get()) {
+                                onReady(info)
+                            }
                         }
                     }
+                } catch (_: Throwable) {
+                } finally {
+                    isChecking.set(false)
                 }
-            } catch (_: Throwable) {
             }
+        } catch (_: RejectedExecutionException) {
+            isChecking.set(false)
         }
     }
 
@@ -324,26 +369,30 @@ class GitHubUpdater(
         if (isShutdown.get() || !isApplying.compareAndSet(false, true)) {
             return
         }
-        executor.execute {
-            try {
-                val apkFile = File(staged.apkPath)
-                if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, staged.sha256)) {
-                    clearStagedState()
-                    return@execute
-                }
-                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(KEY_APPLY_ON_NEXT_OPEN, true)
-                    .apply()
-                mainHandler.post {
-                    if (!isShutdown.get()) {
-                        launchApkInstallerOnMain(apkFile, allowPermissionPrompt = true)
+        try {
+            applyExecutor.execute {
+                try {
+                    val apkFile = File(staged.apkPath)
+                    if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, staged.sha256)) {
+                        clearStagedState()
+                        return@execute
                     }
+                    appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean(KEY_APPLY_ON_NEXT_OPEN, true)
+                        .apply()
+                    mainHandler.post {
+                        if (!isShutdown.get()) {
+                            launchApkInstallerOnMain(apkFile, allowPermissionPrompt = true)
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    isApplying.set(false)
                 }
-            } catch (_: Throwable) {
-            } finally {
-                isApplying.set(false)
             }
+        } catch (_: RejectedExecutionException) {
+            isApplying.set(false)
         }
     }
 
@@ -357,14 +406,41 @@ class GitHubUpdater(
             .apply()
     }
 
+    private fun pruneStaleUpdates(keepFileName: String?) {
+        try {
+            val dir = updatesDirectory()
+            if (!dir.exists() || !dir.isDirectory) return
+            dir.listFiles()?.forEach { file ->
+                if (keepFileName == null || file.name != keepFileName) {
+                    file.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun fetchAndStageLatest(): StagedUpdateInfo? {
-        val apiReq = Request.Builder()
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val persistedEtag = if (prefs.getString(KEY_ETAG_VERSION, null) == currentVersion) {
+            prefs.getString(KEY_ETAG_VALUE, null)
+        } else {
+            null
+        }
+        val activeEtag = sessionEtag ?: persistedEtag
+        val reqBuilder = Request.Builder()
             .url(LATEST_RELEASE_URL)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "CineJoy-Android/$currentVersion")
-            .build()
-        val releaseJson = httpClient.newCall(apiReq).execute().use { resp ->
+        if (!activeEtag.isNullOrBlank()) {
+            reqBuilder.header("If-None-Match", activeEtag)
+        }
+        var responseEtag: String? = null
+        val releaseJson = httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (resp.code == 304) {
+                return null
+            }
             if (!resp.isSuccessful) return null
+            responseEtag = resp.header("ETag")
             val body = resp.body ?: return null
             if (body.contentLength() > MAX_METADATA_BYTES) return null
             val rawBytes = readStreamBounded(body.byteStream(), MAX_METADATA_BYTES) ?: return null
@@ -375,9 +451,25 @@ class GitHubUpdater(
         }
         val tagName = releaseJson.optString("tag_name", "")
         if (!isNewerVersion(tagName, currentVersion)) {
+            if (!responseEtag.isNullOrBlank()) {
+                prefs.edit()
+                    .putString(KEY_ETAG_VERSION, currentVersion)
+                    .putString(KEY_ETAG_VALUE, responseEtag)
+                    .apply()
+            }
+            pruneStaleUpdates(null)
             return null
         }
         val cleanVersion = tagName.removePrefix("v")
+        val existing = latestStaged
+        if (existing != null && existing.version == cleanVersion &&
+            isContainedRegularFile(File(existing.apkPath), updatesDirectory())
+        ) {
+            if (!responseEtag.isNullOrBlank()) {
+                sessionEtag = responseEtag
+            }
+            return existing
+        }
         val assets = releaseJson.optJSONArray("assets") ?: return null
         var apkDownloadUrl: String? = null
         var sumsDownloadUrl: String? = null
@@ -429,13 +521,12 @@ class GitHubUpdater(
                 destFile.delete()
                 return null
             }
-            updatesDir.listFiles()?.forEach { f ->
-                if (f.name != destFile.name) {
-                    f.delete()
-                }
-            }
+            pruneStaleUpdates(destFile.name)
         }
 
+        if (!responseEtag.isNullOrBlank()) {
+            sessionEtag = responseEtag
+        }
         val changelog = parseShortChangelog(releaseJson.optString("body", ""))
         appContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -508,7 +599,7 @@ class GitHubUpdater(
             var totalBytes = 0L
             body.byteStream().use { input ->
                 FileOutputStream(outputFile).use { out ->
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(128 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read < 0) break
@@ -541,7 +632,7 @@ class GitHubUpdater(
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->
-                val buffer = ByteArray(16 * 1024)
+                val buffer = ByteArray(128 * 1024)
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break

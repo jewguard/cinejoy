@@ -25,13 +25,30 @@ struct IOSUpdateNotice {
 private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
     private let maxBytes: Int
     private var buffer = Data()
-    private var exceeded = false
-    private let onComplete: (Data?) -> Void
+    private var statusCode = 0
+    private var responseEtag: String?
+    private var failed = false
+    private let onComplete: (Int, Data?, String?) -> Void
 
-    init(maxBytes: Int, onComplete: @escaping (Data?) -> Void) {
+    init(maxBytes: Int, onComplete: @escaping (Int, Data?, String?) -> Void) {
         self.maxBytes = maxBytes
         self.onComplete = onComplete
         super.init()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url, GitHubUpdateNotifier.isAllowedAPIURL(url) {
+            completionHandler(request)
+        } else {
+            failed = true
+            completionHandler(nil)
+        }
     }
 
     func urlSession(
@@ -41,9 +58,21 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         guard let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
+              let url = http.url,
+              GitHubUpdateNotifier.isAllowedAPIURL(url) else {
+            failed = true
+            completionHandler(.cancel)
+            return
+        }
+        statusCode = http.statusCode
+        responseEtag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if http.statusCode == 304 {
+            completionHandler(.allow)
+            return
+        }
+        guard http.statusCode == 200,
               response.expectedContentLength <= Int64(maxBytes) else {
-            exceeded = true
+            failed = true
             completionHandler(.cancel)
             return
         }
@@ -52,7 +81,7 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         if buffer.count + data.count > maxBytes {
-            exceeded = true
+            failed = true
             dataTask.cancel()
             return
         }
@@ -61,10 +90,14 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         defer { session.finishTasksAndInvalidate() }
-        if error != nil || exceeded || buffer.isEmpty {
-            onComplete(nil)
+        if error != nil || failed {
+            onComplete(0, nil, nil)
+        } else if statusCode == 304 {
+            onComplete(304, nil, responseEtag)
+        } else if statusCode == 200 && !buffer.isEmpty {
+            onComplete(200, buffer, responseEtag)
         } else {
-            onComplete(buffer)
+            onComplete(0, nil, nil)
         }
     }
 }
@@ -73,15 +106,37 @@ final class GitHubUpdateNotifier {
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!
     static let fallbackReleasesPageURL = URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!
     static let maxMetadataBytes = 1024 * 1024
-    static let initialCheckDelaySeconds: TimeInterval = 1.5
+    static let initialCheckDelaySeconds: TimeInterval = 4.5
     static let periodicCheckIntervalSeconds: TimeInterval = 45.0 * 60.0
     private static let dismissedKey = "cinejoy_ios_dismissed_update_version"
+    private static let etagVersionKey = "cinejoy_ios_release_etag_version"
+    private static let etagValueKey = "cinejoy_ios_release_etag_value"
 
     private let currentVersion: String
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var isChecking = false
+    private var isCancelled = false
+    private var activeTask: URLSessionDataTask?
+    private var activeSession: URLSession?
     private(set) var latestNotice: IOSUpdateNotice?
 
-    init(currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.3") {
+    init(
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.7",
+        defaults: UserDefaults = .standard
+    ) {
         self.currentVersion = currentVersion
+        self.defaults = defaults
+    }
+
+    static func isAllowedAPIURL(_ url: URL) -> Bool {
+        guard url.user == nil,
+              url.password == nil,
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "api.github.com" || host == "github.com"
     }
 
     static func parseSemVer(_ raw: String, requireVPrefix: Bool) -> (Int, Int, Int)? {
@@ -114,7 +169,7 @@ final class GitHubUpdateNotifier {
         return cand.2 > curr.2
     }
 
-    static func parseShortChangelog(_ markdown: String) -> ([String], [String], [String]) {
+    static func parseShortChangelog(_ markdown: String) -> (added: [String], fixed: [String], removed: [String]) {
         var added: [String] = []
         var fixed: [String] = []
         var removed: [String] = []
@@ -156,24 +211,80 @@ final class GitHubUpdateNotifier {
         return (added, fixed, removed)
     }
 
+    func storedEtagIfValid() -> String? {
+        guard defaults.string(forKey: Self.etagVersionKey) == currentVersion else {
+            return nil
+        }
+        let val = defaults.string(forKey: Self.etagValueKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (val?.isEmpty == false) ? val : nil
+    }
+
+    func saveEtag(_ etag: String?) {
+        guard let etag = etag?.trimmingCharacters(in: .whitespacesAndNewlines), !etag.isEmpty else {
+            return
+        }
+        defaults.set(currentVersion, forKey: Self.etagVersionKey)
+        defaults.set(etag, forKey: Self.etagValueKey)
+    }
+
     func dismissCurrentNotice() {
-        guard let version = latestNotice?.version else { return }
-        UserDefaults.standard.set(version, forKey: Self.dismissedKey)
+        lock.lock()
+        let version = latestNotice?.version
         latestNotice = nil
+        lock.unlock()
+        if let version = version {
+            defaults.set(version, forKey: Self.dismissedKey)
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        isChecking = false
+        let task = activeTask
+        let sess = activeSession
+        activeTask = nil
+        activeSession = nil
+        lock.unlock()
+        task?.cancel()
+        sess?.invalidateAndCancel()
     }
 
     func checkForUpdate(completion: @escaping (IOSUpdateNotice?) -> Void) {
+        lock.lock()
+        if isCancelled || isChecking {
+            lock.unlock()
+            return
+        }
+        isChecking = true
+        lock.unlock()
+
         var request = URLRequest(url: Self.latestReleaseAPIURL)
         request.timeoutInterval = 12
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        if let etag = storedEtagIfValid() {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
 
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 20
 
-        let delegate = BoundedJSONFetchDelegate(maxBytes: Self.maxMetadataBytes) { [weak self] data in
-            guard let self = self,
+        let delegate = BoundedJSONFetchDelegate(maxBytes: Self.maxMetadataBytes) { [weak self] statusCode, data, responseEtag in
+            guard let self = self else { return }
+            self.lock.lock()
+            let cancelled = self.isCancelled
+            self.isChecking = false
+            self.activeTask = nil
+            self.activeSession = nil
+            self.lock.unlock()
+            if cancelled || statusCode == 304 {
+                return
+            }
+            guard statusCode == 200,
                   let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return
@@ -181,12 +292,16 @@ final class GitHubUpdateNotifier {
             if (json["draft"] as? Bool) == true || (json["prerelease"] as? Bool) == true {
                 return
             }
-            guard let tag = json["tag_name"] as? String,
-                  Self.isNewer(tag: tag, than: self.currentVersion) else {
+            guard let tag = json["tag_name"] as? String else {
+                return
+            }
+            if !Self.isNewer(tag: tag, than: self.currentVersion) {
+                self.saveEtag(responseEtag)
                 return
             }
             let version = String(tag.dropFirst())
-            if UserDefaults.standard.string(forKey: Self.dismissedKey) == version {
+            if self.defaults.string(forKey: Self.dismissedKey) == version {
+                self.saveEtag(responseEtag)
                 return
             }
             let pinnedTagURL = URL(string: "https://github.com/jewguard/cinejoy/releases/tag/\(tag)")
@@ -201,11 +316,28 @@ final class GitHubUpdateNotifier {
                 removed: removed
             )
             DispatchQueue.main.async {
-                self.latestNotice = notice
-                completion(notice)
+                self.lock.lock()
+                let isNowCancelled = self.isCancelled
+                if !isNowCancelled {
+                    self.latestNotice = notice
+                }
+                self.lock.unlock()
+                if !isNowCancelled {
+                    completion(notice)
+                }
             }
         }
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-        session.dataTask(with: request).resume()
+        let task = session.dataTask(with: request)
+        lock.lock()
+        if isCancelled {
+            lock.unlock()
+            session.invalidateAndCancel()
+            return
+        }
+        activeSession = session
+        activeTask = task
+        lock.unlock()
+        task.resume()
     }
 }

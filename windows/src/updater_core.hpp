@@ -1,18 +1,24 @@
 #pragma once
 
 #include "adblock.hpp"
+#include <cctype>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace cinejoy::updater {
 
-inline constexpr uint32_t kUpdateInitialCheckDelayMs = 1500u;
+inline constexpr uint32_t kUpdateInitialCheckDelayMs = 4500u;
 inline constexpr uint32_t kUpdateCheckIntervalSeconds = 45u * 60u;
 inline constexpr uint32_t kUpdateCheckIntervalMs = kUpdateCheckIntervalSeconds * 1000u;
 
@@ -38,6 +44,17 @@ inline std::string trimWhitespace(std::string_view sv) {
         end--;
     }
     return std::string(sv.substr(start, end - start));
+}
+
+inline std::string truncateUtf8(std::string_view input, size_t maxBytes) {
+    if (input.size() <= maxBytes) {
+        return std::string(input);
+    }
+    size_t end = maxBytes;
+    while (end > 0 && (static_cast<unsigned char>(input[end]) & 0xC0u) == 0x80u) {
+        end--;
+    }
+    return std::string(input.substr(0, end));
 }
 
 inline std::string normalizePathForComparison(std::string_view raw, bool caseInsensitive) {
@@ -148,17 +165,92 @@ inline bool shouldShowUpdateBanner(std::string_view stagedVersion, std::string_v
     return !stagedVersion.empty() && stagedVersion != dismissedVersion;
 }
 
+inline bool hasUrlUserInfo(std::string_view rawUrl) {
+    auto schemeEnd = rawUrl.find("://");
+    if (schemeEnd == std::string_view::npos) {
+        return false;
+    }
+    std::string_view rest = rawUrl.substr(schemeEnd + 3);
+    auto authorityEnd = rest.find_first_of("/?#");
+    std::string_view authority = (authorityEnd == std::string_view::npos) ? rest : rest.substr(0, authorityEnd);
+    return authority.find('@') != std::string_view::npos;
+}
+
 inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
     adblock::ParsedUrlParts parts;
     if (!adblock::parseUrlParts(rawUrl, parts)) {
         return false;
     }
-    if (parts.scheme != "https") {
+    if (parts.scheme != "https" || parts.hasUserInfo) {
         return false;
     }
     return parts.host == "github.com" ||
         parts.host == "objects.githubusercontent.com" ||
         parts.host == "release-assets.githubusercontent.com";
+}
+
+inline std::optional<std::string> resolveRedirectUrl(std::string_view baseUrl, std::string_view rawLocation) {
+    std::string loc = trimWhitespace(rawLocation);
+    if (loc.empty()) {
+        return std::nullopt;
+    }
+    if (loc.find("://") != std::string::npos) {
+        if (hasUrlUserInfo(loc)) {
+            return std::nullopt;
+        }
+        return loc;
+    }
+    auto schemeEnd = baseUrl.find("://");
+    if (schemeEnd == std::string_view::npos) {
+        return std::nullopt;
+    }
+    std::string_view scheme = baseUrl.substr(0, schemeEnd);
+    std::string_view afterScheme = baseUrl.substr(schemeEnd + 3);
+    auto authorityEnd = afterScheme.find_first_of("/?#");
+    std::string_view authority = (authorityEnd == std::string_view::npos)
+        ? afterScheme
+        : afterScheme.substr(0, authorityEnd);
+    if (authority.empty()) {
+        return std::nullopt;
+    }
+    if (loc.size() >= 2 && loc[0] == '/' && loc[1] == '/') {
+        std::string resolved = adblock::toLowerAscii(scheme) + ":" + loc;
+        if (hasUrlUserInfo(resolved)) {
+            return std::nullopt;
+        }
+        return resolved;
+    }
+    std::string origin = adblock::toLowerAscii(scheme) + "://" + std::string(authority);
+    if (loc[0] == '/') {
+        return origin + loc;
+    }
+    if (loc[0] == '?') {
+        auto queryPos = afterScheme.find('?');
+        std::string_view pathPart = (authorityEnd == std::string_view::npos)
+            ? std::string_view("/")
+            : ((queryPos == std::string_view::npos)
+                ? afterScheme.substr(authorityEnd)
+                : afterScheme.substr(authorityEnd, queryPos - authorityEnd));
+        if (pathPart.empty() || pathPart[0] != '/') {
+            return origin + "/" + loc;
+        }
+        return origin + std::string(pathPart) + loc;
+    }
+    if (loc[0] == '#') {
+        return std::nullopt;
+    }
+    std::string basePath = "/";
+    if (authorityEnd != std::string_view::npos && afterScheme[authorityEnd] == '/') {
+        auto qPos = afterScheme.find_first_of("?#", authorityEnd);
+        basePath = std::string(
+            qPos == std::string_view::npos
+                ? afterScheme.substr(authorityEnd)
+                : afterScheme.substr(authorityEnd, qPos - authorityEnd)
+        );
+    }
+    auto lastSlash = basePath.rfind('/');
+    std::string dirPath = (lastSlash == std::string::npos) ? "/" : basePath.substr(0, lastSlash + 1);
+    return origin + dirPath + loc;
 }
 
 inline bool constantTimeEquals(std::string_view a, std::string_view b) {
@@ -235,10 +327,7 @@ inline ChangelogSummary parseShortChangelog(std::string_view markdown) {
             continue;
         }
         if (line.size() >= 2 && (line[0] == '-' || line[0] == '*') && line[1] == ' ') {
-            std::string item = trimWhitespace(std::string_view(line).substr(2));
-            if (item.size() > 90) {
-                item.resize(90);
-            }
+            std::string item = truncateUtf8(trimWhitespace(std::string_view(line).substr(2)), 90);
             if (item.empty()) {
                 continue;
             }
@@ -350,12 +439,19 @@ inline bool unescapeJsonStringAt(std::string_view json, size_t openQuotePos, std
     out.clear();
     size_t i = openQuotePos + 1;
     while (i < json.size()) {
+        unsigned char uc = static_cast<unsigned char>(json[i]);
         char c = json[i++];
         if (c == '"') {
             nextPos = i;
             return true;
         }
-        if (c == '\\' && i < json.size()) {
+        if (uc < 0x20u) {
+            return false;
+        }
+        if (c == '\\') {
+            if (i >= json.size()) {
+                return false;
+            }
             char esc = json[i++];
             switch (esc) {
                 case '"': out.push_back('"'); break;
@@ -388,8 +484,7 @@ inline bool unescapeJsonStringAt(std::string_view json, size_t openQuotePos, std
                     break;
                 }
                 default:
-                    out.push_back(esc);
-                    break;
+                    return false;
             }
         } else {
             out.push_back(c);
@@ -398,66 +493,276 @@ inline bool unescapeJsonStringAt(std::string_view json, size_t openQuotePos, std
     return false;
 }
 
-inline std::optional<std::string> extractJsonStringField(std::string_view json, std::string_view key, size_t startPos = 0) {
-    std::string pattern = "\"";
-    pattern += key;
-    pattern += "\"";
-    size_t pos = startPos;
-    while (pos < json.size()) {
-        auto found = json.find(pattern, pos);
-        if (found == std::string_view::npos) {
-            return std::nullopt;
+struct JsonValue;
+struct JsonArray;
+struct JsonObject;
+struct JsonNumber {
+    std::string raw;
+};
+
+struct JsonValue {
+    using Storage = std::variant<
+        std::nullptr_t,
+        bool,
+        JsonNumber,
+        std::string,
+        std::shared_ptr<JsonArray>,
+        std::shared_ptr<JsonObject>
+    >;
+    Storage data{nullptr};
+
+    bool isNull() const { return std::holds_alternative<std::nullptr_t>(data); }
+    bool isBool() const { return std::holds_alternative<bool>(data); }
+    bool isString() const { return std::holds_alternative<std::string>(data); }
+    bool isArray() const { return std::holds_alternative<std::shared_ptr<JsonArray>>(data); }
+    bool isObject() const { return std::holds_alternative<std::shared_ptr<JsonObject>>(data); }
+
+    const JsonValue* getField(std::string_view key) const;
+
+    std::optional<std::string> asString() const {
+        if (auto* s = std::get_if<std::string>(&data)) {
+            return *s;
         }
-        size_t colon = found + pattern.size();
-        while (colon < json.size() && std::isspace(static_cast<unsigned char>(json[colon]))) {
-            colon++;
+        return std::nullopt;
+    }
+
+    std::optional<bool> asBool() const {
+        if (auto* b = std::get_if<bool>(&data)) {
+            return *b;
         }
-        if (colon >= json.size() || json[colon] != ':') {
-            pos = found + 1;
-            continue;
-        }
-        size_t valPos = colon + 1;
-        while (valPos < json.size() && std::isspace(static_cast<unsigned char>(json[valPos]))) {
-            valPos++;
-        }
-        if (valPos < json.size() && json[valPos] == '"') {
-            std::string val;
-            size_t nextPos = 0;
-            if (unescapeJsonStringAt(json, valPos, val, nextPos)) {
-                return val;
+        return std::nullopt;
+    }
+
+    const std::vector<JsonValue>* asArray() const;
+};
+
+struct JsonArray {
+    std::vector<JsonValue> items;
+};
+
+struct JsonObject {
+    std::map<std::string, JsonValue, std::less<>> fields;
+};
+
+inline const JsonValue* JsonValue::getField(std::string_view key) const {
+    if (auto* obj = std::get_if<std::shared_ptr<JsonObject>>(&data)) {
+        if (*obj) {
+            auto it = (*obj)->fields.find(key);
+            if (it != (*obj)->fields.end()) {
+                return &it->second;
             }
         }
-        pos = found + 1;
     }
-    return std::nullopt;
+    return nullptr;
+}
+
+inline const std::vector<JsonValue>* JsonValue::asArray() const {
+    if (auto* arr = std::get_if<std::shared_ptr<JsonArray>>(&data)) {
+        if (*arr) {
+            return &(*arr)->items;
+        }
+    }
+    return nullptr;
+}
+
+namespace detail {
+
+inline void skipJsonWs(std::string_view s, size_t& pos) {
+    while (pos < s.size()) {
+        char c = s[pos];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            pos++;
+        } else {
+            break;
+        }
+    }
+}
+
+inline bool parseJsonNumber(std::string_view s, size_t& pos, JsonValue& out) {
+    size_t start = pos;
+    if (pos < s.size() && s[pos] == '-') {
+        pos++;
+    }
+    if (pos >= s.size()) {
+        return false;
+    }
+    if (s[pos] == '0') {
+        pos++;
+    } else if (s[pos] >= '1' && s[pos] <= '9') {
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+            pos++;
+        }
+    } else {
+        return false;
+    }
+    if (pos < s.size() && s[pos] == '.') {
+        pos++;
+        if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+            return false;
+        }
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+            pos++;
+        }
+    }
+    if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+        pos++;
+        if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) {
+            pos++;
+        }
+        if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+            return false;
+        }
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+            pos++;
+        }
+    }
+    out.data = JsonNumber{std::string(s.substr(start, pos - start))};
+    return true;
+}
+
+inline bool parseJsonValue(std::string_view s, size_t& pos, int depth, JsonValue& out) {
+    if (depth > 64) {
+        return false;
+    }
+    skipJsonWs(s, pos);
+    if (pos >= s.size()) {
+        return false;
+    }
+    char c = s[pos];
+    if (c == '"') {
+        std::string str;
+        if (!unescapeJsonStringAt(s, pos, str, pos)) {
+            return false;
+        }
+        out.data = std::move(str);
+        return true;
+    }
+    if (c == '{') {
+        pos++;
+        auto obj = std::make_shared<JsonObject>();
+        skipJsonWs(s, pos);
+        if (pos < s.size() && s[pos] == '}') {
+            pos++;
+            out.data = std::move(obj);
+            return true;
+        }
+        while (pos < s.size()) {
+            skipJsonWs(s, pos);
+            if (pos >= s.size() || s[pos] != '"') {
+                return false;
+            }
+            std::string key;
+            if (!unescapeJsonStringAt(s, pos, key, pos)) {
+                return false;
+            }
+            skipJsonWs(s, pos);
+            if (pos >= s.size() || s[pos] != ':') {
+                return false;
+            }
+            pos++;
+            JsonValue val;
+            if (!parseJsonValue(s, pos, depth + 1, val)) {
+                return false;
+            }
+            obj->fields.insert_or_assign(std::move(key), std::move(val));
+            skipJsonWs(s, pos);
+            if (pos < s.size() && s[pos] == ',') {
+                pos++;
+                continue;
+            }
+            if (pos < s.size() && s[pos] == '}') {
+                pos++;
+                out.data = std::move(obj);
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    if (c == '[') {
+        pos++;
+        auto arr = std::make_shared<JsonArray>();
+        skipJsonWs(s, pos);
+        if (pos < s.size() && s[pos] == ']') {
+            pos++;
+            out.data = std::move(arr);
+            return true;
+        }
+        while (pos < s.size()) {
+            JsonValue elem;
+            if (!parseJsonValue(s, pos, depth + 1, elem)) {
+                return false;
+            }
+            arr->items.push_back(std::move(elem));
+            skipJsonWs(s, pos);
+            if (pos < s.size() && s[pos] == ',') {
+                pos++;
+                continue;
+            }
+            if (pos < s.size() && s[pos] == ']') {
+                pos++;
+                out.data = std::move(arr);
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    if (s.substr(pos, 4) == "true") {
+        pos += 4;
+        out.data = true;
+        return true;
+    }
+    if (s.substr(pos, 5) == "false") {
+        pos += 5;
+        out.data = false;
+        return true;
+    }
+    if (s.substr(pos, 4) == "null") {
+        pos += 4;
+        out.data = nullptr;
+        return true;
+    }
+    return parseJsonNumber(s, pos, out);
+}
+
+}
+
+inline std::optional<JsonValue> parseJson(std::string_view input) {
+    size_t pos = 0;
+    JsonValue root;
+    if (!detail::parseJsonValue(input, pos, 0, root)) {
+        return std::nullopt;
+    }
+    detail::skipJsonWs(input, pos);
+    if (pos != input.size()) {
+        return std::nullopt;
+    }
+    return root;
+}
+
+inline std::optional<std::string> extractJsonStringField(std::string_view json, std::string_view key) {
+    auto root = parseJson(json);
+    if (!root || !root->isObject()) {
+        return std::nullopt;
+    }
+    const JsonValue* field = root->getField(key);
+    if (!field) {
+        return std::nullopt;
+    }
+    return field->asString();
 }
 
 inline std::optional<bool> extractJsonBoolField(std::string_view json, std::string_view key) {
-    std::string pattern = "\"";
-    pattern += key;
-    pattern += "\"";
-    auto found = json.find(pattern);
-    if (found == std::string_view::npos) {
+    auto root = parseJson(json);
+    if (!root || !root->isObject()) {
         return std::nullopt;
     }
-    size_t colon = found + pattern.size();
-    while (colon < json.size() && std::isspace(static_cast<unsigned char>(json[colon]))) {
-        colon++;
-    }
-    if (colon >= json.size() || json[colon] != ':') {
+    const JsonValue* field = root->getField(key);
+    if (!field) {
         return std::nullopt;
     }
-    size_t valPos = colon + 1;
-    while (valPos < json.size() && std::isspace(static_cast<unsigned char>(json[valPos]))) {
-        valPos++;
-    }
-    if (json.substr(valPos, 4) == "true") {
-        return true;
-    }
-    if (json.substr(valPos, 5) == "false") {
-        return false;
-    }
-    return std::nullopt;
+    return field->asBool();
 }
 
 struct ReleaseAssets {
@@ -471,35 +776,37 @@ inline ReleaseAssets extractReleaseAssetUrls(
     std::string_view checksumsAssetName
 ) {
     ReleaseAssets result;
-    auto assetsKey = releaseJson.find("\"assets\"");
-    if (assetsKey == std::string_view::npos) {
+    auto root = parseJson(releaseJson);
+    if (!root || !root->isObject()) {
         return result;
     }
-    size_t pos = assetsKey;
-    while (pos < releaseJson.size()) {
-        auto namePos = releaseJson.find("\"name\"", pos);
-        if (namePos == std::string_view::npos) {
-            break;
-        }
-        auto nameVal = extractJsonStringField(releaseJson, "name", namePos);
-        auto dlPos = releaseJson.find("\"browser_download_url\"", namePos);
-        if (!nameVal || dlPos == std::string_view::npos) {
-            break;
-        }
-        auto nextNamePos = releaseJson.find("\"name\"", namePos + 6);
-        if (nextNamePos != std::string_view::npos && nextNamePos < dlPos) {
-            pos = nextNamePos;
+    const JsonValue* assetsField = root->getField("assets");
+    if (!assetsField) {
+        return result;
+    }
+    const auto* assets = assetsField->asArray();
+    if (!assets) {
+        return result;
+    }
+    for (const JsonValue& item : *assets) {
+        if (!item.isObject()) {
             continue;
         }
-        auto dlVal = extractJsonStringField(releaseJson, "browser_download_url", dlPos);
-        if (dlVal && isAllowedDownloadUrl(*dlVal)) {
-            if (*nameVal == binaryAssetName && result.binaryUrl.empty()) {
-                result.binaryUrl = *dlVal;
-            } else if (*nameVal == checksumsAssetName && result.checksumsUrl.empty()) {
-                result.checksumsUrl = *dlVal;
-            }
+        const JsonValue* nameField = item.getField("name");
+        const JsonValue* urlField = item.getField("browser_download_url");
+        if (!nameField || !urlField) {
+            continue;
         }
-        pos = dlPos + 20;
+        auto nameVal = nameField->asString();
+        auto urlVal = urlField->asString();
+        if (!nameVal || !urlVal || !isAllowedDownloadUrl(*urlVal)) {
+            continue;
+        }
+        if (*nameVal == binaryAssetName && result.binaryUrl.empty()) {
+            result.binaryUrl = *urlVal;
+        } else if (*nameVal == checksumsAssetName && result.checksumsUrl.empty()) {
+            result.checksumsUrl = *urlVal;
+        }
     }
     return result;
 }

@@ -6,12 +6,40 @@
 
 namespace cinejoy::scripts {
 
-inline constexpr std::array<const wchar_t*, 6> kDocumentStartScriptChunks = {
+inline constexpr std::array<const wchar_t*, 7> kDocumentStartScriptChunks = {
 LR"CJJS0(
 (function() {
     if (window !== window.top) {
         return;
     }
+    if (location.protocol !== "https:" || !/(^|\.)cinejoy\.pk$/i.test(location.hostname)) {
+        return;
+    }
+
+    (function injectPreconnectHints() {
+        try {
+            var target = document.head || document.documentElement;
+            if (!target || target.querySelector("link[data-cj-preconnect='1']")) {
+                return;
+            }
+            var hosts = [
+                "https://api.themoviedb.org",
+                "https://image.tmdb.org",
+                "https://lists2.wing.st",
+                "https://server2.wing.st",
+                "https://api2.wing.st",
+                "https://imdb2.wing.st"
+            ];
+            for (var i = 0; i < hosts.length; i++) {
+                var link = document.createElement("link");
+                link.rel = "preconnect";
+                link.href = hosts[i];
+                link.crossOrigin = "anonymous";
+                link.setAttribute("data-cj-preconnect", "1");
+                target.appendChild(link);
+            }
+        } catch (e) {}
+    })();
 
     function isMediaRetryUrl(url) {
         if (!url) {
@@ -121,6 +149,11 @@ LR"CJJS1(
                             ? isTransientRetryStatus(response.status)
                             : isGatewayRetryStatus(response.status);
                         if (shouldRetry && attempt < maxRetries) {
+                            if (response && response.body && typeof response.body.cancel === "function") {
+                                try {
+                                    response.body.cancel();
+                                } catch (eBody) {}
+                            }
                             return new Promise(function(resolve, reject) {
                                 var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
                                 setTimeout(function() {
@@ -157,6 +190,8 @@ LR"CJJS1(
     }
 )CJJS1",
 LR"CJJS2(
+    var stylesInjected = false;
+
     function postNative(payload) {
         try {
             if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
@@ -166,7 +201,15 @@ LR"CJJS2(
     }
 
     function injectStyles() {
+        if (stylesInjected) {
+            return;
+        }
+        var target = document.head || document.documentElement;
+        if (!target) {
+            return;
+        }
         if (document.querySelector("style[data-cinejoy-win='true']")) {
+            stylesInjected = true;
             return;
         }
         var style = document.createElement("style");
@@ -179,10 +222,8 @@ LR"CJJS2(
             ".player-root video.object-cover { object-fit: cover !important; }" +
             ".player-root video.object-fill { object-fit: fill !important; }" +
             ".player-root video.object-contain { object-fit: contain !important; }";
-        var target = document.head || document.documentElement;
-        if (target) {
-            target.appendChild(style);
-        }
+        target.appendChild(style);
+        stylesInjected = true;
     }
 
     function applyVideoFitMode(vid) {
@@ -233,7 +274,7 @@ LR"CJJS2(
     }
 
     window.addEventListener("keydown", function(ev) {
-        if (!ev || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) {
+        if (!ev || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
             return;
         }
         var key = (ev.key || "").toLowerCase();
@@ -377,11 +418,36 @@ LR"CJJS4(
 )CJJS4",
 LR"CJJS5(
     var boundVid = null;
+    var boundClassMo = null;
+    var bodyMo = null;
     var refreshTimer = null;
     var lastUrl = "";
+    var contentReadySent = false;
+
+    function detachVideoObserver() {
+        if (boundClassMo) {
+            boundClassMo.disconnect();
+            boundClassMo = null;
+        }
+        boundVid = null;
+    }
+
+    function syncBodyObserver(onWatch) {
+        var shouldObserve = !contentReadySent || (onWatch && !boundVid);
+        if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
+            bodyMo = new MutationObserver(scheduleRefresh);
+            bodyMo.observe(document.body, { childList: true, subtree: true });
+        } else if (!shouldObserve && bodyMo) {
+            bodyMo.disconnect();
+            bodyMo = null;
+        }
+    }
 
     function refresh() {
         injectStyles();
+        if (boundVid && (!document.body || !document.body.contains(boundVid))) {
+            detachVideoObserver();
+        }
         var onWatch = location.pathname.indexOf("/watch/") !== -1;
         if (onWatch) {
             document.documentElement.classList.add("cinejoy-watch-active");
@@ -389,22 +455,34 @@ LR"CJJS5(
             if (vid) {
                 applyVideoFitMode(vid);
                 if (boundVid !== vid) {
+                    detachVideoObserver();
                     boundVid = vid;
                     vid.addEventListener("loadedmetadata", function() { applyVideoFitMode(vid); });
                     if (typeof MutationObserver !== "undefined") {
-                        var classMo = new MutationObserver(function() { applyVideoFitMode(vid); });
-                        classMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+                        boundClassMo = new MutationObserver(function() { applyVideoFitMode(vid); });
+                        boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
                     }
                 }
             }
         } else {
             document.documentElement.classList.remove("cinejoy-watch-active");
+            if (boundVid || boundClassMo) {
+                detachVideoObserver();
+            }
         }
         window.__cinejoyRenderUpdateBanner();
         if (lastUrl !== location.href) {
             lastUrl = location.href;
             postNative({ type: "routeChanged", url: location.href });
         }
+        if (!contentReadySent) {
+            var readyNodes = document.querySelectorAll('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"], button');
+            if (readyNodes.length >= 4) {
+                contentReadySent = true;
+                postNative({ type: "contentReady" });
+            }
+        }
+        syncBodyObserver(onWatch);
     }
 
     function scheduleRefresh() {
@@ -416,13 +494,10 @@ LR"CJJS5(
             refresh();
         }, 220);
     }
-
+)CJJS5",
+LR"CJJS6(
     function attachDomHooks() {
         refresh();
-        if (typeof MutationObserver !== "undefined" && document.body) {
-            var mo = new MutationObserver(scheduleRefresh);
-            mo.observe(document.body, { childList: true, subtree: true });
-        }
     }
 
     window.addEventListener("resize", function() {
@@ -466,7 +541,7 @@ LR"CJJS5(
         attachDomHooks();
     }
 })();
-)CJJS5"
+)CJJS6"
 };
 
 inline std::wstring buildDocumentStartScript() {

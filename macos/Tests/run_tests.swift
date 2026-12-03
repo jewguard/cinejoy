@@ -14,13 +14,20 @@ func assertEqual<T: Equatable>(_ a: T, _ b: T, _ msg: String) {
     }
 }
 
-func createMockAppBundle(at appURL: URL, bundleId: String) throws {
+func createMockAppBundle(at appURL: URL, bundleId: String, includeExecutable: Bool = false) throws {
     let fm = FileManager.default
     let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
     try fm.createDirectory(at: contentsURL, withIntermediateDirectories: true)
     let plist: [String: Any] = ["CFBundleIdentifier": bundleId]
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+    if includeExecutable {
+        let macOSDir = contentsURL.appendingPathComponent("MacOS", isDirectory: true)
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        let binURL = macOSDir.appendingPathComponent("CineJoy")
+        try "#!/bin/sh\nexit 0\n".data(using: .utf8)!.write(to: binURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binURL.path)
+    }
 }
 
 @main
@@ -45,8 +52,11 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/watch/1")), "cinejoy https valid")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "http://cinejoy.pk/")), "cinejoy http rejected")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://evil.cinejoy.pk.attacker.com/")), "spoof host rejected")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://user@cinejoy.pk/")), "userinfo rejected")
 
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:blank"), isMainFrame: true), "about:blank allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: true), "about:srcdoc main frame rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: false), "about:srcdoc subframe allowed")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cinejoy.pk/"), isMainFrame: true), "https cinejoy nav allowed")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: true), "https turnstile nav allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cinejoy.pk/"), isMainFrame: true), "http cinejoy nav rejected")
@@ -75,6 +85,7 @@ enum MacTestRunner {
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://release-assets.githubusercontent.com/file")!), "release-assets.githubusercontent.com allowed")
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "http://github.com/file")!), "http rejected")
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://evil.example/file")!), "evil host rejected")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://evil@github.com/file")!), "userinfo rejected")
 
         let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cinejoy-mac-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
@@ -85,7 +96,7 @@ enum MacTestRunner {
         let wrongNameApp = tmpRoot.appendingPathComponent("Apps/Other.app", isDirectory: true)
         let wrongIdApp = tmpRoot.appendingPathComponent("WrongId/CineJoy.app", isDirectory: true)
 
-        try createMockAppBundle(at: stagedApp, bundleId: "pk.cinejoy.macos")
+        try createMockAppBundle(at: stagedApp, bundleId: "pk.cinejoy.macos", includeExecutable: true)
         try createMockAppBundle(at: outsideApp, bundleId: "pk.cinejoy.macos")
         try createMockAppBundle(at: targetApp, bundleId: "pk.cinejoy.macos")
         try createMockAppBundle(at: wrongNameApp, bundleId: "pk.cinejoy.macos")
@@ -96,6 +107,36 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: wrongNameApp, updatesRootURL: updatesRoot), "non-CineJoy.app target rejected")
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: wrongIdApp, updatesRootURL: updatesRoot), "mismatched bundle id rejected")
         assertTrue(!GitHubUpdater.isTargetBundleWritable(URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/CineJoy.app")), "AppTranslocation rejected")
+
+        var launchCount = 0
+        var shouldThrowOnLaunch = true
+        let stagedBin = stagedApp.appendingPathComponent("Contents/MacOS/CineJoy")
+        let mockStaged = MacStagedUpdate(
+            version: "1.0.8",
+            canApplyInPlace: true,
+            releaseURL: GitHubUpdater.fallbackReleasesPageURL,
+            stagedAppURL: stagedApp,
+            stagedBinaryURL: stagedBin,
+            sha256: nil,
+            changelog: MacChangelogSummary(added: [], fixed: [], removed: [])
+        )
+        let launchGuardUpdater = GitHubUpdater(
+            currentVersion: "1.0.7",
+            updatesRootOverride: updatesRoot,
+            targetBundleOverride: targetApp,
+            processLauncher: { _, _ in
+                if shouldThrowOnLaunch {
+                    throw NSError(domain: "test", code: 1)
+                }
+                launchCount += 1
+            }
+        )
+        launchGuardUpdater.seedStagedUpdateForTesting(mockStaged)
+        assertTrue(!launchGuardUpdater.launchStagedUpdater(relaunch: true), "throwing launcher returns false and resets flag")
+        shouldThrowOnLaunch = false
+        assertTrue(launchGuardUpdater.launchStagedUpdater(relaunch: true), "retry after failed launch succeeds")
+        assertTrue(!launchGuardUpdater.launchStagedUpdater(relaunch: true), "double-launch prevented cleanly")
+        assertEqual(launchCount, 1, "updater helper invoked exactly once")
 
         let symTarget = tmpRoot.appendingPathComponent("SymApps/CineJoy.app", isDirectory: true)
         try FileManager.default.createDirectory(at: symTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
