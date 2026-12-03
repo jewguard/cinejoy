@@ -1,25 +1,25 @@
 package pk.cinejoy.tv
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import java.util.Locale
+import android.widget.FrameLayout
+import java.util.concurrent.Executors
 
 class CineJoyWebChromeClient(
     private val context: Context,
@@ -32,6 +32,21 @@ class CineJoyWebChromeClient(
     private var activePopupWebView: WebView? = null
     private var customView: View? = null
     private var customViewCallback: CustomViewCallback? = null
+    private val cookieExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "cinejoy-popup-cookie").apply { isDaemon = true }
+    }
+
+    private fun flushCookiesAsync() {
+        try {
+            cookieExecutor.execute {
+                try {
+                    CookieManager.getInstance().flush()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
         val host = fullscreenContainer
@@ -95,15 +110,14 @@ class CineJoyWebChromeClient(
         isUserGesture: Boolean,
         resultMsg: Message?
     ): Boolean {
+        val hostActivity = context as? Activity
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
+            return false
+        }
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         val hitUrl = view?.hitTestResult?.extra
         if (!hitUrl.isNullOrBlank() && hitUrl != "about:blank") {
-            val uri = Uri.parse(hitUrl)
-            val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
-            if (scheme != "https" ||
-                AdBlockerFilter.isBlocked(uri) ||
-                !AdBlockerFilter.isAllowedServiceHost(uri.host)
-            ) {
+            if (!AdBlockerFilter.isAllowedNavigationUrl(hitUrl, isMainFrame = true)) {
                 return false
             }
         }
@@ -118,6 +132,8 @@ class CineJoyWebChromeClient(
             setBackgroundColor(Color.rgb(5, 5, 5))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.databaseEnabled = false
+            settings.setGeolocationEnabled(false)
             settings.userAgentString = derivedUserAgent
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.allowFileAccess = false
@@ -136,10 +152,7 @@ class CineJoyWebChromeClient(
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         dialog.setContentView(popupWebView)
         dialog.setOnDismissListener {
-            try {
-                CookieManager.getInstance().flush()
-            } catch (_: Throwable) {
-            }
+            flushCookiesAsync()
             if (activePopupDialog === dialog) {
                 destroyPopupWebView()
                 activePopupDialog = null
@@ -147,30 +160,27 @@ class CineJoyWebChromeClient(
         }
 
         popupWebView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                popup: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val reqUrl = request?.url ?: return null
-                if (AdBlockerFilter.isBlocked(reqUrl)) {
-                    return AdBlockerFilter.createEmptyResponse()
-                }
-                return null
-            }
-
             override fun shouldOverrideUrlLoading(
                 popup: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
                 val uri = request?.url ?: return true
-                if (uri.toString() == "about:blank") {
-                    return false
+                val isMain = request.isForMainFrame
+                if (!AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame = isMain)) {
+                    if (isMain) {
+                        dismissPopup()
+                    }
+                    return true
                 }
-                val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
-                if (scheme != "https" ||
-                    AdBlockerFilter.isBlocked(uri) ||
-                    !AdBlockerFilter.isAllowedServiceHost(uri.host)
-                ) {
+                return false
+            }
+
+            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+            override fun shouldOverrideUrlLoading(popup: WebView?, url: String?): Boolean {
+                if (url.isNullOrBlank()) {
+                    return true
+                }
+                if (!AdBlockerFilter.isAllowedNavigationUrl(url, isMainFrame = true)) {
                     dismissPopup()
                     return true
                 }
@@ -186,12 +196,17 @@ class CineJoyWebChromeClient(
                 dismissPopup()
             }
 
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                dismissPopup()
+                return true
+            }
+
             override fun onPageFinished(popup: WebView?, url: String?) {
                 super.onPageFinished(popup, url)
-                try {
-                    CookieManager.getInstance().flush()
-                } catch (_: Throwable) {
-                }
+                flushCookiesAsync()
             }
         }
 
@@ -201,9 +216,19 @@ class CineJoyWebChromeClient(
             }
         }
 
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
+            popupWebView.destroy()
+            return false
+        }
+
         activePopupWebView = popupWebView
         activePopupDialog = dialog
-        dialog.show()
+        try {
+            dialog.show()
+        } catch (_: Throwable) {
+            dismissPopup()
+            return false
+        }
 
         transport.webView = popupWebView
         resultMsg.sendToTarget()
@@ -220,6 +245,12 @@ class CineJoyWebChromeClient(
         } catch (_: Throwable) {
         }
         destroyPopupWebView()
+    }
+
+    fun shutdown() {
+        exitCustomViewIfActive()
+        dismissPopup()
+        cookieExecutor.shutdownNow()
     }
 
     private fun destroyPopupWebView() {

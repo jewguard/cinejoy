@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import WebKit
 
@@ -36,6 +37,7 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
         popupWebView.translatesAutoresizingMaskIntoConstraints = false
         popupWebView.navigationDelegate = self
         popupWebView.uiDelegate = self
+        popupWebView.allowsLinkPreview = false
         view.addSubview(popupWebView)
 
         let closeBtn = UIButton(type: .system)
@@ -68,7 +70,8 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: true) {
+        let isMain = navigationAction.targetFrame?.isMainFrame ?? true
+        if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
@@ -82,21 +85,32 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
 
 final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIScrollViewDelegate {
 
+    private static let maxCrashRecoveries = 3
+    private static let crashWindowSeconds: TimeInterval = 30.0
+    private static let splashTimeoutSeconds: TimeInterval = 3.5
+
     private var webView: WKWebView!
     private var nativePlayerController: NativePlayerOverlayController!
     private let updateNotifier = GitHubUpdateNotifier()
     private var pendingUpdateBannerJSON: String?
+    private var splashOverlayView: UIView?
+    private var splashTimeoutTimer: Timer?
+    private var splashDismissed = false
     private var errorOverlayView: UIView?
+    private var errorMessageLabel: UILabel?
     private var errorStatusLabel: UILabel?
     private var errorRetryTimer: Timer?
     private var updateInitialTimer: Timer?
     private var updatePeriodicTimer: Timer?
     private var keyboardHideObserver: NSObjectProtocol?
     private var failedNavigationAttempt = 0
+    private var crashRecoveryCount = 0
+    private var crashWindowStart: TimeInterval = 0
     private var lastFailedURL: URL?
     private var isWatchRoute = false
 
     private let backgroundDark = UIColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
+    private let accentGreen = UIColor(red: 149.0 / 255.0, green: 1.0, blue: 80.0 / 255.0, alpha: 1.0)
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
@@ -117,6 +131,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         nativePlayerController = NativePlayerOverlayController(hostViewController: self) { _ in }
 
         configureWebView()
+        attachBrandedSplashOverlay()
         observeKeyboardReset()
         AdBlockerRules.compileContentRuleList { [weak self] ruleList in
             guard let self = self, let list = ruleList else { return }
@@ -127,6 +142,67 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
         let initialURL = CrashGuard.consumeRecoveryURL()
         webView.load(URLRequest(url: initialURL))
+    }
+
+    private func attachBrandedSplashOverlay() {
+        let overlay = UIView()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.backgroundColor = backgroundDark
+
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 18
+
+        let logoView = UIImageView(image: UIImage(named: "SplashLogo"))
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        logoView.contentMode = .scaleAspectFit
+
+        let accentBar = UIView()
+        accentBar.translatesAutoresizingMaskIntoConstraints = false
+        accentBar.backgroundColor = accentGreen
+        accentBar.layer.cornerRadius = 1.5
+
+        stack.addArrangedSubview(logoView)
+        stack.addArrangedSubview(accentBar)
+        overlay.addSubview(stack)
+        view.addSubview(overlay)
+
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            logoView.widthAnchor.constraint(equalToConstant: 136),
+            logoView.heightAnchor.constraint(equalToConstant: 144),
+            accentBar.widthAnchor.constraint(equalToConstant: 96),
+            accentBar.heightAnchor.constraint(equalToConstant: 3),
+            stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
+        ])
+
+        splashOverlayView = overlay
+        splashTimeoutTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.splashTimeoutSeconds, repeats: false) { [weak self] _ in
+            self?.dismissSplashOverlay()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        splashTimeoutTimer = timer
+    }
+
+    private func dismissSplashOverlay() {
+        splashTimeoutTimer?.invalidate()
+        splashTimeoutTimer = nil
+        guard !splashDismissed else { return }
+        splashDismissed = true
+        guard let overlay = splashOverlayView else { return }
+        splashOverlayView = nil
+        UIView.animate(withDuration: 0.22, animations: {
+            overlay.alpha = 0.0
+        }, completion: { _ in
+            overlay.removeFromSuperview()
+        })
     }
 
     private func scheduleUpdateChecks() {
@@ -155,9 +231,11 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     deinit {
+        splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
         updateInitialTimer?.invalidate()
         updatePeriodicTimer?.invalidate()
+        updateNotifier.cancel()
         if let obs = keyboardHideObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -166,11 +244,13 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     func releaseMediaResourcesForBackground() {
         nativePlayerController.releaseForBackground()
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
     }
 
     func restoreMediaResourcesForForeground() {
         nativePlayerController.restoreFromBackground()
+        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         webView.evaluateJavaScript("if (window.__cinejoyResumeMedia) { window.__cinejoyResumeMedia(); }", completionHandler: nil)
     }
 
@@ -217,8 +297,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         wk.translatesAutoresizingMaskIntoConstraints = false
         wk.navigationDelegate = self
         wk.uiDelegate = self
-        wk.isOpaque = false
+        wk.isOpaque = true
         wk.backgroundColor = backgroundDark
+        wk.underPageBackgroundColor = backgroundDark
         wk.scrollView.delegate = self
         wk.scrollView.backgroundColor = backgroundDark
         wk.scrollView.contentInsetAdjustmentBehavior = .never
@@ -228,6 +309,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         wk.scrollView.maximumZoomScale = 1.0
         wk.scrollView.bouncesZoom = false
         wk.allowsBackForwardNavigationGestures = true
+        wk.allowsLinkPreview = false
         wk.isInspectable = false
 
         view.addSubview(wk)
@@ -286,12 +368,16 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         }
         switch msgType {
         case "contentReady":
+            dismissSplashOverlay()
             pushUpdateBannerIfReady()
         case "routeChanged":
             let nextWatch = (dict["isWatch"] as? Bool) ?? false
             if isWatchRoute != nextWatch {
                 isWatchRoute = nextWatch
                 webView.scrollView.bounces = !nextWatch
+                if nextWatch {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                }
             }
             if let urlStr = dict["url"] as? String {
                 CrashGuard.saveLastURL(urlStr)
@@ -347,7 +433,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         let popupConfig = configuration
         popupConfig.userContentController = WKUserContentController()
         let popupVC = ScopedPopupViewController(configuration: popupConfig)
-        if presentedViewController == nil {
+        if viewIfLoaded?.window != nil && presentedViewController == nil {
             present(popupVC, animated: true)
             return popupVC.popupWebView
         }
@@ -360,7 +446,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        guard presentedViewController == nil else {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else {
             completionHandler()
             return
         }
@@ -377,7 +463,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        guard presentedViewController == nil else {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else {
             completionHandler(false)
             return
         }
@@ -398,7 +484,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
-        guard presentedViewController == nil else {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else {
             completionHandler(nil)
             return
         }
@@ -424,8 +510,10 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        dismissSplashOverlay()
         hideErrorOverlay()
         failedNavigationAttempt = 0
+        crashRecoveryCount = 0
         if let currentURL = webView.url?.absoluteString {
             CrashGuard.saveLastURL(currentURL)
         }
@@ -449,6 +537,21 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - crashWindowStart > Self.crashWindowSeconds {
+            crashWindowStart = now
+            crashRecoveryCount = 0
+        }
+        crashRecoveryCount += 1
+        if crashRecoveryCount > Self.maxCrashRecoveries {
+            dismissSplashOverlay()
+            lastFailedURL = CrashGuard.homeURL
+            showErrorOverlay(
+                message: "The page renderer stopped repeatedly. Tap Retry Now to reload.",
+                retryURL: CrashGuard.homeURL
+            )
+            return
+        }
         let recoveryURL = CrashGuard.consumeRecoveryURL()
         webView.load(URLRequest(url: recoveryURL))
     }
@@ -461,9 +564,11 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         if nsError.domain == "WebKitErrorDomain" && (nsError.code == 101 || nsError.code == 102 || nsError.code == 104) {
             return
         }
-        let target = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url ?? CrashGuard.homeURL
-        lastFailedURL = target
-        showErrorOverlay(message: error.localizedDescription, retryURL: target)
+        dismissSplashOverlay()
+        let rawTarget = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url ?? CrashGuard.homeURL
+        let safeTarget = AdBlockerRules.isCineJoyHttpsURL(rawTarget) ? rawTarget : CrashGuard.homeURL
+        lastFailedURL = safeTarget
+        showErrorOverlay(message: error.localizedDescription, retryURL: safeTarget)
     }
 
     private func showErrorOverlay(message: String, retryURL: URL) {
@@ -480,7 +585,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
             let titleLbl = UILabel()
             titleLbl.text = "CineJoy Connection Issue"
-            titleLbl.textColor = .systemYellow
+            titleLbl.textColor = accentGreen
             titleLbl.font = .systemFont(ofSize: 22, weight: .bold)
 
             let msgLbl = UILabel()
@@ -489,6 +594,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             msgLbl.font = .systemFont(ofSize: 15)
             msgLbl.numberOfLines = 3
             msgLbl.textAlignment = .center
+            errorMessageLabel = msgLbl
 
             let statusLbl = UILabel()
             statusLbl.textColor = UIColor(white: 0.58, alpha: 1.0)
@@ -497,7 +603,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
             var retryConfig = UIButton.Configuration.filled()
             retryConfig.title = "Retry Now"
-            retryConfig.baseBackgroundColor = .systemYellow
+            retryConfig.baseBackgroundColor = accentGreen
             retryConfig.baseForegroundColor = backgroundDark
             retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 28, bottom: 12, trailing: 28)
             retryConfig.cornerStyle = .medium
@@ -523,6 +629,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 stack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -28)
             ])
             errorOverlayView = container
+        } else {
+            errorMessageLabel?.text = message
         }
 
         let delay = min(3.0 * pow(2.0, Double(min(failedNavigationAttempt, 2))), 12.0)
@@ -539,6 +647,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         errorRetryTimer = nil
         errorOverlayView?.removeFromSuperview()
         errorOverlayView = nil
+        errorMessageLabel = nil
         errorStatusLabel = nil
     }
 
@@ -546,6 +655,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         let target = lastFailedURL ?? CrashGuard.homeURL
         errorRetryTimer?.invalidate()
         errorRetryTimer = nil
+        errorStatusLabel?.text = "Retrying..."
+        crashRecoveryCount = 0
         webView.load(URLRequest(url: target))
     }
 }

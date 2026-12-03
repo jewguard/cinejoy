@@ -1,16 +1,24 @@
 #include <windows.h>
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+#include <wincodec.h>
 #include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <wrl.h>
 #include "WebView2.h"
+#include "WebView2EnvironmentOptions.h"
 
+#include "resource.h"
 #include "adblock.hpp"
 #include "updater.hpp"
 #include "web_scripts.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -26,11 +34,55 @@ constexpr UINT WM_APP_UPDATE_READY = WM_APP + 1;
 constexpr UINT_PTR kErrorRetryTimerId = 101;
 constexpr UINT_PTR kUpdateInitialTimerId = 102;
 constexpr UINT_PTR kUpdatePeriodicTimerId = 103;
+constexpr UINT_PTR kSplashTimeoutTimerId = 104;
+constexpr UINT kSplashTimeoutMs = 3500u;
+constexpr uint64_t kCrashWindowMs = 30000ULL;
+constexpr int kMaxWebViewCrashRecoveries = 3;
 constexpr int kRetryButtonId = 201;
 constexpr const wchar_t* kWindowClassName = L"CineJoyMainWindowClass";
 constexpr const wchar_t* kPopupClassName = L"CineJoyPopupWindowClass";
 constexpr const wchar_t* kErrorOverlayClassName = L"CineJoyErrorOverlayClass";
+constexpr const wchar_t* kSplashClassName = L"CineJoySplashClass";
 constexpr const wchar_t* kHomeUrl = L"https://cinejoy.pk";
+
+UINT getWindowDpiSafe(HWND hwnd) {
+    static auto pGetDpiForWindow = reinterpret_cast<UINT(WINAPI*)(HWND)>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")
+    );
+    if (pGetDpiForWindow && hwnd) {
+        UINT dpi = pGetDpiForWindow(hwnd);
+        if (dpi > 0) {
+            return dpi;
+        }
+    }
+    return 96u;
+}
+
+int getSystemMetricForDpiSafe(int index, UINT dpi) {
+    static auto pGetSystemMetricsForDpi = reinterpret_cast<int(WINAPI*)(int, UINT)>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi")
+    );
+    if (pGetSystemMetricsForDpi) {
+        return pGetSystemMetricsForDpi(index, dpi);
+    }
+    return GetSystemMetrics(index);
+}
+
+HICON loadAppIconForSize(HINSTANCE hInst, int cx, int cy) {
+    static HMODULE hComCtl = LoadLibraryW(L"comctl32.dll");
+    static auto pLoadIconWithScaleDown = hComCtl
+        ? reinterpret_cast<HRESULT(WINAPI*)(HINSTANCE, PCWSTR, int, int, HICON*)>(
+            GetProcAddress(hComCtl, "LoadIconWithScaleDown")
+        )
+        : nullptr;
+    if (pLoadIconWithScaleDown) {
+        HICON hIcon = nullptr;
+        if (SUCCEEDED(pLoadIconWithScaleDown(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), cx, cy, &hIcon)) && hIcon) {
+            return hIcon;
+        }
+    }
+    return reinterpret_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR));
+}
 
 void applyDarkTitlebar(HWND hwnd) {
     BOOL useDark = TRUE;
@@ -47,37 +99,184 @@ void applyDarkTitlebar(HWND hwnd) {
     DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &darkBorder, sizeof(darkBorder));
 }
 
+bool decodeSplashLogoPng(HINSTANCE hInst, HBITMAP& outBitmap, int& outWidth, int& outHeight) {
+    HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(IDR_SPLASH_LOGO), RT_RCDATA);
+    if (!hRes) return false;
+    DWORD resSize = SizeofResource(hInst, hRes);
+    HGLOBAL hLoaded = LoadResource(hInst, hRes);
+    if (!hLoaded || resSize == 0) return false;
+    const void* resBytes = LockResource(hLoaded);
+    if (!resBytes) return false;
+
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || !factory) {
+        return false;
+    }
+    ComPtr<IWICStream> stream;
+    if (FAILED(factory->CreateStream(&stream)) || !stream) {
+        return false;
+    }
+    if (FAILED(stream->InitializeFromMemory(static_cast<BYTE*>(const_cast<void*>(resBytes)), resSize))) {
+        return false;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) || !decoder) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+        return false;
+    }
+    ComPtr<IWICBitmapSource> pbgraSource;
+    if (FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA, frame.Get(), &pbgraSource)) || !pbgraSource) {
+        return false;
+    }
+    UINT w = 0;
+    UINT h = 0;
+    if (FAILED(pbgraSource->GetSize(&w, &h)) || w == 0 || h == 0 || w > 2048 || h > 2048) {
+        return false;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
+    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HBITMAP hBmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    if (!hBmp || !dibBits) {
+        if (hBmp) DeleteObject(hBmp);
+        return false;
+    }
+    UINT stride = w * 4u;
+    UINT bufSize = stride * h;
+    if (FAILED(pbgraSource->CopyPixels(nullptr, stride, bufSize, static_cast<BYTE*>(dibBits)))) {
+        DeleteObject(hBmp);
+        return false;
+    }
+
+    outBitmap = hBmp;
+    outWidth = static_cast<int>(w);
+    outHeight = static_cast<int>(h);
+    return true;
+}
+
 struct PopupWindowState {
     HWND hwnd = nullptr;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
+    EventRegistrationToken navStartingToken{};
+    EventRegistrationToken newWindowToken{};
+    EventRegistrationToken windowCloseToken{};
+    EventRegistrationToken processFailedToken{};
 };
 
 struct AppState {
     HWND hwnd = nullptr;
+    HWND splashHwnd = nullptr;
     HWND errorOverlayHwnd = nullptr;
     HWND errorTitleHwnd = nullptr;
+    HWND errorMessageHwnd = nullptr;
     HWND errorStatusHwnd = nullptr;
     HWND errorRetryBtnHwnd = nullptr;
+    HBRUSH darkBrush = nullptr;
+    HBRUSH accentBrush = nullptr;
+    HFONT titleFont = nullptr;
+    HFONT bodyFont = nullptr;
+    HICON classBigIcon = nullptr;
+    HICON classSmallIcon = nullptr;
+    HICON hBigIcon = nullptr;
+    HICON hSmallIcon = nullptr;
+    HBITMAP splashBitmap = nullptr;
+    int splashImgW = 0;
+    int splashImgH = 0;
+    bool splashDismissed = false;
     bool isBorderlessFullscreen = false;
+    bool isWindowMinimized = false;
+    bool isWebViewSuspended = false;
+    bool needsWebViewRecreation = false;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
     ComPtr<ICoreWebView2Environment> env;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
+    EventRegistrationToken navStartingToken{};
+    EventRegistrationToken fullScreenToken{};
+    EventRegistrationToken newWindowToken{};
+    EventRegistrationToken navCompletedToken{};
+    EventRegistrationToken webMessageToken{};
+    EventRegistrationToken processFailedToken{};
+    EventRegistrationToken accelKeyToken{};
     std::mutex updateMutex;
     std::optional<cinejoy::win_updater::StagedUpdate> stagedUpdate;
     std::string dismissedBannerVersion;
     bool deferredApplyArmed = false;
     bool launchedUpdater = false;
-    std::atomic<bool> shuttingDown{false};
+    cinejoy::win_updater::UpdateCancelContext updateCancel;
     std::atomic<bool> updateCheckInFlight{false};
-    std::atomic<HINTERNET> activeUpdateSession{nullptr};
     std::thread updateThread;
     int failedNavAttempts = 0;
+    int crashRecoveryCount = 0;
+    uint64_t crashWindowStartMs = 0;
+    uint64_t webViewGeneration = 0;
     std::wstring lastFailedUrl = kHomeUrl;
 };
 
 std::shared_ptr<AppState> gState;
+
+void initWebView2(HWND hwnd);
+void teardownMainWebView();
+
+void updateUiFontsForDpi(HWND hwnd) {
+    if (!gState) return;
+    UINT dpi = getWindowDpiSafe(hwnd);
+    auto scalePx = [dpi](int pt) {
+        return -MulDiv(pt, static_cast<int>(dpi), 72);
+    };
+    HFONT newTitle = CreateFontW(scalePx(18), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    HFONT newBody = CreateFontW(scalePx(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    if (newTitle) {
+        if (gState->titleFont) DeleteObject(gState->titleFont);
+        gState->titleFont = newTitle;
+        if (gState->errorTitleHwnd) SendMessageW(gState->errorTitleHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newTitle), TRUE);
+    }
+    if (newBody) {
+        if (gState->bodyFont) DeleteObject(gState->bodyFont);
+        gState->bodyFont = newBody;
+        if (gState->errorMessageHwnd) SendMessageW(gState->errorMessageHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
+        if (gState->errorStatusHwnd) SendMessageW(gState->errorStatusHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
+        if (gState->errorRetryBtnHwnd) SendMessageW(gState->errorRetryBtnHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
+    }
+}
+
+void updateWindowIconsForDpi(HWND hwnd, UINT dpi) {
+    if (!gState || !hwnd) return;
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    int bigCx = getSystemMetricForDpiSafe(SM_CXICON, dpi);
+    int bigCy = getSystemMetricForDpiSafe(SM_CYICON, dpi);
+    int smCx = getSystemMetricForDpiSafe(SM_CXSMICON, dpi);
+    int smCy = getSystemMetricForDpiSafe(SM_CYSMICON, dpi);
+    HICON newBig = loadAppIconForSize(hInst, bigCx, bigCy);
+    HICON newSmall = loadAppIconForSize(hInst, smCx, smCy);
+    if (newBig) {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(newBig));
+        if (gState->hBigIcon) DestroyIcon(gState->hBigIcon);
+        gState->hBigIcon = newBig;
+    }
+    if (newSmall) {
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(newSmall));
+        if (gState->hSmallIcon) DestroyIcon(gState->hSmallIcon);
+        gState->hSmallIcon = newSmall;
+    }
+}
 
 void layoutErrorOverlay(HWND hwnd) {
     if (!gState || !gState->errorOverlayHwnd) {
@@ -90,28 +289,62 @@ void layoutErrorOverlay(HWND hwnd) {
     SetWindowPos(gState->errorOverlayHwnd, HWND_TOP, 0, 0, w, h, SWP_NOACTIVATE);
     int cy = h / 2;
     if (gState->errorTitleHwnd) {
-        SetWindowPos(gState->errorTitleHwnd, nullptr, 40, cy - 64, std::max(200, w - 80), 34, SWP_NOZORDER);
+        SetWindowPos(gState->errorTitleHwnd, nullptr, 40, cy - 86, std::max(200, w - 80), 34, SWP_NOZORDER);
+    }
+    if (gState->errorMessageHwnd) {
+        SetWindowPos(gState->errorMessageHwnd, nullptr, 40, cy - 46, std::max(200, w - 80), 40, SWP_NOZORDER);
     }
     if (gState->errorStatusHwnd) {
-        SetWindowPos(gState->errorStatusHwnd, nullptr, 40, cy - 22, std::max(200, w - 80), 26, SWP_NOZORDER);
+        SetWindowPos(gState->errorStatusHwnd, nullptr, 40, cy - 2, std::max(200, w - 80), 26, SWP_NOZORDER);
     }
     if (gState->errorRetryBtnHwnd) {
         int btnW = 140;
         int btnH = 40;
-        SetWindowPos(gState->errorRetryBtnHwnd, nullptr, (w - btnW) / 2, cy + 18, btnW, btnH, SWP_NOZORDER);
+        SetWindowPos(gState->errorRetryBtnHwnd, nullptr, (w - btnW) / 2, cy + 32, btnW, btnH, SWP_NOZORDER);
     }
 }
 
 void resizeWebView() {
-    if (!gState) return;
-    if (gState->controller && gState->hwnd) {
-        RECT bounds{};
-        GetClientRect(gState->hwnd, &bounds);
+    if (!gState || !gState->hwnd) return;
+    RECT bounds{};
+    GetClientRect(gState->hwnd, &bounds);
+    if (gState->splashHwnd) {
+        SetWindowPos(
+            gState->splashHwnd,
+            HWND_TOP,
+            0,
+            0,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
+            SWP_NOACTIVATE
+        );
+        InvalidateRect(gState->splashHwnd, nullptr, TRUE);
+    }
+    if (gState->controller) {
         gState->controller->put_Bounds(bounds);
     }
+    layoutErrorOverlay(gState->hwnd);
+}
+
+void dismissSplash() {
+    if (!gState || gState->splashDismissed) return;
+    gState->splashDismissed = true;
     if (gState->hwnd) {
-        layoutErrorOverlay(gState->hwnd);
+        KillTimer(gState->hwnd, kSplashTimeoutTimerId);
     }
+    if (gState->splashHwnd) {
+        DestroyWindow(gState->splashHwnd);
+        gState->splashHwnd = nullptr;
+    }
+    if (gState->splashBitmap) {
+        DeleteObject(gState->splashBitmap);
+        gState->splashBitmap = nullptr;
+    }
+    bool errorVisible = gState->errorOverlayHwnd && IsWindowVisible(gState->errorOverlayHwnd);
+    if (gState->controller && !errorVisible && !gState->isWindowMinimized) {
+        gState->controller->put_IsVisible(TRUE);
+    }
+    resizeWebView();
 }
 
 void hideErrorOverlay() {
@@ -121,13 +354,14 @@ void hideErrorOverlay() {
     if (gState->errorOverlayHwnd) {
         ShowWindow(gState->errorOverlayHwnd, SW_HIDE);
     }
-    if (gState->controller) {
+    if (gState->controller && gState->splashDismissed && !gState->isWindowMinimized) {
         gState->controller->put_IsVisible(TRUE);
     }
 }
 
-void showErrorOverlay(const std::wstring& failedUrl) {
+void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message = L"") {
     if (!gState || !gState->hwnd) return;
+    dismissSplash();
     std::string failedUtf8 = cinejoy::win_updater::wideToUtf8(failedUrl);
     gState->lastFailedUrl = cinejoy::adblock::isCineJoyHttpsUrl(failedUtf8) ? failedUrl : kHomeUrl;
 
@@ -162,6 +396,20 @@ void showErrorOverlay(const std::wstring& failedUrl) {
             GetModuleHandleW(nullptr),
             nullptr
         );
+        gState->errorMessageHwnd = CreateWindowExW(
+            0,
+            L"STATIC",
+            L"Network unavailable",
+            WS_CHILD | WS_VISIBLE | SS_CENTER,
+            0,
+            0,
+            300,
+            40,
+            gState->errorOverlayHwnd,
+            nullptr,
+            GetModuleHandleW(nullptr),
+            nullptr
+        );
         gState->errorStatusHwnd = CreateWindowExW(
             0,
             L"STATIC",
@@ -190,6 +438,16 @@ void showErrorOverlay(const std::wstring& failedUrl) {
             GetModuleHandleW(nullptr),
             nullptr
         );
+        updateUiFontsForDpi(gState->hwnd);
+    }
+
+    if (gState->errorMessageHwnd) {
+        std::wstring conciseMsg = message.empty() ? L"Network unavailable" : message;
+        if (conciseMsg.size() > 160) {
+            conciseMsg.resize(157);
+            conciseMsg += L"...";
+        }
+        SetWindowTextW(gState->errorMessageHwnd, conciseMsg.c_str());
     }
 
     int shift = std::min(gState->failedNavAttempts, 2);
@@ -207,23 +465,24 @@ void showErrorOverlay(const std::wstring& failedUrl) {
 }
 
 void setBorderlessFullscreen(HWND hwnd, bool enable) {
-    if (!gState || gState->isBorderlessFullscreen == enable) return;
+    if (!gState || gState->isBorderlessFullscreen == enable || IsIconic(hwnd)) return;
     DWORD style = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
     if (enable) {
-        GetWindowPlacement(hwnd, &gState->savedPlacement);
         MONITORINFO mi{sizeof(MONITORINFO)};
-        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
-            SetWindowPos(
-                hwnd,
-                HWND_TOP,
-                mi.rcMonitor.left,
-                mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED
-            );
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            return;
         }
+        GetWindowPlacement(hwnd, &gState->savedPlacement);
+        SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            mi.rcMonitor.right - mi.rcMonitor.left,
+            mi.rcMonitor.bottom - mi.rcMonitor.top,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+        );
         gState->isBorderlessFullscreen = true;
     } else {
         SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW | WS_VISIBLE);
@@ -252,7 +511,7 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
 }
 
 void pushUpdateBannerIfReady() {
-    if (!gState || !gState->webview || gState->shuttingDown.load()) {
+    if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
         return;
     }
     LPWSTR rawSrc = nullptr;
@@ -284,7 +543,7 @@ void pushUpdateBannerIfReady() {
 }
 
 void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJson) {
-    if (!gState || !gState->webview || gState->shuttingDown.load()) {
+    if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
         return;
     }
     if (!cinejoy::adblock::isCineJoyHttpsUrl(senderUrlUtf8)) {
@@ -295,7 +554,10 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     if (!msgType) {
         return;
     }
-    if (*msgType == "routeChanged") {
+    if (*msgType == "contentReady") {
+        dismissSplash();
+        pushUpdateBannerIfReady();
+    } else if (*msgType == "routeChanged") {
         pushUpdateBannerIfReady();
     } else if (*msgType == "applyUpdateNow") {
         bool shouldLaunch = false;
@@ -363,14 +625,87 @@ void triggerDeferredUpdateIfArmed() {
 
 void stopUpdateThreadSafely() {
     if (!gState) return;
-    gState->shuttingDown.store(true);
-    HINTERNET hSess = gState->activeUpdateSession.exchange(nullptr);
-    if (hSess != nullptr) {
-        WinHttpCloseHandle(hSess);
-    }
+    gState->updateCancel.cancelAndShutdown();
     if (gState->updateThread.joinable()) {
         gState->updateThread.join();
     }
+    gState->updateCancel.closeSessionAfterJoin();
+}
+
+void teardownMainWebView() {
+    if (!gState) return;
+    gState->webViewGeneration++;
+    gState->isWebViewSuspended = false;
+    if (gState->webview) {
+        gState->webview->remove_NavigationStarting(gState->navStartingToken);
+        gState->webview->remove_ContainsFullScreenElementChanged(gState->fullScreenToken);
+        gState->webview->remove_NewWindowRequested(gState->newWindowToken);
+        gState->webview->remove_NavigationCompleted(gState->navCompletedToken);
+        gState->webview->remove_WebMessageReceived(gState->webMessageToken);
+        gState->webview->remove_ProcessFailed(gState->processFailedToken);
+        gState->webview.Reset();
+    }
+    if (gState->controller) {
+        gState->controller->remove_AcceleratorKeyPressed(gState->accelKeyToken);
+        gState->controller->Close();
+        gState->controller.Reset();
+    }
+    gState->env.Reset();
+}
+
+LRESULT CALLBACK splashWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = (gState && gState->darkBrush) ? gState->darkBrush : reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+            FillRect(hdc, &rc, bg);
+
+            int w = rc.right - rc.left;
+            int h = rc.bottom - rc.top;
+            UINT dpi = getWindowDpiSafe(hwnd);
+            double scale = static_cast<double>(dpi) / 96.0;
+            int targetLogoH = std::max(64, static_cast<int>(std::lround(136.0 * scale)));
+            int barW = std::max(48, static_cast<int>(std::lround(96.0 * scale)));
+            int barH = std::max(2, static_cast<int>(std::lround(3.0 * scale)));
+            int gap = std::max(10, static_cast<int>(std::lround(18.0 * scale)));
+
+            int logoTop = (h - targetLogoH - gap - barH) / 2;
+            if (gState && gState->splashBitmap && gState->splashImgW > 0 && gState->splashImgH > 0) {
+                int targetLogoW = std::max(1, static_cast<int>(std::lround(static_cast<double>(targetLogoH) * gState->splashImgW / gState->splashImgH)));
+                int logoLeft = (w - targetLogoW) / 2;
+                HDC memDc = CreateCompatibleDC(hdc);
+                if (memDc) {
+                    HGDIOBJ prevObj = SelectObject(memDc, gState->splashBitmap);
+                    BLENDFUNCTION bf{};
+                    bf.BlendOp = AC_SRC_OVER;
+                    bf.SourceConstantAlpha = 255;
+                    bf.AlphaFormat = AC_SRC_ALPHA;
+                    AlphaBlend(hdc, logoLeft, logoTop, targetLogoW, targetLogoH, memDc, 0, 0, gState->splashImgW, gState->splashImgH, bf);
+                    SelectObject(memDc, prevObj);
+                    DeleteDC(memDc);
+                }
+            }
+            if (gState && gState->accentBrush) {
+                RECT barRc{
+                    (w - barW) / 2,
+                    logoTop + targetLogoH + gap,
+                    (w + barW) / 2,
+                    logoTop + targetLogoH + gap + barH
+                };
+                FillRect(hdc, &barRc, gState->accentBrush);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 LRESULT CALLBACK popupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -383,8 +718,20 @@ LRESULT CALLBACK popupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 popup->controller->put_Bounds(rc);
             }
             return 0;
+        case WM_MOVE:
+        case WM_MOVING:
+            if (popup && popup->controller) {
+                popup->controller->NotifyParentWindowPositionChanged();
+            }
+            return 0;
         case WM_NCDESTROY:
             if (popup) {
+                if (popup->webview) {
+                    popup->webview->remove_NavigationStarting(popup->navStartingToken);
+                    popup->webview->remove_NewWindowRequested(popup->newWindowToken);
+                    popup->webview->remove_WindowCloseRequested(popup->windowCloseToken);
+                    popup->webview->remove_ProcessFailed(popup->processFailedToken);
+                }
                 if (popup->controller) {
                     popup->controller->Close();
                 }
@@ -400,7 +747,12 @@ LRESULT CALLBACK popupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void attachAdblockAndNavPolicies(ICoreWebView2* wv, ICoreWebView2Environment* env, bool isPopup) {
+void attachAdblockAndNavPolicies(
+    ICoreWebView2* wv,
+    bool isPopup,
+    EventRegistrationToken& outNavToken,
+    EventRegistrationToken* outNewWindowToken = nullptr
+) {
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(wv->get_Settings(&settings)) && settings) {
         settings->put_IsScriptEnabled(TRUE);
@@ -409,36 +761,22 @@ void attachAdblockAndNavPolicies(ICoreWebView2* wv, ICoreWebView2Environment* en
         settings->put_IsStatusBarEnabled(FALSE);
         settings->put_IsZoomControlEnabled(FALSE);
         settings->put_AreDevToolsEnabled(FALSE);
+
+        ComPtr<ICoreWebView2Settings4> settings4;
+        if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings4))) && settings4) {
+            settings4->put_AreBrowserAcceleratorKeysEnabled(TRUE);
+            settings4->put_IsGeneralAutofillEnabled(FALSE);
+            settings4->put_IsPasswordAutosaveEnabled(FALSE);
+        }
+        ComPtr<ICoreWebView2Settings5> settings5;
+        if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings5))) && settings5) {
+            settings5->put_IsPinchZoomEnabled(FALSE);
+        }
+        ComPtr<ICoreWebView2Settings6> settings6;
+        if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings6))) && settings6) {
+            settings6->put_IsSwipeNavigationEnabled(FALSE);
+        }
     }
-
-    wv->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-
-    EventRegistrationToken token{};
-    ComPtr<ICoreWebView2Environment> envRef(env);
-    wv->add_WebResourceRequested(
-        Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-            [envRef](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
-                ComPtr<ICoreWebView2WebResourceRequest> req;
-                if (FAILED(args->get_Request(&req)) || !req) {
-                    return S_OK;
-                }
-                LPWSTR rawUri = nullptr;
-                if (FAILED(req->get_Uri(&rawUri)) || rawUri == nullptr) {
-                    return S_OK;
-                }
-                std::string uriUtf8 = cinejoy::win_updater::wideToUtf8(rawUri);
-                CoTaskMemFree(rawUri);
-                if (cinejoy::adblock::isBlockedUrl(uriUtf8) && envRef) {
-                    ComPtr<ICoreWebView2WebResourceResponse> emptyResp;
-                    if (SUCCEEDED(envRef->CreateWebResourceResponse(nullptr, 200, L"OK", L"Content-Type: text/plain", &emptyResp))) {
-                        args->put_Response(emptyResp.Get());
-                    }
-                }
-                return S_OK;
-            }
-        ).Get(),
-        &token
-    );
 
     wv->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -456,10 +794,10 @@ void attachAdblockAndNavPolicies(ICoreWebView2* wv, ICoreWebView2Environment* en
                 return S_OK;
             }
         ).Get(),
-        &token
+        &outNavToken
     );
 
-    if (isPopup) {
+    if (isPopup && outNewWindowToken != nullptr) {
         wv->add_NewWindowRequested(
             Callback<ICoreWebView2NewWindowRequestedEventHandler>(
                 [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
@@ -467,13 +805,13 @@ void attachAdblockAndNavPolicies(ICoreWebView2* wv, ICoreWebView2Environment* en
                     return S_OK;
                 }
             ).Get(),
-            &token
+            outNewWindowToken
         );
     }
 }
 
 void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
-    if (!gState || !gState->env) {
+    if (!gState || !gState->env || gState->updateCancel.shuttingDown.load()) {
         args->put_Handled(TRUE);
         return;
     }
@@ -513,6 +851,8 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
         return;
     }
     applyDarkTitlebar(popupHwnd);
+    if (gState->hBigIcon) SendMessageW(popupHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(gState->hBigIcon));
+    if (gState->hSmallIcon) SendMessageW(popupHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(gState->hSmallIcon));
 
     auto* popupState = new PopupWindowState();
     popupState->hwnd = popupHwnd;
@@ -523,7 +863,7 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
         popupHwnd,
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
             [popupHwnd, argsRef, deferral](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
-                if (!IsWindow(popupHwnd)) {
+                if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(popupHwnd)) {
                     if (ctrl != nullptr) {
                         ctrl->Close();
                     }
@@ -540,7 +880,7 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
                     deferral->Complete();
                     return S_OK;
                 }
-                if (FAILED(hr) || ctrl == nullptr || !gState || !gState->env) {
+                if (FAILED(hr) || ctrl == nullptr || !gState->env) {
                     if (ctrl != nullptr) {
                         ctrl->Close();
                     }
@@ -561,9 +901,13 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
                 RECT rc{};
                 GetClientRect(popupHwnd, &rc);
                 ctrl->put_Bounds(rc);
-                attachAdblockAndNavPolicies(livePopup->webview.Get(), gState->env.Get(), true);
+                attachAdblockAndNavPolicies(
+                    livePopup->webview.Get(),
+                    true,
+                    livePopup->navStartingToken,
+                    &livePopup->newWindowToken
+                );
 
-                EventRegistrationToken closeToken{};
                 livePopup->webview->add_WindowCloseRequested(
                     Callback<ICoreWebView2WindowCloseRequestedEventHandler>(
                         [popupHwnd](ICoreWebView2*, IUnknown*) -> HRESULT {
@@ -573,7 +917,19 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
                             return S_OK;
                         }
                     ).Get(),
-                    &closeToken
+                    &livePopup->windowCloseToken
+                );
+
+                livePopup->webview->add_ProcessFailed(
+                    Callback<ICoreWebView2ProcessFailedEventHandler>(
+                        [popupHwnd](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
+                            if (IsWindow(popupHwnd)) {
+                                DestroyWindow(popupHwnd);
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &livePopup->processFailedToken
                 );
 
                 argsRef->put_NewWindow(livePopup->webview.Get());
@@ -585,15 +941,72 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
     );
 }
 
+void handleMainProcessFailed(HWND hwnd, ICoreWebView2ProcessFailedEventArgs* args) {
+    if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd)) {
+        return;
+    }
+    COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+    if (args) {
+        args->get_ProcessFailedKind(&kind);
+    }
+
+    uint64_t now = GetTickCount64();
+    if (now - gState->crashWindowStartMs > kCrashWindowMs) {
+        gState->crashWindowStartMs = now;
+        gState->crashRecoveryCount = 0;
+    }
+    gState->crashRecoveryCount++;
+
+    if (gState->crashRecoveryCount > kMaxWebViewCrashRecoveries) {
+        gState->needsWebViewRecreation = true;
+        showErrorOverlay(kHomeUrl, L"The renderer stopped repeatedly. Press Retry Now to reload.");
+        return;
+    }
+
+    if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+        teardownMainWebView();
+        initWebView2(hwnd);
+        return;
+    }
+
+    if (gState->webview) {
+        gState->webview->Reload();
+    }
+}
+
 void initWebView2(HWND hwnd) {
+    if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd)) {
+        return;
+    }
+    const uint64_t expectedGen = gState->webViewGeneration;
     std::wstring profileDir = cinejoy::win_updater::getLocalAppDataCineJoyDir() + L"\\WebView2";
+    auto envOptions = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    if (envOptions) {
+        envOptions->put_AdditionalBrowserArguments(
+            L"--autoplay-policy=no-user-gesture-required "
+            L"--disable-background-networking "
+            L"--disable-component-update "
+            L"--disable-domain-reliability "
+            L"--disable-sync "
+            L"--renderer-process-limit=2 "
+            L"--disk-cache-size=67108864 "
+            L"--media-cache-size=33554432 "
+            L"--disable-features=msWebOOUI,msPdfOOUI,OptimizationHints,Translate,MediaRouter"
+        );
+    }
+
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         nullptr,
         profileDir.c_str(),
-        nullptr,
+        envOptions.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [hwnd](HRESULT envHr, ICoreWebView2Environment* env) -> HRESULT {
-                if (FAILED(envHr) || env == nullptr || !gState) {
+            [hwnd, expectedGen](HRESULT envHr, ICoreWebView2Environment* env) -> HRESULT {
+                if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd) ||
+                    expectedGen != gState->webViewGeneration) {
+                    return S_OK;
+                }
+                if (FAILED(envHr) || env == nullptr) {
+                    dismissSplash();
                     int choice = MessageBoxW(
                         hwnd,
                         L"CineJoy requires the Microsoft Edge WebView2 Runtime.\n\nOpen the official Microsoft download page now?",
@@ -617,14 +1030,26 @@ void initWebView2(HWND hwnd) {
                 return env->CreateCoreWebView2Controller(
                     hwnd,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [hwnd](HRESULT ctrlHr, ICoreWebView2Controller* controller) -> HRESULT {
-                            if (FAILED(ctrlHr) || controller == nullptr || !gState) {
+                        [hwnd, expectedGen](HRESULT ctrlHr, ICoreWebView2Controller* controller) -> HRESULT {
+                            if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd) ||
+                                expectedGen != gState->webViewGeneration) {
+                                if (controller != nullptr) {
+                                    controller->Close();
+                                }
+                                return S_OK;
+                            }
+                            if (FAILED(ctrlHr) || controller == nullptr) {
+                                if (controller != nullptr) {
+                                    controller->Close();
+                                }
                                 PostQuitMessage(1);
                                 return ctrlHr;
                             }
                             gState->controller = controller;
                             controller->get_CoreWebView2(&gState->webview);
                             if (!gState->webview) {
+                                controller->Close();
+                                gState->controller.Reset();
                                 PostQuitMessage(1);
                                 return E_FAIL;
                             }
@@ -635,7 +1060,8 @@ void initWebView2(HWND hwnd) {
                                 controller2->put_DefaultBackgroundColor(bg);
                             }
 
-                            attachAdblockAndNavPolicies(gState->webview.Get(), gState->env.Get(), false);
+                            controller->put_IsVisible(gState->splashDismissed && !gState->isWindowMinimized ? TRUE : FALSE);
+                            attachAdblockAndNavPolicies(gState->webview.Get(), false, gState->navStartingToken);
 
                             const std::wstring docStartScript = cinejoy::scripts::buildDocumentStartScript();
                             gState->webview->AddScriptToExecuteOnDocumentCreated(
@@ -643,7 +1069,6 @@ void initWebView2(HWND hwnd) {
                                 nullptr
                             );
 
-                            EventRegistrationToken token{};
                             gState->webview->add_ContainsFullScreenElementChanged(
                                 Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
                                     [hwnd](ICoreWebView2* sender, IUnknown*) -> HRESULT {
@@ -654,7 +1079,7 @@ void initWebView2(HWND hwnd) {
                                         return S_OK;
                                     }
                                 ).Get(),
-                                &token
+                                &gState->fullScreenToken
                             );
 
                             gState->webview->add_NewWindowRequested(
@@ -664,7 +1089,7 @@ void initWebView2(HWND hwnd) {
                                         return S_OK;
                                     }
                                 ).Get(),
-                                &token
+                                &gState->newWindowToken
                             );
 
                             gState->webview->add_NavigationCompleted(
@@ -673,6 +1098,7 @@ void initWebView2(HWND hwnd) {
                                         BOOL isSuccess = FALSE;
                                         args->get_IsSuccess(&isSuccess);
                                         if (isSuccess) {
+                                            dismissSplash();
                                             hideErrorOverlay();
                                             pushUpdateBannerIfReady();
                                             return S_OK;
@@ -688,11 +1114,11 @@ void initWebView2(HWND hwnd) {
                                             failedUrl = rawSrc;
                                             CoTaskMemFree(rawSrc);
                                         }
-                                        showErrorOverlay(failedUrl);
+                                        showErrorOverlay(failedUrl, L"Unable to reach CineJoy. Check your connection.");
                                         return S_OK;
                                     }
                                 ).Get(),
-                                &token
+                                &gState->navCompletedToken
                             );
 
                             gState->webview->add_WebMessageReceived(
@@ -714,7 +1140,17 @@ void initWebView2(HWND hwnd) {
                                         return S_OK;
                                     }
                                 ).Get(),
-                                &token
+                                &gState->webMessageToken
+                            );
+
+                            gState->webview->add_ProcessFailed(
+                                Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                    [hwnd](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                        handleMainProcessFailed(hwnd, args);
+                                        return S_OK;
+                                    }
+                                ).Get(),
+                                &gState->processFailedToken
                             );
 
                             controller->add_AcceleratorKeyPressed(
@@ -738,7 +1174,7 @@ void initWebView2(HWND hwnd) {
                                         return S_OK;
                                     }
                                 ).Get(),
-                                &token
+                                &gState->accelKeyToken
                             );
 
                             resizeWebView();
@@ -751,6 +1187,7 @@ void initWebView2(HWND hwnd) {
         ).Get()
     );
     if (FAILED(hr)) {
+        dismissSplash();
         PostQuitMessage(1);
     }
 }
@@ -762,12 +1199,14 @@ LRESULT CALLBACK errorOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             HWND ctrl = reinterpret_cast<HWND>(lParam);
             SetBkColor(hdc, RGB(5, 5, 5));
             if (gState && ctrl == gState->errorTitleHwnd) {
-                SetTextColor(hdc, RGB(255, 214, 10));
+                SetTextColor(hdc, RGB(149, 255, 80));
+            } else if (gState && ctrl == gState->errorMessageHwnd) {
+                SetTextColor(hdc, RGB(205, 212, 220));
             } else {
-                SetTextColor(hdc, RGB(180, 190, 200));
+                SetTextColor(hdc, RGB(150, 160, 172));
             }
-            static HBRUSH darkBrush = CreateSolidBrush(RGB(5, 5, 5));
-            return reinterpret_cast<LRESULT>(darkBrush);
+            HBRUSH bg = (gState && gState->darkBrush) ? gState->darkBrush : reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+            return reinterpret_cast<LRESULT>(bg);
         }
         case WM_COMMAND:
             if (HWND parent = GetParent(hwnd); parent != nullptr) {
@@ -781,7 +1220,7 @@ LRESULT CALLBACK errorOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 }
 
 void triggerBackgroundUpdateCheck(HWND hwnd) {
-    if (!gState || gState->shuttingDown.load()) {
+    if (!gState || gState->updateCancel.shuttingDown.load()) {
         return;
     }
     {
@@ -806,6 +1245,7 @@ void triggerBackgroundUpdateCheck(HWND hwnd) {
     }
     auto stateRef = gState;
     gState->updateThread = std::thread([stateRef, hwnd, alreadyStagedVersion]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         struct InFlightGuard {
             std::atomic<bool>& flag;
             ~InFlightGuard() { flag.store(false); }
@@ -814,19 +1254,112 @@ void triggerBackgroundUpdateCheck(HWND hwnd) {
         auto staged = cinejoy::win_updater::checkAndStageLatest(
             CINEJOY_VERSION,
             alreadyStagedVersion,
-            &stateRef->shuttingDown,
-            &stateRef->activeUpdateSession
+            &stateRef->updateCancel
         );
-        if (staged.has_value() && !stateRef->shuttingDown.load()) {
+        if (staged.has_value() && !stateRef->updateCancel.shuttingDown.load()) {
             {
                 std::lock_guard<std::mutex> lock(stateRef->updateMutex);
                 stateRef->stagedUpdate = std::move(*staged);
             }
-            if (!stateRef->shuttingDown.load()) {
+            if (!stateRef->updateCancel.shuttingDown.load() && IsWindow(hwnd)) {
                 PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
             }
         }
     });
+}
+
+void handleMinimizeTrim() {
+    if (!gState || gState->isWindowMinimized) return;
+    gState->isWindowMinimized = true;
+    if (gState->controller) {
+        gState->controller->put_IsVisible(FALSE);
+    }
+    if (!gState->webview) return;
+
+    BOOL playingAudio = FALSE;
+    ComPtr<ICoreWebView2_8> wv8;
+    if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&wv8))) && wv8) {
+        wv8->get_IsDocumentPlayingAudio(&playingAudio);
+    }
+
+    if (!playingAudio) {
+        ComPtr<ICoreWebView2_3> wv3;
+        if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&wv3))) && wv3) {
+            auto stateRef = gState;
+            const uint64_t expectedGen = gState->webViewGeneration;
+            wv3->TrySuspend(
+                Callback<ICoreWebView2TrySuspendCompletedHandler>(
+                    [stateRef, wv3, expectedGen](HRESULT hr, BOOL isSuccessful) -> HRESULT {
+                        if (SUCCEEDED(hr) && isSuccessful && stateRef &&
+                            !stateRef->updateCancel.shuttingDown.load() &&
+                            expectedGen == stateRef->webViewGeneration) {
+                            if (stateRef->isWindowMinimized) {
+                                stateRef->isWebViewSuspended = true;
+                            } else {
+                                wv3->Resume();
+                                stateRef->isWebViewSuspended = false;
+                            }
+                        }
+                        return S_OK;
+                    }
+                ).Get()
+            );
+        }
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+    } else {
+#ifdef __ICoreWebView2_19_INTERFACE_DEFINED__
+        ComPtr<ICoreWebView2_19> wv19;
+        if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&wv19))) && wv19) {
+            wv19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+#endif
+    }
+}
+
+void handleRestoreFromMinimize() {
+    if (!gState) return;
+    bool wasMinimized = gState->isWindowMinimized;
+    gState->isWindowMinimized = false;
+    if (wasMinimized && gState->webview) {
+        if (gState->isWebViewSuspended) {
+            ComPtr<ICoreWebView2_3> wv3;
+            if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&wv3))) && wv3) {
+                wv3->Resume();
+            }
+            gState->isWebViewSuspended = false;
+        } else {
+#ifdef __ICoreWebView2_19_INTERFACE_DEFINED__
+            ComPtr<ICoreWebView2_19> wv19;
+            if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&wv19))) && wv19) {
+                wv19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+#endif
+        }
+    }
+    bool errorVisible = gState->errorOverlayHwnd && IsWindowVisible(gState->errorOverlayHwnd);
+    if (gState->controller && gState->splashDismissed && !errorVisible) {
+        gState->controller->put_IsVisible(TRUE);
+    }
+    resizeWebView();
+}
+
+void retryNavigationNow(HWND hwnd) {
+    if (!gState) return;
+    KillTimer(hwnd, kErrorRetryTimerId);
+    if (gState->errorStatusHwnd) {
+        SetWindowTextW(gState->errorStatusHwnd, L"Retrying...");
+    }
+    if (gState->needsWebViewRecreation) {
+        gState->needsWebViewRecreation = false;
+        gState->crashRecoveryCount = 0;
+        hideErrorOverlay();
+        teardownMainWebView();
+        initWebView2(hwnd);
+        return;
+    }
+    if (gState->webview) {
+        gState->webview->Navigate(gState->lastFailedUrl.c_str());
+    }
 }
 
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -840,19 +1373,52 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_SIZE:
+            if (wParam == SIZE_MINIMIZED) {
+                handleMinimizeTrim();
+            } else if (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) {
+                handleRestoreFromMinimize();
+            } else {
+                resizeWebView();
+            }
+            return 0;
+        case WM_MOVE:
+        case WM_MOVING:
+            if (gState && gState->controller) {
+                gState->controller->NotifyParentWindowPositionChanged();
+            }
+            return 0;
+        case WM_DPICHANGED: {
+            UINT newDpi = HIWORD(wParam);
+            updateWindowIconsForDpi(hwnd, newDpi);
+            updateUiFontsForDpi(hwnd);
+            const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+            if (suggested && gState && !gState->isBorderlessFullscreen) {
+                SetWindowPos(
+                    hwnd,
+                    nullptr,
+                    suggested->left,
+                    suggested->top,
+                    suggested->right - suggested->left,
+                    suggested->bottom - suggested->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE
+                );
+            }
             resizeWebView();
             return 0;
+        }
         case WM_COMMAND:
-            if (LOWORD(wParam) == kRetryButtonId && gState && gState->webview) {
-                KillTimer(hwnd, kErrorRetryTimerId);
-                gState->webview->Navigate(gState->lastFailedUrl.c_str());
+            if (LOWORD(wParam) == kRetryButtonId) {
+                retryNavigationNow(hwnd);
                 return 0;
             }
             break;
         case WM_TIMER:
-            if (wParam == kErrorRetryTimerId && gState && gState->webview) {
-                KillTimer(hwnd, kErrorRetryTimerId);
-                gState->webview->Navigate(gState->lastFailedUrl.c_str());
+            if (wParam == kErrorRetryTimerId) {
+                retryNavigationNow(hwnd);
+                return 0;
+            }
+            if (wParam == kSplashTimeoutTimerId) {
+                dismissSplash();
                 return 0;
             }
             if (wParam == kUpdateInitialTimerId) {
@@ -879,15 +1445,20 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             pushUpdateBannerIfReady();
             return 0;
         case WM_CLOSE:
-            triggerDeferredUpdateIfArmed();
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd, kErrorRetryTimerId);
+            KillTimer(hwnd, kSplashTimeoutTimerId);
             KillTimer(hwnd, kUpdateInitialTimerId);
             KillTimer(hwnd, kUpdatePeriodicTimerId);
-            triggerDeferredUpdateIfArmed();
             stopUpdateThreadSafely();
+            triggerDeferredUpdateIfArmed();
+            teardownMainWebView();
+            if (gState && gState->splashBitmap) {
+                DeleteObject(gState->splashBitmap);
+                gState->splashBitmap = nullptr;
+            }
             PostQuitMessage(0);
             return 0;
         default:
@@ -917,15 +1488,45 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         LocalFree(argv);
     }
 
+    cinejoy::win_updater::pruneLeftoverUpdateArtifacts(CINEJOY_VERSION);
+
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     gState = std::make_shared<AppState>();
+    gState->darkBrush = CreateSolidBrush(RGB(5, 5, 5));
+    gState->accentBrush = CreateSolidBrush(RGB(149, 255, 80));
+
+    UINT initialDpi = 96u;
+    HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    static auto pGetDpiForSystem = reinterpret_cast<UINT(WINAPI*)(void)>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem")
+    );
+    if (pGetDpiForSystem) {
+        UINT sysDpi = pGetDpiForSystem();
+        if (sysDpi > 0) {
+            initialDpi = sysDpi;
+        }
+    }
+
+    gState->classBigIcon = loadAppIconForSize(
+        hInstance,
+        getSystemMetricForDpiSafe(SM_CXICON, initialDpi),
+        getSystemMetricForDpiSafe(SM_CYICON, initialDpi)
+    );
+    gState->classSmallIcon = loadAppIconForSize(
+        hInstance,
+        getSystemMetricForDpiSafe(SM_CXSMICON, initialDpi),
+        getSystemMetricForDpiSafe(SM_CYSMICON, initialDpi)
+    );
+    decodeSplashLogoPng(hInstance, gState->splashBitmap, gState->splashImgW, gState->splashImgH);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wndProc;
     wc.hInstance = hInstance;
+    wc.hIcon = gState->classBigIcon;
+    wc.hIconSm = gState->classSmallIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(5, 5, 5));
+    wc.hbrBackground = gState->darkBrush;
     wc.lpszClassName = kWindowClassName;
     RegisterClassExW(&wc);
 
@@ -933,8 +1534,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     popupWc.cbSize = sizeof(popupWc);
     popupWc.lpfnWndProc = popupWndProc;
     popupWc.hInstance = hInstance;
+    popupWc.hIcon = gState->classBigIcon;
+    popupWc.hIconSm = gState->classSmallIcon;
     popupWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    popupWc.hbrBackground = CreateSolidBrush(RGB(5, 5, 5));
+    popupWc.hbrBackground = gState->darkBrush;
     popupWc.lpszClassName = kPopupClassName;
     RegisterClassExW(&popupWc);
 
@@ -943,11 +1546,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     overlayWc.lpfnWndProc = errorOverlayWndProc;
     overlayWc.hInstance = hInstance;
     overlayWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    overlayWc.hbrBackground = CreateSolidBrush(RGB(5, 5, 5));
+    overlayWc.hbrBackground = gState->darkBrush;
     overlayWc.lpszClassName = kErrorOverlayClassName;
     RegisterClassExW(&overlayWc);
 
-    HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    WNDCLASSEXW splashWc{};
+    splashWc.cbSize = sizeof(splashWc);
+    splashWc.lpfnWndProc = splashWndProc;
+    splashWc.hInstance = hInstance;
+    splashWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    splashWc.hbrBackground = gState->darkBrush;
+    splashWc.lpszClassName = kSplashClassName;
+    RegisterClassExW(&splashWc);
+
     MONITORINFO mi{sizeof(MONITORINFO)};
     int x = 80;
     int y = 60;
@@ -977,19 +1588,45 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         nullptr
     );
     if (!hwnd) {
+        if (gState->splashBitmap) DeleteObject(gState->splashBitmap);
+        if (gState->hBigIcon) DestroyIcon(gState->hBigIcon);
+        if (gState->hSmallIcon) DestroyIcon(gState->hSmallIcon);
+        if (gState->classBigIcon) DestroyIcon(gState->classBigIcon);
+        if (gState->classSmallIcon) DestroyIcon(gState->classSmallIcon);
+        if (gState->accentBrush) DeleteObject(gState->accentBrush);
+        if (gState->darkBrush) DeleteObject(gState->darkBrush);
         gState.reset();
         CoUninitialize();
         return 1;
     }
 
     applyDarkTitlebar(hwnd);
+    updateWindowIconsForDpi(hwnd, getWindowDpiSafe(hwnd));
     gState->hwnd = hwnd;
     gState->savedPlacement.rcNormalPosition = RECT{x, y, x + w, y + h};
     gState->savedPlacement.showCmd = SW_SHOWNORMAL;
 
+    RECT splashRc{};
+    GetClientRect(hwnd, &splashRc);
+    gState->splashHwnd = CreateWindowExW(
+        0,
+        kSplashClassName,
+        L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        0,
+        0,
+        splashRc.right - splashRc.left,
+        splashRc.bottom - splashRc.top,
+        hwnd,
+        nullptr,
+        hInstance,
+        nullptr
+    );
+
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
 
+    SetTimer(hwnd, kSplashTimeoutTimerId, kSplashTimeoutMs, nullptr);
     initWebView2(hwnd);
 
     SetTimer(hwnd, kUpdateInitialTimerId, cinejoy::updater::kUpdateInitialCheckDelayMs, nullptr);
@@ -1002,12 +1639,23 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
 
     stopUpdateThreadSafely();
+    teardownMainWebView();
+    UnregisterClassW(kSplashClassName, hInstance);
+    UnregisterClassW(kErrorOverlayClassName, hInstance);
+    UnregisterClassW(kPopupClassName, hInstance);
+    UnregisterClassW(kWindowClassName, hInstance);
     if (gState) {
-        gState->webview.Reset();
-        gState->controller.Reset();
-        gState->env.Reset();
-        gState.reset();
+        if (gState->splashBitmap) DeleteObject(gState->splashBitmap);
+        if (gState->hBigIcon) DestroyIcon(gState->hBigIcon);
+        if (gState->hSmallIcon) DestroyIcon(gState->hSmallIcon);
+        if (gState->classBigIcon) DestroyIcon(gState->classBigIcon);
+        if (gState->classSmallIcon) DestroyIcon(gState->classSmallIcon);
+        if (gState->titleFont) DeleteObject(gState->titleFont);
+        if (gState->bodyFont) DeleteObject(gState->bodyFont);
+        if (gState->accentBrush) DeleteObject(gState->accentBrush);
+        if (gState->darkBrush) DeleteObject(gState->darkBrush);
     }
+    gState.reset();
     CoUninitialize();
     return static_cast<int>(msg.wParam);
 }

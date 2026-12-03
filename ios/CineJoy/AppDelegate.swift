@@ -9,10 +9,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         CrashGuard.install()
+        URLCache.shared = URLCache(
+            memoryCapacity: 4 * 1024 * 1024,
+            diskCapacity: 24 * 1024 * 1024,
+            diskPath: nil
+        )
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
-            try session.setActive(true)
         } catch {
         }
         return true

@@ -8,85 +8,6 @@ import java.util.Locale
 
 object AdBlockerFilter {
 
-    private val blockedHosts: HashSet<String> = hashSetOf(
-        "a.wing.st",
-        "plausible.io",
-        "doubleclick.net",
-        "googlesyndication.com",
-        "googleadservices.com",
-        "google-analytics.com",
-        "googletagmanager.com",
-        "googletagservices.com",
-        "adservice.google.com",
-        "adnxs.com",
-        "adsrvr.org",
-        "amazon-adsystem.com",
-        "criteo.com",
-        "criteo.net",
-        "taboola.com",
-        "outbrain.com",
-        "mgid.com",
-        "revcontent.com",
-        "rubiconproject.com",
-        "pubmatic.com",
-        "openx.net",
-        "casalemedia.com",
-        "smartadserver.com",
-        "popads.net",
-        "popcash.net",
-        "propellerads.com",
-        "propellerclick.com",
-        "exoclick.com",
-        "exosrv.com",
-        "juicyads.com",
-        "trafficjunky.com",
-        "trafficstars.com",
-        "adsterra.com",
-        "highperformanceformat.com",
-        "highcpmgate.com",
-        "profitablegatecpm.com",
-        "effectivegatecpm.com",
-        "topcreativeformat.com",
-        "acscdn.com",
-        "onclickalgo.com",
-        "onclickmax.com",
-        "onclkds.com",
-        "adcash.com",
-        "admaven.com",
-        "hilltopads.net",
-        "clickadu.com",
-        "monetag.com",
-        "alwingulla.com",
-        "dolohen.com",
-        "histats.com",
-        "mc.yandex.ru",
-        "connect.facebook.net",
-        "hotjar.com",
-        "clarity.ms",
-        "sentry.io",
-        "mixpanel.com",
-        "segment.io",
-        "amplitude.com",
-        "scorecardresearch.com",
-        "quantserve.com",
-        "chartbeat.com"
-    )
-
-    private val blockedPathFragments = arrayOf(
-        "/pagead/",
-        "/popunder",
-        "/adserver/",
-        "popads.js"
-    )
-
-    private val mediaExtensions = arrayOf(
-        ".m3u8",
-        ".mp4",
-        ".ts",
-        ".vtt",
-        ".srt"
-    )
-
     fun isCineJoyHost(host: String?): Boolean {
         if (host.isNullOrBlank()) {
             return false
@@ -101,6 +22,9 @@ object AdBlockerFilter {
 
     fun isCineJoyHttpsUrl(rawUrl: String?): Boolean {
         val parsed = parseJavaUri(rawUrl) ?: return false
+        if (!parsed.rawUserInfo.isNullOrEmpty()) {
+            return false
+        }
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
         return scheme == "https" && isCineJoyHost(parsed.host)
     }
@@ -113,10 +37,16 @@ object AdBlockerFilter {
         if (trimmed == "about:blank") {
             return true
         }
+        if (!isMainFrame && trimmed == "about:srcdoc") {
+            return true
+        }
         val parsed = parseJavaUri(trimmed) ?: return false
+        if (!parsed.rawUserInfo.isNullOrEmpty()) {
+            return false
+        }
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
         val host = parsed.host ?: return false
-        if (isBlockedTarget(host, parsed.rawPath, trimmed)) {
+        if (isBlockedUrl(trimmed)) {
             return false
         }
         if (isMainFrame) {
@@ -127,48 +57,22 @@ object AdBlockerFilter {
 
     fun isAllowedMediaUrl(rawUrl: String?): Boolean {
         val parsed = parseJavaUri(rawUrl) ?: return false
+        if (!parsed.rawUserInfo.isNullOrEmpty()) {
+            return false
+        }
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
         if (scheme != "https") {
             return false
         }
         val host = parsed.host ?: return false
-        return !isBlockedTarget(host, parsed.rawPath, rawUrl)
+        return host.isNotBlank() && !isBlockedUrl(rawUrl)
     }
 
     fun isBlockedUrl(rawUrl: String?): Boolean {
-        val parsed = parseJavaUri(rawUrl) ?: return false
-        val host = parsed.host ?: return false
-        return isBlockedTarget(host, parsed.rawPath, rawUrl)
+        return false
     }
 
     fun isBlocked(uri: Uri?): Boolean {
-        if (uri == null) {
-            return false
-        }
-        val host = uri.host ?: return false
-        return isBlockedTarget(host, uri.path, uri.toString())
-    }
-
-    private fun isBlockedTarget(rawHost: String, rawPath: String?, rawFullUrl: String?): Boolean {
-        val host = rawHost.lowercase(Locale.US)
-        if (isAllowedServiceHost(host)) {
-            return false
-        }
-        val path = (rawPath ?: "").lowercase(Locale.US)
-        for (ext in mediaExtensions) {
-            if (path.endsWith(ext)) {
-                return false
-            }
-        }
-        if (matchesBlockedDomain(host)) {
-            return true
-        }
-        val fullTarget = (rawFullUrl ?: "").lowercase(Locale.US)
-        for (fragment in blockedPathFragments) {
-            if (fullTarget.contains(fragment)) {
-                return true
-            }
-        }
         return false
     }
 
@@ -189,20 +93,5 @@ object AdBlockerFilter {
             "utf-8",
             ByteArrayInputStream(ByteArray(0))
         )
-    }
-
-    private fun matchesBlockedDomain(host: String): Boolean {
-        var current = host
-        while (current.isNotEmpty()) {
-            if (blockedHosts.contains(current)) {
-                return true
-            }
-            val dotIndex = current.indexOf('.')
-            if (dotIndex < 0) {
-                break
-            }
-            current = current.substring(dotIndex + 1)
-        }
-        return false
     }
 }

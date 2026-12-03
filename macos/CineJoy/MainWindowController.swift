@@ -17,11 +17,13 @@ private final class WeakMacScriptHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-private final class MacPopupWindowController: NSWindowController, WKNavigationDelegate, WKUIDelegate {
+private final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let popupWebView: WKWebView
+    var onClose: (() -> Void)?
 
     init(configuration: WKWebViewConfiguration) {
         let popup = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 640), configuration: configuration)
+        popup.allowsLinkPreview = false
         self.popupWebView = popup
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
@@ -32,9 +34,11 @@ private final class MacPopupWindowController: NSWindowController, WKNavigationDe
         win.appearance = NSAppearance(named: .darkAqua)
         win.title = "CineJoy"
         win.backgroundColor = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
+        win.isReleasedWhenClosed = false
         win.contentView = popup
         win.center()
         super.init(window: win)
+        win.delegate = self
         popup.navigationDelegate = self
         popup.uiDelegate = self
     }
@@ -43,12 +47,21 @@ private final class MacPopupWindowController: NSWindowController, WKNavigationDe
         fatalError("init(coder:) has not been implemented")
     }
 
+    func windowWillClose(_ notification: Notification) {
+        popupWebView.stopLoading()
+        popupWebView.navigationDelegate = nil
+        popupWebView.uiDelegate = nil
+        onClose?()
+        onClose = nil
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: true) {
+        let isMain = navigationAction.targetFrame?.isMainFrame ?? true
+        if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
@@ -64,9 +77,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     private static let homeURL = URL(string: "https://cinejoy.pk")!
     private static let lastUrlKey = "cinejoy_mac_last_url"
+    private static let maxCrashRecoveries = 3
+    private static let crashWindowSeconds: TimeInterval = 30.0
+    private static let splashTimeoutSeconds: TimeInterval = 3.5
 
     private let updater: GitHubUpdater
     private var webView: WKWebView!
+    private var splashOverlay: NSView?
+    private var splashTimeoutTimer: Timer?
+    private var splashDismissed = false
     private var errorOverlay: NSView?
     private var errorMessageLabel: NSTextField?
     private var errorStatusLabel: NSTextField?
@@ -74,6 +93,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var updateInitialTimer: Timer?
     private var updatePeriodicTimer: Timer?
     private var failedAttempts = 0
+    private var crashRecoveryCount = 0
+    private var crashWindowStart: TimeInterval = 0
     private var lastFailedURL: URL = MainWindowController.homeURL
     private var pendingUpdateBannerJSON: String?
     private var pendingUpdateBannerVersion: String?
@@ -113,6 +134,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     deinit {
+        splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
         updateInitialTimer?.invalidate()
         updatePeriodicTimer?.invalidate()
@@ -124,6 +146,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func reloadWebView() {
+        if errorOverlay != nil {
+            handleManualRetry()
+            return
+        }
         if let url = webView.url, AdBlockerRules.isCineJoyHttpsURL(url) {
             webView.reload()
         } else {
@@ -133,6 +159,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     func toggleFullscreen() {
         window?.toggleFullScreen(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        splashTimeoutTimer?.invalidate()
+        splashTimeoutTimer = nil
+        errorRetryTimer?.invalidate()
+        errorRetryTimer = nil
+        updateInitialTimer?.invalidate()
+        updateInitialTimer = nil
+        updatePeriodicTimer?.invalidate()
+        updatePeriodicTimer = nil
+        activePopup?.close()
+        activePopup = nil
+        webView.closeAllMediaPresentations(completionHandler: nil)
+        webView.stopLoading()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        webView.requestMediaPlaybackState { [weak self] state in
+            guard let self = self, self.window?.isMiniaturized == true else { return }
+            if state == .none || state == .paused {
+                self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            }
+        }
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
     }
 
     private func dynamicMacSafariApplicationName() -> String {
@@ -176,9 +230,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         wk.navigationDelegate = self
         wk.uiDelegate = self
         wk.allowsBackForwardNavigationGestures = true
+        wk.allowsLinkPreview = false
+        wk.allowsMagnification = false
         wk.setValue(false, forKey: "drawsBackground")
         rootView.addSubview(wk)
         webView = wk
+
+        attachBrandedSplashOverlay(in: rootView)
 
         AdBlockerRules.compileContentRuleList { [weak self] ruleList in
             guard let self = self, let list = ruleList else { return }
@@ -187,6 +245,71 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         let initialURL = loadSavedURL()
         webView.load(URLRequest(url: initialURL))
+    }
+
+    private func attachBrandedSplashOverlay(in rootView: NSView) {
+        let overlay = NSView(frame: rootView.bounds)
+        overlay.autoresizingMask = [.width, .height]
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0).cgColor
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 18
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let logoView = NSImageView()
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        logoView.imageScaling = .scaleProportionallyUpOrDown
+        logoView.image = NSImage(named: NSImage.Name("SplashLogo")) ?? NSApp.applicationIconImage
+        NSLayoutConstraint.activate([
+            logoView.widthAnchor.constraint(equalToConstant: 136),
+            logoView.heightAnchor.constraint(equalToConstant: 144)
+        ])
+
+        let accentBar = NSView()
+        accentBar.translatesAutoresizingMaskIntoConstraints = false
+        accentBar.wantsLayer = true
+        accentBar.layer?.backgroundColor = NSColor(red: 149.0 / 255.0, green: 1.0, blue: 80.0 / 255.0, alpha: 1.0).cgColor
+        accentBar.layer?.cornerRadius = 1.5
+        NSLayoutConstraint.activate([
+            accentBar.widthAnchor.constraint(equalToConstant: 96),
+            accentBar.heightAnchor.constraint(equalToConstant: 3)
+        ])
+
+        stack.addArrangedSubview(logoView)
+        stack.addArrangedSubview(accentBar)
+        overlay.addSubview(stack)
+        rootView.addSubview(overlay)
+
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
+        ])
+
+        splashOverlay = overlay
+        splashTimeoutTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.splashTimeoutSeconds, repeats: false) { [weak self] _ in
+            self?.dismissSplash()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        splashTimeoutTimer = timer
+    }
+
+    private func dismissSplash() {
+        splashTimeoutTimer?.invalidate()
+        splashTimeoutTimer = nil
+        guard !splashDismissed else { return }
+        splashDismissed = true
+        guard let overlay = splashOverlay else { return }
+        splashOverlay = nil
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.20
+            overlay.animator().alphaValue = 0.0
+        }, completionHandler: {
+            overlay.removeFromSuperview()
+        })
     }
 
     private func scheduleUpdateChecks() {
@@ -260,6 +383,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
         switch msgType {
         case "contentReady":
+            dismissSplash()
             pushUpdateBannerIfReady()
         case "routeChanged":
             if let urlStr = dict["url"] as? String, let url = URL(string: urlStr) {
@@ -268,6 +392,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             pushUpdateBannerIfReady()
         case "applyUpdateNow":
             if updater.launchStagedUpdater(relaunch: true) {
+                webView.closeAllMediaPresentations(completionHandler: nil)
+                webView.stopLoading()
                 NSApp.terminate(nil)
             } else if let releaseURL = updater.stagedUpdate?.releaseURL {
                 NSWorkspace.shared.open(releaseURL)
@@ -309,9 +435,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
            !AdBlockerRules.isAllowedNavigationURL(url, isMainFrame: true) {
             return nil
         }
+        activePopup?.close()
+        activePopup = nil
         let popupConfig = configuration
         popupConfig.userContentController = WKUserContentController()
         let popup = MacPopupWindowController(configuration: popupConfig)
+        popup.onClose = { [weak self, weak popup] in
+            if let self = self, self.activePopup === popup {
+                self.activePopup = nil
+            }
+        }
         activePopup = popup
         popup.showWindow(nil)
         return popup.popupWebView
@@ -324,8 +457,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        dismissSplash()
         hideErrorOverlay()
         failedAttempts = 0
+        crashRecoveryCount = 0
         saveLastURL(webView.url)
         pushUpdateBannerIfReady()
     }
@@ -339,6 +474,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - crashWindowStart > Self.crashWindowSeconds {
+            crashWindowStart = now
+            crashRecoveryCount = 0
+        }
+        crashRecoveryCount += 1
+        if crashRecoveryCount > Self.maxCrashRecoveries {
+            lastFailedURL = Self.homeURL
+            dismissSplash()
+            showErrorOverlay(message: "The page renderer stopped repeatedly. Press Retry Now to reload.")
+            return
+        }
         webView.load(URLRequest(url: loadSavedURL()))
     }
 
@@ -350,6 +497,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         if nsError.domain == "WebKitErrorDomain" && (nsError.code == 101 || nsError.code == 102 || nsError.code == 104) {
             return
         }
+        dismissSplash()
         let target = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url ?? Self.homeURL
         lastFailedURL = AdBlockerRules.isCineJoyHttpsURL(target) ? target : Self.homeURL
         showErrorOverlay(message: error.localizedDescription)
@@ -370,7 +518,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             stack.translatesAutoresizingMaskIntoConstraints = false
 
             let title = NSTextField(labelWithString: "CineJoy Connection Issue")
-            title.textColor = NSColor(red: 1.0, green: 214.0 / 255.0, blue: 10.0 / 255.0, alpha: 1.0)
+            title.textColor = NSColor(red: 149.0 / 255.0, green: 1.0, blue: 80.0 / 255.0, alpha: 1.0)
             title.font = NSFont.boldSystemFont(ofSize: 22)
 
             let msg = NSTextField(labelWithString: message)
@@ -426,6 +574,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     @objc private func handleManualRetry() {
         errorRetryTimer?.invalidate()
         errorRetryTimer = nil
+        errorStatusLabel?.stringValue = "Retrying..."
+        crashRecoveryCount = 0
         webView.load(URLRequest(url: lastFailedURL))
     }
 }

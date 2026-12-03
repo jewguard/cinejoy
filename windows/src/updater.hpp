@@ -7,9 +7,11 @@
 #include <shlobj.h>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <functional>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,118 @@ struct StagedUpdate {
     std::wstring releaseUrl;
     std::wstring stagedExePath;
     std::string bannerJson;
+};
+
+struct UpdateCancelContext {
+    std::mutex sessionMutex;
+    std::atomic<bool> shuttingDown{false};
+    HINTERNET activeSession = nullptr;
+    HINTERNET activeConnect = nullptr;
+    HINTERNET activeRequest = nullptr;
+
+    HINTERNET ensureSession(const std::wstring& userAgent) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (shuttingDown.load()) {
+            return nullptr;
+        }
+        if (activeSession == nullptr) {
+            HINTERNET hSess = WinHttpOpen(
+                userAgent.c_str(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                WINHTTP_NO_PROXY_NAME,
+                WINHTTP_NO_PROXY_BYPASS,
+                0
+            );
+            if (hSess == nullptr) {
+                return nullptr;
+            }
+            DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            WinHttpSetOption(hSess, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+#if defined(WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) && defined(WINHTTP_PROTOCOL_FLAG_HTTP2)
+            DWORD http2Flags = WINHTTP_PROTOCOL_FLAG_HTTP2;
+            WinHttpSetOption(hSess, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2Flags, sizeof(http2Flags));
+#endif
+            WinHttpSetTimeouts(hSess, 12000, 12000, 15000, 30000);
+            activeSession = hSess;
+        }
+        return activeSession;
+    }
+
+    bool openConnectAndRequest(
+        const std::wstring& host,
+        INTERNET_PORT port,
+        const std::wstring& path,
+        HINTERNET& outConnect,
+        HINTERNET& outRequest
+    ) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (shuttingDown.load() || activeSession == nullptr) {
+            return false;
+        }
+        HINTERNET hConnect = WinHttpConnect(activeSession, host.c_str(), port, 0);
+        if (hConnect == nullptr) {
+            return false;
+        }
+        HINTERNET hRequest = WinHttpOpenRequest(
+            hConnect,
+            L"GET",
+            path.c_str(),
+            nullptr,
+            WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES,
+            WINHTTP_FLAG_SECURE
+        );
+        if (hRequest == nullptr) {
+            WinHttpCloseHandle(hConnect);
+            return false;
+        }
+        activeConnect = hConnect;
+        activeRequest = hRequest;
+        outConnect = hConnect;
+        outRequest = hRequest;
+        return true;
+    }
+
+    void closeConnectAndRequest(HINTERNET expectedConnect, HINTERNET expectedRequest) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (expectedRequest != nullptr && activeRequest == expectedRequest) {
+            WinHttpCloseHandle(activeRequest);
+            activeRequest = nullptr;
+        }
+        if (expectedConnect != nullptr && activeConnect == expectedConnect) {
+            WinHttpCloseHandle(activeConnect);
+            activeConnect = nullptr;
+        }
+    }
+
+    void cancelAndShutdown() {
+        shuttingDown.store(true);
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (activeRequest != nullptr) {
+            WinHttpCloseHandle(activeRequest);
+            activeRequest = nullptr;
+        }
+        if (activeConnect != nullptr) {
+            WinHttpCloseHandle(activeConnect);
+            activeConnect = nullptr;
+        }
+    }
+
+    void closeSessionAfterJoin() {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (activeRequest != nullptr) {
+            WinHttpCloseHandle(activeRequest);
+            activeRequest = nullptr;
+        }
+        if (activeConnect != nullptr) {
+            WinHttpCloseHandle(activeConnect);
+            activeConnect = nullptr;
+        }
+        if (activeSession != nullptr) {
+            WinHttpCloseHandle(activeSession);
+            activeSession = nullptr;
+        }
+    }
 };
 
 inline std::wstring utf8ToWide(std::string_view input) {
@@ -160,7 +274,7 @@ inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexO
         return false;
     }
 
-    std::vector<BYTE> buf(32 * 1024);
+    std::vector<BYTE> buf(128 * 1024);
     DWORD bytesRead = 0;
     bool ok = true;
     while (ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr) && bytesRead > 0) {
@@ -188,98 +302,192 @@ inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexO
     return ok;
 }
 
+inline std::optional<uint64_t> parseUnsignedDecimalWide(const wchar_t* s) {
+    if (!s || *s == L'\0') {
+        return std::nullopt;
+    }
+    uint64_t val = 0;
+    for (const wchar_t* p = s; *p != L'\0'; p++) {
+        if (*p < L'0' || *p > L'9') {
+            return std::nullopt;
+        }
+        uint64_t digit = static_cast<uint64_t>(*p - L'0');
+        if (val > (UINT64_MAX - digit) / 10ULL) {
+            return std::nullopt;
+        }
+        val = val * 10ULL + digit;
+    }
+    return val;
+}
+
+inline std::pair<std::string, std::string> readStoredReleaseEtag(const std::filesystem::path& updatesDir) {
+    std::filesystem::path etagFile = updatesDir / L"release.etag";
+    if (!isRegularFileNoReparse(etagFile)) {
+        return {};
+    }
+    std::ifstream in(etagFile, std::ios::in | std::ios::binary);
+    if (!in.is_open()) {
+        return {};
+    }
+    std::string ver;
+    std::string etag;
+    std::getline(in, ver);
+    std::getline(in, etag);
+    return {updater::trimWhitespace(ver), updater::trimWhitespace(etag)};
+}
+
+inline void writeStoredReleaseEtag(
+    const std::filesystem::path& updatesDir,
+    const std::string& version,
+    const std::string& etag
+) {
+    if (version.empty() || etag.empty() || isReparsePoint(updatesDir)) {
+        return;
+    }
+    std::filesystem::path etagFile = updatesDir / L"release.etag";
+    std::ofstream out(etagFile, std::ios::out | std::ios::trunc | std::ios::binary);
+    if (out.is_open()) {
+        out << version << "\n" << etag << "\n";
+    }
+}
+
+inline void pruneLeftoverUpdateArtifacts(const std::string& currentVersion) {
+    std::error_code ec;
+    wchar_t selfBuf[MAX_PATH] = {};
+    DWORD selfLen = GetModuleFileNameW(nullptr, selfBuf, MAX_PATH);
+    if (selfLen > 0 && selfLen < MAX_PATH) {
+        std::wstring selfW(selfBuf, selfLen);
+        std::filesystem::remove(std::filesystem::path(selfW + L".old"), ec);
+        std::filesystem::remove(std::filesystem::path(selfW + L".new"), ec);
+    }
+
+    std::filesystem::path updatesDir = getUpdatesRootDir();
+    if (isReparsePoint(updatesDir)) {
+        return;
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(updatesDir, ec)) {
+        if (ec) break;
+        std::wstring fname = entry.path().filename().wstring();
+        std::string utf8Name = wideToUtf8(fname);
+        if (utf8Name == "release.etag") {
+            continue;
+        }
+        if (utf8Name.size() > 4 && utf8Name.compare(utf8Name.size() - 4, 4, ".tmp") == 0) {
+            std::filesystem::remove(entry.path(), ec);
+            continue;
+        }
+        if (utf8Name.rfind("cinejoy-v", 0) == 0 && updater::hasExeExtensionCaseInsensitive(utf8Name)) {
+            std::string ver = utf8Name.substr(9, utf8Name.size() - 13);
+            std::string tag = "v" + ver;
+            if (!updater::isNewerVersion(tag, currentVersion)) {
+                std::filesystem::remove(entry.path(), ec);
+            }
+        }
+    }
+}
+
 inline bool winHttpFetchWithValidatedRedirects(
     const std::string& initialUrl,
     bool allowApiHost,
     size_t maxBytes,
     const std::wstring& userAgent,
     const std::wstring& acceptHeader,
-    std::atomic<bool>* shuttingDown,
-    std::atomic<HINTERNET>* activeSessionSlot,
+    const std::wstring& ifNoneMatch,
+    UpdateCancelContext* cancelCtx,
     std::string* outMemory,
     const std::wstring* outFilePath,
-    std::string* outSha256Hex
+    std::string* outSha256Hex,
+    bool* outNotModified = nullptr,
+    std::string* outEtag = nullptr
 ) {
-    if (shuttingDown && shuttingDown->load()) {
+    if (outNotModified != nullptr) {
+        *outNotModified = false;
+    }
+    if (outEtag != nullptr) {
+        outEtag->clear();
+    }
+    if (!cancelCtx || cancelCtx->shuttingDown.load()) {
         return false;
     }
-    HINTERNET hSession = WinHttpOpen(
-        userAgent.c_str(),
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0
-    );
+    HINTERNET hSession = cancelCtx->ensureSession(userAgent);
     if (!hSession) {
         return false;
     }
-    if (activeSessionSlot) {
-        activeSessionSlot->store(hSession);
-    }
-
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-    WinHttpSetTimeouts(hSession, 12000, 12000, 15000, 30000);
 
     std::string currentUrl = initialUrl;
-    bool success = false;
 
     for (int hop = 0; hop < 6; hop++) {
-        if (shuttingDown && shuttingDown->load()) {
-            break;
+        if (cancelCtx->shuttingDown.load()) {
+            return false;
         }
         adblock::ParsedUrlParts parts;
-        if (!adblock::parseUrlParts(currentUrl, parts) || parts.scheme != "https") {
-            break;
+        if (!adblock::parseUrlParts(currentUrl, parts) || parts.scheme != "https" || parts.hasUserInfo) {
+            return false;
         }
         bool hostAllowed = updater::isAllowedDownloadUrl(currentUrl) ||
             (allowApiHost && hop == 0 && parts.host == "api.github.com");
         if (!hostAllowed) {
-            break;
+            return false;
         }
 
         std::wstring wUrl = utf8ToWide(currentUrl);
         URL_COMPONENTS uc{};
         uc.dwStructSize = sizeof(uc);
+        wchar_t userBuf[128] = {};
+        wchar_t passBuf[128] = {};
         wchar_t hostBuf[256] = {};
-        wchar_t pathBuf[2048] = {};
+        wchar_t pathBuf[4096] = {};
+        uc.lpszUserName = userBuf;
+        uc.dwUserNameLength = static_cast<DWORD>(std::size(userBuf));
+        uc.lpszPassword = passBuf;
+        uc.dwPasswordLength = static_cast<DWORD>(std::size(passBuf));
         uc.lpszHostName = hostBuf;
         uc.dwHostNameLength = static_cast<DWORD>(std::size(hostBuf));
         uc.lpszUrlPath = pathBuf;
         uc.dwUrlPathLength = static_cast<DWORD>(std::size(pathBuf));
         if (!WinHttpCrackUrl(wUrl.c_str(), 0, 0, &uc)) {
-            break;
+            return false;
+        }
+        if (uc.nScheme != INTERNET_SCHEME_HTTPS ||
+            uc.dwHostNameLength == 0 ||
+            uc.dwUserNameLength != 0 ||
+            uc.dwPasswordLength != 0) {
+            return false;
         }
 
-        HINTERNET hConnect = WinHttpConnect(hSession, uc.lpszHostName, uc.nPort, 0);
-        if (!hConnect) {
-            break;
+        std::wstring reqPath = (uc.dwUrlPathLength > 0) ? std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) : L"/";
+        HINTERNET hConnect = nullptr;
+        HINTERNET hRequest = nullptr;
+        if (!cancelCtx->openConnectAndRequest(
+                std::wstring(uc.lpszHostName, uc.dwHostNameLength),
+                uc.nPort,
+                reqPath,
+                hConnect,
+                hRequest)) {
+            return false;
         }
-        HINTERNET hRequest = WinHttpOpenRequest(
-            hConnect,
-            L"GET",
-            uc.lpszUrlPath,
-            nullptr,
-            WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES,
-            WINHTTP_FLAG_SECURE
-        );
-        if (!hRequest) {
-            WinHttpCloseHandle(hConnect);
-            break;
+
+        if (outSha256Hex == nullptr) {
+#ifdef WINHTTP_OPTION_DECOMPRESSION
+            DWORD decompFlags = WINHTTP_DECOMPRESSION_FLAG_ALL;
+            WinHttpSetOption(hRequest, WINHTTP_OPTION_DECOMPRESSION, &decompFlags, sizeof(decompFlags));
+#endif
         }
 
         if (!acceptHeader.empty()) {
             std::wstring hdr = L"Accept: " + acceptHeader + L"\r\n";
             WinHttpAddRequestHeaders(hRequest, hdr.c_str(), static_cast<DWORD>(hdr.size()), WINHTTP_ADDREQ_FLAG_ADD);
         }
+        if (hop == 0 && !ifNoneMatch.empty()) {
+            std::wstring etagHdr = L"If-None-Match: " + ifNoneMatch + L"\r\n";
+            WinHttpAddRequestHeaders(hRequest, etagHdr.c_str(), static_cast<DWORD>(etagHdr.size()), WINHTTP_ADDREQ_FLAG_ADD);
+        }
 
         BOOL sent = WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(hRequest, nullptr);
         if (!sent) {
-            WinHttpCloseHandle(hRequest);
-            WinHttpCloseHandle(hConnect);
-            break;
+            cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+            return false;
         }
 
         DWORD statusCode = 0;
@@ -293,42 +501,58 @@ inline bool winHttpFetchWithValidatedRedirects(
             WINHTTP_NO_HEADER_INDEX
         );
 
+        if (outEtag != nullptr) {
+            wchar_t etagBuf[256] = {};
+            DWORD etagLen = sizeof(etagBuf);
+            if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX, etagBuf, &etagLen, WINHTTP_NO_HEADER_INDEX)) {
+                *outEtag = updater::trimWhitespace(wideToUtf8(etagBuf));
+            }
+        }
+
+        if (statusCode == 304) {
+            if (outNotModified != nullptr) {
+                *outNotModified = true;
+            }
+            cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+            return true;
+        }
+
         if (statusCode >= 301 && statusCode <= 308) {
             DWORD locSize = 0;
             WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
             if (locSize == 0 || locSize > 8192) {
-                WinHttpCloseHandle(hRequest);
-                WinHttpCloseHandle(hConnect);
-                break;
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
             }
             std::wstring locBuf(locSize / sizeof(wchar_t), L'\0');
             if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, locBuf.data(), &locSize, WINHTTP_NO_HEADER_INDEX)) {
-                WinHttpCloseHandle(hRequest);
-                WinHttpCloseHandle(hConnect);
-                break;
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
             }
             while (!locBuf.empty() && locBuf.back() == L'\0') {
                 locBuf.pop_back();
             }
-            currentUrl = wideToUtf8(locBuf);
-            WinHttpCloseHandle(hRequest);
-            WinHttpCloseHandle(hConnect);
+            cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+            auto nextUrl = updater::resolveRedirectUrl(currentUrl, wideToUtf8(locBuf));
+            if (!nextUrl) {
+                return false;
+            }
+            currentUrl = std::move(*nextUrl);
             continue;
         }
 
         if (statusCode != 200) {
-            WinHttpCloseHandle(hRequest);
-            WinHttpCloseHandle(hConnect);
-            break;
+            cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+            return false;
         }
 
-        HANDLE hOutFile = INVALID_HANDLE_VALUE;
-        if (outFilePath != nullptr) {
-            hOutFile = CreateFileW(outFilePath->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (hOutFile == INVALID_HANDLE_VALUE) {
-                WinHttpCloseHandle(hRequest);
-                WinHttpCloseHandle(hConnect);
-                break;
+        wchar_t clBuf[64] = {};
+        DWORD clLen = sizeof(clBuf);
+        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clLen, WINHTTP_NO_HEADER_INDEX)) {
+            auto parsedLen = parseUnsignedDecimalWide(clBuf);
+            if (!parsedLen || *parsedLen > static_cast<uint64_t>(maxBytes)) {
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
             }
         }
 
@@ -339,21 +563,42 @@ inline bool winHttpFetchWithValidatedRedirects(
         if (outSha256Hex != nullptr) {
             DWORD objSize = 0;
             DWORD cb = 0;
-            if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
-                BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PBYTE>(&objSize), sizeof(DWORD), &cb, 0) == 0) {
-                hashObj.resize(objSize);
-                BCryptCreateHash(hAlg, &hHash, hashObj.data(), objSize, nullptr, 0, 0);
+            DWORD hashLen = 0;
+            if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0 ||
+                BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PBYTE>(&objSize), sizeof(DWORD), &cb, 0) != 0 ||
+                BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PBYTE>(&hashLen), sizeof(DWORD), &cb, 0) != 0 ||
+                hashLen != 32) {
+                if (hAlg != nullptr) BCryptCloseAlgorithmProvider(hAlg, 0);
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
+            }
+            hashObj.resize(objSize);
+            if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), objSize, nullptr, 0, 0) != 0 || hHash == nullptr) {
+                BCryptCloseAlgorithmProvider(hAlg, 0);
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
+            }
+        }
+
+        HANDLE hOutFile = INVALID_HANDLE_VALUE;
+        if (outFilePath != nullptr) {
+            hOutFile = CreateFileW(outFilePath->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hOutFile == INVALID_HANDLE_VALUE) {
+                if (hHash != nullptr) BCryptDestroyHash(hHash);
+                if (hAlg != nullptr) BCryptCloseAlgorithmProvider(hAlg, 0);
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
             }
         }
 
         if (outMemory != nullptr) {
             outMemory->clear();
         }
-        std::vector<char> chunk(32 * 1024);
+        std::vector<char> chunk(128 * 1024);
         size_t totalRead = 0;
         bool readOk = true;
         while (true) {
-            if (shuttingDown && shuttingDown->load()) {
+            if (cancelCtx->shuttingDown.load()) {
                 readOk = false;
                 break;
             }
@@ -414,42 +659,45 @@ inline bool winHttpFetchWithValidatedRedirects(
         if (hHash != nullptr) BCryptDestroyHash(hHash);
         if (hAlg != nullptr) BCryptCloseAlgorithmProvider(hAlg, 0);
 
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        success = readOk && totalRead > 0;
-        break;
+        cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+        return readOk && totalRead > 0;
     }
 
-    if (activeSessionSlot) {
-        HINTERNET expected = hSession;
-        if (activeSessionSlot->compare_exchange_strong(expected, nullptr)) {
-            WinHttpCloseHandle(hSession);
-        }
-    } else {
-        WinHttpCloseHandle(hSession);
-    }
-    return success;
+    return false;
 }
 
 inline std::optional<StagedUpdate> checkAndStageLatest(
     const std::string& currentVersion,
     const std::string& alreadyStagedVersion,
-    std::atomic<bool>* shuttingDown,
-    std::atomic<HINTERNET>* activeSessionSlot
+    UpdateCancelContext* cancelCtx
 ) {
     const std::wstring ua = utf8ToWide("CineJoy-Windows/" + currentVersion);
+    std::filesystem::path updatesDir = getUpdatesRootDir();
+    auto storedEtag = readStoredReleaseEtag(updatesDir);
+    std::wstring ifNoneMatchW;
+    if (storedEtag.first == currentVersion && !storedEtag.second.empty()) {
+        ifNoneMatchW = utf8ToWide(storedEtag.second);
+    }
+
     std::string releaseBody;
+    bool notModified = false;
+    std::string responseEtag;
     if (!winHttpFetchWithValidatedRedirects(
             "https://api.github.com/repos/jewguard/cinejoy/releases/latest",
             true,
             1024 * 1024,
             ua,
             L"application/vnd.github+json",
-            shuttingDown,
-            activeSessionSlot,
+            ifNoneMatchW,
+            cancelCtx,
             &releaseBody,
             nullptr,
-            nullptr)) {
+            nullptr,
+            &notModified,
+            &responseEtag)) {
+        return std::nullopt;
+    }
+    if (notModified) {
         return std::nullopt;
     }
 
@@ -459,7 +707,16 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         return std::nullopt;
     }
     auto tagName = updater::extractJsonStringField(releaseBody, "tag_name");
-    if (!tagName || !updater::shouldStageUpdate(*tagName, currentVersion, alreadyStagedVersion)) {
+    if (!tagName) {
+        return std::nullopt;
+    }
+    if (!updater::isNewerVersion(*tagName, currentVersion)) {
+        if (!responseEtag.empty()) {
+            writeStoredReleaseEtag(updatesDir, currentVersion, responseEtag);
+        }
+        return std::nullopt;
+    }
+    if (!updater::shouldStageUpdate(*tagName, currentVersion, alreadyStagedVersion)) {
         return std::nullopt;
     }
 
@@ -497,8 +754,8 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
             1024 * 1024,
             ua,
             L"text/plain",
-            shuttingDown,
-            activeSessionSlot,
+            L"",
+            cancelCtx,
             &sumsBody,
             nullptr,
             nullptr)) {
@@ -512,9 +769,9 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
     }
     const std::string expectedSha = it->second;
 
-    std::filesystem::path updatesDir = getUpdatesRootDir();
     std::error_code ec;
-    std::filesystem::path destPath = updatesDir / utf8ToWide("cinejoy-v" + cleanVersion + ".exe");
+    std::wstring destFileName = utf8ToWide("cinejoy-v" + cleanVersion + ".exe");
+    std::filesystem::path destPath = updatesDir / destFileName;
     std::filesystem::path tempPath = updatesDir / utf8ToWide("cinejoy-v" + cleanVersion + ".tmp");
 
     std::string existingSha;
@@ -532,8 +789,8 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
                 200ULL * 1024ULL * 1024ULL,
                 ua,
                 L"application/octet-stream",
-                shuttingDown,
-                activeSessionSlot,
+                L"",
+                cancelCtx,
                 nullptr,
                 &tempW,
                 &computedSha)) {
@@ -549,6 +806,14 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         if (ec) {
             std::filesystem::remove(tempPath, ec);
             return std::nullopt;
+        }
+    }
+
+    for (const auto& entry : std::filesystem::directory_iterator(updatesDir, ec)) {
+        if (ec) break;
+        std::wstring name = entry.path().filename().wstring();
+        if (name != destFileName && name != L"release.etag") {
+            std::filesystem::remove_all(entry.path(), ec);
         }
     }
 
@@ -650,6 +915,13 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         return 1;
     }
 
+    std::error_code ec;
+    uintmax_t selfSize = std::filesystem::file_size(src, ec);
+    std::string selfSha;
+    if (ec || selfSize == 0 || !computeFileSha256Hex(selfPath, selfSha)) {
+        return 1;
+    }
+
     if (waitPid != 0) {
         HANDLE hParent = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
         if (hParent != nullptr) {
@@ -658,21 +930,46 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         }
     }
 
+    std::wstring targetNew = targetPath + L".new";
+    std::wstring targetOld = targetPath + L".old";
+    DeleteFileW(targetNew.c_str());
+    if (!CopyFileW(selfPath, targetNew.c_str(), FALSE)) {
+        DeleteFileW(targetNew.c_str());
+        return 2;
+    }
+    std::filesystem::path newPathObj(targetNew);
+    std::string copiedSha;
+    uintmax_t copiedSize = std::filesystem::file_size(newPathObj, ec);
+    if (ec || !isRegularFileNoReparse(newPathObj) || copiedSize != selfSize ||
+        !computeFileSha256Hex(targetNew, copiedSha) || !updater::constantTimeEquals(copiedSha, selfSha)) {
+        DeleteFileW(targetNew.c_str());
+        return 2;
+    }
+
     bool replaced = false;
     for (int attempt = 0; attempt < 25; attempt++) {
-        if (CopyFileW(selfPath, targetPath.c_str(), FALSE)) {
+        DeleteFileW(targetOld.c_str());
+        bool movedOld = false;
+        if (GetFileAttributesW(targetPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (!MoveFileExW(targetPath.c_str(), targetOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                Sleep(200);
+                continue;
+            }
+            movedOld = true;
+        }
+        if (MoveFileExW(targetNew.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(targetOld.c_str());
             replaced = true;
             break;
         }
-        std::wstring tmpSwap = targetPath + L".new";
-        if (CopyFileW(selfPath, tmpSwap.c_str(), FALSE)) {
-            if (MoveFileExW(tmpSwap.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                replaced = true;
-                break;
-            }
-            DeleteFileW(tmpSwap.c_str());
+        if (movedOld) {
+            MoveFileExW(targetOld.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
         Sleep(200);
+    }
+
+    if (!replaced) {
+        DeleteFileW(targetNew.c_str());
     }
 
     if (relaunch && isRegularFileNoReparse(dst)) {

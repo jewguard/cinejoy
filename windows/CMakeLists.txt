@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(CINEJOY_VERSION "1.0.3" CACHE STRING "Application semantic version")
+set(CINEJOY_VERSION "1.0.7" CACHE STRING "Application semantic version")
 set(WEBVIEW2_DIR "" CACHE PATH "Path to extracted Microsoft.Web.WebView2 NuGet package")
 
 if(NOT WEBVIEW2_DIR)
@@ -61,6 +61,8 @@ target_link_libraries(cinejoy-windows PRIVATE
     dwmapi
     advapi32
     version
+    windowscodecs
+    msimg32
 )
 
 add_executable(cinejoy-win-tests

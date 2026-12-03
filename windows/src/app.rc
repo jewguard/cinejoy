@@ -1,3 +1,6 @@
 #include <winres.h>
+#include "resource.h"
 
+IDI_APP_ICON ICON "app.ico"
+IDR_SPLASH_LOGO RCDATA "splash_logo.png"
 1 RT_MANIFEST "app.manifest"
