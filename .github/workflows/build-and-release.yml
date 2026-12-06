@@ -36,8 +36,15 @@ jobs:
       - name: Configure optional release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            if [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set but release signing secrets are incomplete."
+              exit 1
+            fi
             KEYSTORE_FILE="${RUNNER_TEMP}/cinejoy-release.keystore"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
@@ -110,6 +117,7 @@ jobs:
             -framework AppKit -framework WebKit -framework CryptoKit \
             macos/Tests/run_tests.swift \
             macos/CineJoy/GitHubUpdater.swift \
+            macos/CineJoy/DesktopWebScripts.swift \
             ios/CineJoy/AdBlockerRules.swift \
             -o "${RUNNER_TEMP}/cinejoy-macos-tests"
           "${RUNNER_TEMP}/cinejoy-macos-tests"
@@ -121,6 +129,7 @@ jobs:
             ios/Tests/run_tests.swift \
             ios/CineJoy/GitHubUpdateNotifier.swift \
             ios/CineJoy/ResilientMediaLoader.swift \
+            ios/CineJoy/CineJoyWebScripts.swift \
             ios/CineJoy/AdBlockerRules.swift \
             -o "${RUNNER_TEMP}/cinejoy-ios-tests"
           "${RUNNER_TEMP}/cinejoy-ios-tests"
@@ -351,7 +360,7 @@ jobs:
               cmd.append(log_range)
           else:
               cmd.extend(["-n", "10"])
-          subjects = [s.strip() for s in subprocess.check_output(cmd, text=True).splitlines() if s.strip()]
+          subjects = [s.strip() for s in subprocess.check_output(cmd, text=True).splitlines() if s.strip() and "[skip ci]" not in s.lower()]
 
           added = []
           fixed = []

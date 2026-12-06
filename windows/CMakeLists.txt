@@ -68,8 +68,20 @@ target_link_libraries(cinejoy-windows PRIVATE
 add_executable(cinejoy-win-tests
     tests/test_core.cpp
 )
+target_compile_definitions(cinejoy-win-tests PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+)
 target_include_directories(cinejoy-win-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(cinejoy-win-tests PRIVATE
+    winhttp
+    bcrypt
+    ole32
+    shell32
 )
 if(MSVC)
     target_compile_options(cinejoy-win-tests PRIVATE /W4 /WX /permissive- /EHsc)

@@ -369,6 +369,7 @@ object PlatformWebEngine {
             } catch (e) {}
         }
         document.documentElement.classList.add(HUD_HIDDEN_CLASS);
+        disconnectObserver();
         return true;
     }
 
@@ -394,6 +395,7 @@ object PlatformWebEngine {
         state.hudHidden = false;
         document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
         wakePlayerHud();
+        installObserver();
         if (shouldScheduleHide !== false) {
             scheduleHudAutoHide();
         }
@@ -412,6 +414,7 @@ object PlatformWebEngine {
         for (var i = 0; i < tagged.length; i++) {
             tagged[i].removeAttribute("data-cj-hud-chrome");
         }
+        installObserver();
     }
 
     function bindVideoPlaybackEvents(vid) {
@@ -591,6 +594,9 @@ object PlatformWebEngine {
             }
         } else {
             state.boundVideoRef = null;
+            if (window.__cinejoyBindVideoFit) {
+                window.__cinejoyBindVideoFit(null);
+            }
             reportSurfaceTransparency(false);
             reportVideoPlaying(false);
             resetHudAutoHide();
@@ -1857,6 +1863,17 @@ object PlatformWebEngine {
         return true;
     }
 
+    function disconnectObserver() {
+        if (state.observer) {
+            state.observer.disconnect();
+            state.observer = null;
+        }
+        if (state.refreshTimer) {
+            clearTimeout(state.refreshTimer);
+            state.refreshTimer = null;
+        }
+    }
+
     function installObserver() {
         if (!state.focusListenerInstalled) {
             state.focusListenerInstalled = true;
@@ -1885,6 +1902,9 @@ object PlatformWebEngine {
                     reportInputFocused(false);
                 }
             }, true);
+        }
+        if (isWatchRoute() && state.hudHidden) {
+            return;
         }
         if (state.observer || !document.body || typeof MutationObserver === "undefined") {
             return;

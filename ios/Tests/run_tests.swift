@@ -28,6 +28,8 @@ enum IOSTestRunner {
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "http://api.github.com/test")!), "http rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil.example/test")!), "evil host rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil@api.github.com/test")!), "userinfo rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com:8443/test")!), "non-443 port rejected")
+        assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com:443/test")!), "explicit 443 port allowed")
 
         assertTrue(GitHubUpdateNotifier.isNewer(tag: "v1.0.8", than: "1.0.7"), "v1.0.8 > 1.0.7")
         assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.7", than: "1.0.7"), "same version not newer")
@@ -56,6 +58,14 @@ enum IOSTestRunner {
         let wrappedHTTPS = ResilientMediaLoader.resilientURL(from: origHTTPS)
         assertTrue(wrappedHTTPS.scheme == ResilientMediaLoader.resilientHTTPS, "https scheme rewritten")
         assertEqual(ResilientMediaLoader.originalURL(from: wrappedHTTPS), origHTTPS, "https scheme roundtrip")
+        let origHTTP = URL(string: "http://cdn.example.com/seg.ts")!
+        assertEqual(ResilientMediaLoader.resilientURL(from: origHTTP).scheme, "http", "plain http not rewritten to custom scheme")
+
+        let iosDocStart = CineJoyWebScripts.documentStartSource
+        let iosDocEnd = CineJoyWebScripts.documentEndSource
+        assertTrue(iosDocStart.contains("https://subs2.wing.st"), "iOS subs2 preconnect present")
+        assertTrue(iosDocStart.contains("https://subs2.wing.st/sub/"), "iOS subs2 subtitle retry present")
+        assertTrue(iosDocEnd.contains("preferStorage"), "iOS storage zoom precedence present")
 
         assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")
         assertTrue(!ResilientMediaLoader.looksLikeM3U8Playlist(Data([0x47, 0x40, 0x11, 0x10, 0x00, 0x47, 0x00, 0x00])), "ignores TS packet")

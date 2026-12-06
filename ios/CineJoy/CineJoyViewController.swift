@@ -65,6 +65,19 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
         dismiss(animated: true)
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent {
+            popupWebView.stopLoading()
+            popupWebView.navigationDelegate = nil
+            popupWebView.uiDelegate = nil
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        dismiss(animated: true)
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -246,6 +259,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         nativePlayerController.releaseForBackground()
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
+        if !nativePlayerController.isPictureInPictureActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     func restoreMediaResourcesForForeground() {
@@ -377,6 +393,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 webView.scrollView.bounces = !nextWatch
                 if nextWatch {
                     try? AVAudioSession.sharedInstance().setActive(true)
+                } else if !nativePlayerController.isPresented {
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
                 }
             }
             if let urlStr = dict["url"] as? String {
@@ -548,7 +566,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             lastFailedURL = CrashGuard.homeURL
             showErrorOverlay(
                 message: "The page renderer stopped repeatedly. Tap Retry Now to reload.",
-                retryURL: CrashGuard.homeURL
+                retryURL: CrashGuard.homeURL,
+                allowAutoRetry: false
             )
             return
         }
@@ -571,7 +590,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         showErrorOverlay(message: error.localizedDescription, retryURL: safeTarget)
     }
 
-    private func showErrorOverlay(message: String, retryURL: URL) {
+    private func showErrorOverlay(message: String, retryURL: URL, allowAutoRetry: Bool = true) {
         if errorOverlayView == nil {
             let container = UIView()
             container.translatesAutoresizingMaskIntoConstraints = false
@@ -633,12 +652,17 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             errorMessageLabel?.text = message
         }
 
-        let delay = min(3.0 * pow(2.0, Double(min(failedNavigationAttempt, 2))), 12.0)
-        failedNavigationAttempt += 1
-        errorStatusLabel?.text = "Retrying in \(Int(delay))s..."
         errorRetryTimer?.invalidate()
-        errorRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            self?.webView.load(URLRequest(url: retryURL))
+        errorRetryTimer = nil
+        if allowAutoRetry {
+            let delay = min(3.0 * pow(2.0, Double(min(failedNavigationAttempt, 2))), 12.0)
+            failedNavigationAttempt += 1
+            errorStatusLabel?.text = "Retrying in \(Int(delay))s..."
+            errorRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                self?.webView.load(URLRequest(url: retryURL))
+            }
+        } else {
+            errorStatusLabel?.text = "Tap Retry Now to reload"
         }
     }
 
@@ -657,6 +681,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         errorRetryTimer = nil
         errorStatusLabel?.text = "Retrying..."
         crashRecoveryCount = 0
+        crashWindowStart = 0
         webView.load(URLRequest(url: target))
     }
 }

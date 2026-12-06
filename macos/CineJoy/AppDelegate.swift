@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if updater.isDeferredApplyArmed {
             _ = updater.launchStagedUpdater(relaunch: false)
         }
+        updater.shutdown()
     }
 
     private func buildMainMenu() {

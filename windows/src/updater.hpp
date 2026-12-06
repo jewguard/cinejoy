@@ -23,6 +23,7 @@ struct StagedUpdate {
     std::wstring releaseUrl;
     std::wstring stagedExePath;
     std::string bannerJson;
+    std::string expectedSha256;
 };
 
 struct UpdateCancelContext {
@@ -31,6 +32,19 @@ struct UpdateCancelContext {
     HINTERNET activeSession = nullptr;
     HINTERNET activeConnect = nullptr;
     HINTERNET activeRequest = nullptr;
+    std::string sessionEtag;
+
+    std::string getSessionEtag() {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        return sessionEtag;
+    }
+
+    void setSessionEtag(const std::string& etag) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (!etag.empty()) {
+            sessionEtag = etag;
+        }
+    }
 
     HINTERNET ensureSession(const std::wstring& userAgent) {
         std::lock_guard<std::mutex> lock(sessionMutex);
@@ -210,18 +224,20 @@ inline bool validateApplyUpdatePaths(
     const std::filesystem::path& targetPath,
     const std::filesystem::path& updatesRootDir
 ) {
-    if (isReparsePoint(sourcePath) || isReparsePoint(targetPath) || isReparsePoint(updatesRootDir)) {
+    if (sourcePath.empty() || !sourcePath.has_parent_path() ||
+        targetPath.empty() || !targetPath.has_parent_path()) {
         return false;
     }
-    if (!isRegularFileNoReparse(sourcePath)) {
+    if (isReparsePoint(sourcePath) || isReparsePoint(sourcePath.parent_path()) ||
+        isReparsePoint(targetPath) || isReparsePoint(targetPath.parent_path()) ||
+        isReparsePoint(updatesRootDir)) {
+        return false;
+    }
+    if (!isRegularFileNoReparse(sourcePath) || !isRegularFileNoReparse(targetPath)) {
         return false;
     }
     if (!updater::hasExeExtensionCaseInsensitive(wideToUtf8(sourcePath.wstring())) ||
         !updater::hasExeExtensionCaseInsensitive(wideToUtf8(targetPath.wstring()))) {
-        return false;
-    }
-    DWORD targetAttrs = GetFileAttributesW(targetPath.c_str());
-    if (targetAttrs != INVALID_FILE_ATTRIBUTES && !isRegularFileNoReparse(targetPath)) {
         return false;
     }
     std::error_code ec;
@@ -229,8 +245,10 @@ inline bool validateApplyUpdatePaths(
     if (ec) return false;
     auto canonicalSource = std::filesystem::canonical(sourcePath, ec);
     if (ec) return false;
-    auto canonicalTarget = std::filesystem::weakly_canonical(targetPath, ec);
-    if (ec) return false;
+    auto canonicalTarget = std::filesystem::canonical(targetPath, ec);
+    if (ec || !canonicalTarget.has_parent_path() || isReparsePoint(canonicalTarget.parent_path())) {
+        return false;
+    }
 
     std::string rootUtf8 = wideToUtf8(canonicalRoot.wstring());
     std::string srcUtf8 = wideToUtf8(canonicalSource.wstring());
@@ -421,7 +439,8 @@ inline bool winHttpFetchWithValidatedRedirects(
             return false;
         }
         adblock::ParsedUrlParts parts;
-        if (!adblock::parseUrlParts(currentUrl, parts) || parts.scheme != "https" || parts.hasUserInfo) {
+        if (!adblock::parseUrlParts(currentUrl, parts) || parts.scheme != "https" ||
+            parts.hasUserInfo || (parts.port != -1 && parts.port != 443)) {
             return false;
         }
         bool hostAllowed = updater::isAllowedDownloadUrl(currentUrl) ||
@@ -448,10 +467,15 @@ inline bool winHttpFetchWithValidatedRedirects(
         if (!WinHttpCrackUrl(wUrl.c_str(), 0, 0, &uc)) {
             return false;
         }
+        std::string crackedHost = adblock::toLowerAscii(
+            wideToUtf8(std::wstring_view(uc.lpszHostName, uc.dwHostNameLength))
+        );
         if (uc.nScheme != INTERNET_SCHEME_HTTPS ||
+            uc.nPort != INTERNET_DEFAULT_HTTPS_PORT ||
             uc.dwHostNameLength == 0 ||
             uc.dwUserNameLength != 0 ||
-            uc.dwPasswordLength != 0) {
+            uc.dwPasswordLength != 0 ||
+            crackedHost != parts.host) {
             return false;
         }
 
@@ -674,10 +698,11 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
     const std::wstring ua = utf8ToWide("CineJoy-Windows/" + currentVersion);
     std::filesystem::path updatesDir = getUpdatesRootDir();
     auto storedEtag = readStoredReleaseEtag(updatesDir);
-    std::wstring ifNoneMatchW;
-    if (storedEtag.first == currentVersion && !storedEtag.second.empty()) {
-        ifNoneMatchW = utf8ToWide(storedEtag.second);
+    std::string activeEtag = cancelCtx ? cancelCtx->getSessionEtag() : "";
+    if (activeEtag.empty() && storedEtag.first == currentVersion && !storedEtag.second.empty()) {
+        activeEtag = storedEtag.second;
     }
+    std::wstring ifNoneMatchW = activeEtag.empty() ? L"" : utf8ToWide(activeEtag);
 
     std::string releaseBody;
     bool notModified = false;
@@ -713,10 +738,16 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
     if (!updater::isNewerVersion(*tagName, currentVersion)) {
         if (!responseEtag.empty()) {
             writeStoredReleaseEtag(updatesDir, currentVersion, responseEtag);
+            if (cancelCtx) {
+                cancelCtx->setSessionEtag(responseEtag);
+            }
         }
         return std::nullopt;
     }
     if (!updater::shouldStageUpdate(*tagName, currentVersion, alreadyStagedVersion)) {
+        if (!responseEtag.empty() && cancelCtx) {
+            cancelCtx->setSessionEtag(responseEtag);
+        }
         return std::nullopt;
     }
 
@@ -733,12 +764,16 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         writable = isRegularFileNoReparse(selfPath) && isDirectoryWritable(selfPath.parent_path());
     }
     if (!writable) {
+        if (!responseEtag.empty() && cancelCtx) {
+            cancelCtx->setSessionEtag(responseEtag);
+        }
         return StagedUpdate{
             cleanVersion,
             false,
             releaseUrl,
             L"",
-            updater::buildBannerJson(cleanVersion, changelog, false)
+            updater::buildBannerJson(cleanVersion, changelog, false),
+            ""
         };
     }
 
@@ -817,22 +852,38 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         }
     }
 
+    if (!responseEtag.empty() && cancelCtx) {
+        cancelCtx->setSessionEtag(responseEtag);
+    }
+
     return StagedUpdate{
         cleanVersion,
         true,
         releaseUrl,
         destPath.wstring(),
-        updater::buildBannerJson(cleanVersion, changelog, true)
+        updater::buildBannerJson(cleanVersion, changelog, true),
+        expectedSha
     };
 }
 
-inline bool launchStagedUpdater(const std::wstring& stagedExePath, bool relaunch) {
+inline bool launchStagedUpdater(
+    const std::wstring& stagedExePath,
+    const std::string& expectedSha256,
+    bool relaunch
+) {
+    if (expectedSha256.size() != 64) {
+        return false;
+    }
     wchar_t currentExe[MAX_PATH] = {};
     DWORD len = GetModuleFileNameW(nullptr, currentExe, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) {
         return false;
     }
     if (!validateApplyUpdatePaths(std::filesystem::path(stagedExePath), std::filesystem::path(currentExe), getUpdatesRootDir())) {
+        return false;
+    }
+    std::string liveSha;
+    if (!computeFileSha256Hex(stagedExePath, liveSha) || !updater::constantTimeEquals(liveSha, expectedSha256)) {
         return false;
     }
     DWORD pid = GetCurrentProcessId();

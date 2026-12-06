@@ -43,6 +43,9 @@ val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
     releaseKeystorePassword.isNotEmpty() &&
     releaseKeyAlias.isNotEmpty() &&
     releaseKeyPassword.isNotEmpty()
+if (releaseKeystorePath.isNotEmpty() && !hasReleaseSigning) {
+    throw org.gradle.api.GradleException("ANDROID_KEYSTORE_PATH is set but release signing secrets or keystore file are invalid.")
+}
 
 android {
     namespace = "pk.cinejoy.tv"

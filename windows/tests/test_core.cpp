@@ -1,9 +1,12 @@
 #include "../src/adblock.hpp"
+#include "../src/updater.hpp"
 #include "../src/updater_core.hpp"
 #include "../src/web_scripts.hpp"
 
 #include <cstdlib>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -94,6 +97,48 @@ int main() {
     expect(!isAllowedDownloadUrl("http://github.com/a"), "http rejected");
     expect(!isAllowedDownloadUrl("https://attacker.test/a.exe"), "attacker host rejected");
     expect(!isAllowedDownloadUrl("https://evil.test@github.com/a.exe"), "userinfo rejected in download URL");
+    expect(!isAllowedDownloadUrl("https://github.com:8443/a.exe"), "non-443 port rejected in download URL");
+    expect(isAllowedDownloadUrl("https://github.com:443/a.exe"), "explicit 443 port allowed in download URL");
+
+    {
+        ParsedUrlParts urlParts;
+        expect(parseUrlParts("https://github.com:443/path", urlParts) && urlParts.port == 443, "port 443 parsed");
+        expect(!parseUrlParts("https://github.com\\@evil.com/a", urlParts), "backslash rejected in authority");
+        expect(!parseUrlParts("https://github.com /a", urlParts), "whitespace rejected in authority");
+        expect(!parseUrlParts(std::string("https://github.com") + '\x01' + "/a", urlParts), "control char rejected in authority");
+        expect(!parseUrlParts("https://github.com:abc/a", urlParts), "non-numeric port rejected");
+        expect(!parseUrlParts("https://github.com:/a", urlParts), "empty port rejected");
+        expect(!parseUrlParts("https://github.com:0/a", urlParts), "port 0 rejected");
+        expect(!parseUrlParts("https://github.com:65536/a", urlParts), "port > 65535 rejected");
+    }
+
+    {
+        std::error_code ec;
+        std::filesystem::path tmpBase = std::filesystem::temp_directory_path(ec) / "cinejoy-win-path-test";
+        std::filesystem::remove_all(tmpBase, ec);
+        std::filesystem::path updatesDir = tmpBase / "Updates";
+        std::filesystem::path appDir = tmpBase / "App";
+        std::filesystem::create_directories(updatesDir, ec);
+        std::filesystem::create_directories(appDir, ec);
+        std::filesystem::path stagedExe = updatesDir / "cinejoy-v1.0.8.exe";
+        std::filesystem::path existingTarget = appDir / "cinejoy-windows.exe";
+        std::filesystem::path missingTarget = appDir / "missing-cinejoy.exe";
+        {
+            std::ofstream sOut(stagedExe, std::ios::binary);
+            sOut << "MZ";
+            std::ofstream tOut(existingTarget, std::ios::binary);
+            tOut << "MZ";
+        }
+        expect(
+            cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, existingTarget, updatesDir),
+            "existing regular exe target accepted"
+        );
+        expect(
+            !cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, missingTarget, updatesDir),
+            "non-existent target rejected"
+        );
+        std::filesystem::remove_all(tmpBase, ec);
+    }
 
     expect(
         resolveRedirectUrl("https://github.com/jewguard/cinejoy/releases/latest", "/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe")
@@ -190,6 +235,9 @@ int main() {
     expect(scriptView.find(L"isAuthRetryUrl") != std::wstring::npos, "auth retry helper present");
     expect(scriptView.find(L"cinejoy\\.pk") != std::wstring::npos, "strict cinejoy.pk origin check present");
     expect(scriptView.find(L"contentReady") != std::wstring::npos, "contentReady bridge message present");
+    expect(scriptView.find(L"https://subs2.wing.st") != std::wstring::npos, "subs2 preconnect present");
+    expect(scriptView.find(L"https://subs2.wing.st/sub/") != std::wstring::npos, "subs2 subtitle retry present");
+    expect(scriptView.find(L"preferStorage") != std::wstring::npos, "storage zoom precedence flag present");
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;

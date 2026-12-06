@@ -53,7 +53,8 @@ object SpatialNavigationEngine {
                 "https://lists2.wing.st",
                 "https://server2.wing.st",
                 "https://api2.wing.st",
-                "https://imdb2.wing.st"
+                "https://imdb2.wing.st",
+                "https://subs2.wing.st"
             ];
             for (var i = 0; i < hosts.length; i++) {
                 var link = document.createElement("link");
@@ -71,6 +72,9 @@ object SpatialNavigationEngine {
             return false;
         }
         var lower = String(url).toLowerCase();
+        if (lower.indexOf("https://subs2.wing.st/sub/") === 0) {
+            return true;
+        }
         var exts = [".m3u8", ".ts", ".m4s", ".mp4", ".vtt", ".srt", ".aac", ".key", "/hls/", "manifest", "segment", "chunk"];
         for (var i = 0; i < exts.length; i++) {
             if (lower.indexOf(exts[i]) !== -1) {
@@ -255,22 +259,24 @@ object SpatialNavigationEngine {
 
     ensureVideoFitStyles();
 
-    window.__cinejoyApplyVideoFit = function(vid) {
+    window.__cinejoyApplyVideoFit = function(vid, preferStorage) {
         if (!vid) {
             return;
         }
         ensureVideoFitStyles();
         var mode = "";
         var hasClass = false;
-        if (vid.classList && vid.classList.contains("object-cover")) {
-            mode = "cover";
-            hasClass = true;
-        } else if (vid.classList && vid.classList.contains("object-fill")) {
-            mode = "fill";
-            hasClass = true;
-        } else if (vid.classList && vid.classList.contains("object-contain")) {
-            mode = "contain";
-            hasClass = true;
+        if (!preferStorage) {
+            if (vid.classList && vid.classList.contains("object-cover")) {
+                mode = "cover";
+                hasClass = true;
+            } else if (vid.classList && vid.classList.contains("object-fill")) {
+                mode = "fill";
+                hasClass = true;
+            } else if (vid.classList && vid.classList.contains("object-contain")) {
+                mode = "contain";
+                hasClass = true;
+            }
         }
         if (!mode) {
             try {
@@ -284,8 +290,14 @@ object SpatialNavigationEngine {
         if (mode !== "cover" && mode !== "fill") {
             mode = "contain";
         }
-        if (!hasClass && vid.classList) {
-            vid.classList.add("object-" + mode);
+        if (vid.classList) {
+            var targetCls = "object-" + mode;
+            if (preferStorage && !vid.classList.contains(targetCls)) {
+                vid.classList.remove("object-cover", "object-fill", "object-contain");
+                vid.classList.add(targetCls);
+            } else if (!hasClass && !vid.classList.contains(targetCls)) {
+                vid.classList.add(targetCls);
+            }
         }
         if (lastPostedFitMode !== mode) {
             lastPostedFitMode = mode;
@@ -333,7 +345,7 @@ object SpatialNavigationEngine {
             if (!ev || !ev.key || ev.key === "cinejoy_settings") {
                 var v = document.querySelector("video");
                 if (v && window.__cinejoyApplyVideoFit) {
-                    window.__cinejoyApplyVideoFit(v);
+                    window.__cinejoyApplyVideoFit(v, true);
                 }
             }
         });

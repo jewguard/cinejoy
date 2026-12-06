@@ -103,6 +103,8 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(GitHubUpdater.isAllowedDownloadUrl("http://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
         assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://evil.example.com/cinejoy-android.apk"))
         assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://evil@github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
+        assertFalse(GitHubUpdater.isAllowedDownloadUrl("https://github.com:8443/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
+        assertTrue(GitHubUpdater.isAllowedDownloadUrl("https://github.com:443/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-android.apk"))
 
         val small = GitHubUpdater.readStreamBounded(ByteArrayInputStream("hello".toByteArray()), 10)
         assertNotNull(small)
@@ -213,6 +215,9 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("(\"$token\")"))
         assertTrue(script.contains("__cinejoyCoreSyncToken"))
         assertTrue(script.contains("Object.defineProperty"))
+        assertTrue(script.contains("https://subs2.wing.st"))
+        assertTrue(script.contains("https://subs2.wing.st/sub/"))
+        assertTrue(script.contains("preferStorage"))
         assertFalse(script.contains("window._tk"))
         assertFalse(script.contains("window.__cinejoyBridgeToken"))
 
@@ -224,5 +229,16 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(syncScript.contains("__cinejoyCoreSyncToken"))
         assertFalse(syncScript.contains("window._tk"))
         assertFalse(syncScript.contains("window.__cinejoyBridgeToken"))
+
+        val platformScript = PlatformWebEngine.buildScript(token)
+        assertTrue(platformScript.contains("window !== window.top"))
+        assertTrue(platformScript.contains("location.protocol !== \"https:\""))
+        assertTrue(platformScript.contains("cinejoy\\.pk"))
+        assertTrue(platformScript.contains("syncToken"))
+        assertTrue(platformScript.contains("Object.defineProperty"))
+        assertTrue(platformScript.contains("__cinejoyBindVideoFit(null)"))
+        assertTrue(platformScript.contains("(\"$token\")"))
+        assertFalse(platformScript.contains("window._tk"))
+        assertFalse(platformScript.contains("window.__cinejoyBridgeToken"))
     }
 }

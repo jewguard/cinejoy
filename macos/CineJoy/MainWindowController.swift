@@ -483,7 +483,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         if crashRecoveryCount > Self.maxCrashRecoveries {
             lastFailedURL = Self.homeURL
             dismissSplash()
-            showErrorOverlay(message: "The page renderer stopped repeatedly. Press Retry Now to reload.")
+            showErrorOverlay(
+                message: "The page renderer stopped repeatedly. Press Retry Now to reload.",
+                allowAutoRetry: false
+            )
             return
         }
         webView.load(URLRequest(url: loadSavedURL()))
@@ -503,7 +506,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         showErrorOverlay(message: error.localizedDescription)
     }
 
-    private func showErrorOverlay(message: String) {
+    private func showErrorOverlay(message: String, allowAutoRetry: Bool = true) {
         guard let rootView = window?.contentView else { return }
         if errorOverlay == nil {
             let overlay = NSView(frame: rootView.bounds)
@@ -552,13 +555,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             errorMessageLabel?.stringValue = message
         }
 
-        let delay = min(3.0 * pow(2.0, Double(min(failedAttempts, 2))), 12.0)
-        failedAttempts += 1
-        errorStatusLabel?.stringValue = "Retrying in \(Int(delay))s..."
         errorRetryTimer?.invalidate()
-        errorRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
-            self.webView.load(URLRequest(url: self.lastFailedURL))
+        errorRetryTimer = nil
+        if allowAutoRetry {
+            let delay = min(3.0 * pow(2.0, Double(min(failedAttempts, 2))), 12.0)
+            failedAttempts += 1
+            errorStatusLabel?.stringValue = "Retrying in \(Int(delay))s..."
+            errorRetryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                guard let self = self else { return }
+                self.webView.load(URLRequest(url: self.lastFailedURL))
+            }
+        } else {
+            errorStatusLabel?.stringValue = "Press Retry Now to reload"
         }
     }
 
@@ -576,6 +584,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         errorRetryTimer = nil
         errorStatusLabel?.stringValue = "Retrying..."
         crashRecoveryCount = 0
+        crashWindowStart = 0
         webView.load(URLRequest(url: lastFailedURL))
     }
 }

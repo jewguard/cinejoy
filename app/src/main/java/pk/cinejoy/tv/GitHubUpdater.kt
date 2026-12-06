@@ -126,6 +126,10 @@ class GitHubUpdater(
                 if (!uri.rawUserInfo.isNullOrEmpty()) {
                     return false
                 }
+                val port = uri.port
+                if (port != -1 && port != 443) {
+                    return false
+                }
                 scheme == "https" && ALLOWED_DOWNLOAD_HOSTS.contains(host)
             } catch (_: Throwable) {
                 false
@@ -279,6 +283,7 @@ class GitHubUpdater(
         if (isShutdown.compareAndSet(false, true)) {
             try {
                 httpClient.dispatcher.cancelAll()
+                httpClient.dispatcher.executorService.shutdown()
             } catch (_: Throwable) {
             }
             checkExecutor.shutdownNow()
