@@ -37,7 +37,7 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedServiceHost("server2.wing.st"), "server2.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("lists2.wing.st"), "lists2.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("api2.wing.st"), "api2.wing.st allowed")
-        assertTrue(AdBlockerRules.isAllowedServiceHost("feb2.wing.st"), "feb2.wing.st allowed")
+        assertTrue(AdBlockerRules.isAllowedServiceHost("subs2.wing.st"), "subs2.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("imdb2.wing.st"), "imdb2.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("trailers.wing.st"), "trailers.wing.st allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("challenges.cloudflare.com"), "challenges.cloudflare.com allowed")
@@ -61,6 +61,7 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: true), "https turnstile nav allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cinejoy.pk/"), isMainFrame: true), "http cinejoy nav rejected")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/"), isMainFrame: true), "https nav allowed")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://subs2.wing.st/subtitles"), isMainFrame: false), "subs2 subtitle subframe allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cdn.example/frame"), isMainFrame: false), "http subframe rejected")
 
         assertTrue(AdBlockerRules.buildContentRuleListJSON() == nil, "content rule list disabled when domains unblocked")
@@ -86,6 +87,8 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "http://github.com/file")!), "http rejected")
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://evil.example/file")!), "evil host rejected")
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://evil@github.com/file")!), "userinfo rejected")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com:8443/file")!), "non-443 port rejected")
+        assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com:443/file")!), "explicit 443 port allowed")
 
         let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cinejoy-mac-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
@@ -111,6 +114,17 @@ enum MacTestRunner {
         var launchCount = 0
         var shouldThrowOnLaunch = true
         let stagedBin = stagedApp.appendingPathComponent("Contents/MacOS/CineJoy")
+        let stagedBinSha = GitHubUpdater.sha256Hex(fileURL: stagedBin)
+        let badShaStaged = MacStagedUpdate(
+            version: "1.0.8",
+            canApplyInPlace: true,
+            releaseURL: GitHubUpdater.fallbackReleasesPageURL,
+            stagedAppURL: stagedApp,
+            stagedBinaryURL: stagedBin,
+            sha256: nil,
+            stagedBinarySha256: String(repeating: "0", count: 64),
+            changelog: MacChangelogSummary(added: [], fixed: [], removed: [])
+        )
         let mockStaged = MacStagedUpdate(
             version: "1.0.8",
             canApplyInPlace: true,
@@ -118,6 +132,7 @@ enum MacTestRunner {
             stagedAppURL: stagedApp,
             stagedBinaryURL: stagedBin,
             sha256: nil,
+            stagedBinarySha256: stagedBinSha,
             changelog: MacChangelogSummary(added: [], fixed: [], removed: [])
         )
         let launchGuardUpdater = GitHubUpdater(
@@ -131,6 +146,8 @@ enum MacTestRunner {
                 launchCount += 1
             }
         )
+        launchGuardUpdater.seedStagedUpdateForTesting(badShaStaged)
+        assertTrue(!launchGuardUpdater.launchStagedUpdater(relaunch: true), "mismatched staged binary sha256 rejected before launch")
         launchGuardUpdater.seedStagedUpdateForTesting(mockStaged)
         assertTrue(!launchGuardUpdater.launchStagedUpdater(relaunch: true), "throwing launcher returns false and resets flag")
         shouldThrowOnLaunch = false
@@ -146,6 +163,28 @@ enum MacTestRunner {
         let escapingLink = stagedApp.appendingPathComponent("Contents/escape")
         try FileManager.default.createSymbolicLink(at: escapingLink, withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: targetApp, updatesRootURL: updatesRoot), "escaping symlink inside staged bundle rejected")
+        try? FileManager.default.removeItem(at: escapingLink)
+
+        let danglingEscapeLink = stagedApp.appendingPathComponent("Contents/dangling-escape")
+        try FileManager.default.createSymbolicLink(
+            atPath: danglingEscapeLink.path,
+            withDestinationPath: "../../../../tmp/nonexistent-cinejoy-target-\(UUID().uuidString)"
+        )
+        assertTrue(!GitHubUpdater.verifyNoEscapingSymlinks(inside: stagedApp), "dangling escaping symlink rejected")
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: targetApp, updatesRootURL: updatesRoot), "dangling escaping symlink rejected during apply validation")
+        try? FileManager.default.removeItem(at: danglingEscapeLink)
+
+        let internalLink = stagedApp.appendingPathComponent("Contents/MacOS/CineJoyLink")
+        try FileManager.default.createSymbolicLink(atPath: internalLink.path, withDestinationPath: "CineJoy")
+        assertTrue(GitHubUpdater.verifyNoEscapingSymlinks(inside: stagedApp), "internal relative symlink accepted")
+        try? FileManager.default.removeItem(at: internalLink)
+
+        let docStart = DesktopWebScripts.documentStartSource
+        let docEnd = DesktopWebScripts.documentEndSource
+        assertTrue(docStart.contains("https://subs2.wing.st"), "macOS subs2 preconnect present")
+        assertTrue(docStart.contains("https://subs2.wing.st/sub/"), "macOS subs2 subtitle retry present")
+        assertTrue(docEnd.contains("webkitDisplayingFullscreen"), "macOS webkit fullscreen exit guard present")
+        assertTrue(docEnd.contains("preferStorage"), "macOS storage zoom precedence present")
 
         let tmpFile = tmpRoot.appendingPathComponent("payload.bin")
         try "cinejoy-sha-test".data(using: .utf8)!.write(to: tmpFile)

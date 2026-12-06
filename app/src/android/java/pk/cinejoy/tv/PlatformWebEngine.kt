@@ -286,6 +286,9 @@ object PlatformWebEngine {
             }
         } else {
             boundVid = null;
+            if (window.__cinejoyBindVideoFit) {
+                window.__cinejoyBindVideoFit(null);
+            }
             reportTransparency(false);
             reportVideoPlaying(false);
             clearTimer();

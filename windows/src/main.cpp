@@ -359,7 +359,7 @@ void hideErrorOverlay() {
     }
 }
 
-void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message = L"") {
+void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message = L"", bool allowAutoRetry = true) {
     if (!gState || !gState->hwnd) return;
     dismissSplash();
     std::string failedUtf8 = cinejoy::win_updater::wideToUtf8(failedUrl);
@@ -450,18 +450,28 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
         SetWindowTextW(gState->errorMessageHwnd, conciseMsg.c_str());
     }
 
-    int shift = std::min(gState->failedNavAttempts, 2);
-    int delaySec = std::min(3 * (1 << shift), 12);
-    gState->failedNavAttempts++;
-    std::wstring statusText = L"Retrying in " + std::to_wstring(delaySec) + L"s...";
-    SetWindowTextW(gState->errorStatusHwnd, statusText.c_str());
+    KillTimer(gState->hwnd, kErrorRetryTimerId);
+    if (allowAutoRetry && !gState->needsWebViewRecreation) {
+        int shift = std::min(gState->failedNavAttempts, 2);
+        int delaySec = std::min(3 * (1 << shift), 12);
+        gState->failedNavAttempts++;
+        std::wstring statusText = L"Retrying in " + std::to_wstring(delaySec) + L"s...";
+        SetWindowTextW(gState->errorStatusHwnd, statusText.c_str());
 
-    if (gState->controller) {
-        gState->controller->put_IsVisible(FALSE);
+        if (gState->controller) {
+            gState->controller->put_IsVisible(FALSE);
+        }
+        layoutErrorOverlay(gState->hwnd);
+        ShowWindow(gState->errorOverlayHwnd, SW_SHOW);
+        SetTimer(gState->hwnd, kErrorRetryTimerId, static_cast<UINT>(delaySec * 1000), nullptr);
+    } else {
+        SetWindowTextW(gState->errorStatusHwnd, L"Press Retry Now to reload");
+        if (gState->controller) {
+            gState->controller->put_IsVisible(FALSE);
+        }
+        layoutErrorOverlay(gState->hwnd);
+        ShowWindow(gState->errorOverlayHwnd, SW_SHOW);
     }
-    layoutErrorOverlay(gState->hwnd);
-    ShowWindow(gState->errorOverlayHwnd, SW_SHOW);
-    SetTimer(gState->hwnd, kErrorRetryTimerId, static_cast<UINT>(delaySec * 1000), nullptr);
 }
 
 void setBorderlessFullscreen(HWND hwnd, bool enable) {
@@ -563,14 +573,18 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         bool shouldLaunch = false;
         bool isDownloadMode = false;
         std::wstring stagedPath;
+        std::string expectedSha256;
         std::wstring releaseUrl;
         {
             std::lock_guard<std::mutex> lock(gState->updateMutex);
             if (gState->stagedUpdate.has_value()) {
                 releaseUrl = gState->stagedUpdate->releaseUrl;
                 if (gState->stagedUpdate->canApplyInPlace) {
-                    if (!gState->launchedUpdater && !gState->stagedUpdate->stagedExePath.empty()) {
+                    if (!gState->launchedUpdater &&
+                        !gState->stagedUpdate->stagedExePath.empty() &&
+                        !gState->stagedUpdate->expectedSha256.empty()) {
                         stagedPath = gState->stagedUpdate->stagedExePath;
+                        expectedSha256 = gState->stagedUpdate->expectedSha256;
                         gState->launchedUpdater = true;
                         shouldLaunch = true;
                     }
@@ -580,7 +594,7 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
             }
         }
         if (shouldLaunch) {
-            if (cinejoy::win_updater::launchStagedUpdater(stagedPath, true)) {
+            if (cinejoy::win_updater::launchStagedUpdater(stagedPath, expectedSha256, true)) {
                 DestroyWindow(gState->hwnd);
             } else {
                 {
@@ -610,16 +624,19 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
 void triggerDeferredUpdateIfArmed() {
     if (!gState) return;
     std::wstring stagedPath;
+    std::string expectedSha256;
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
         if (gState->deferredApplyArmed && gState->stagedUpdate.has_value() &&
-            gState->stagedUpdate->canApplyInPlace && !gState->launchedUpdater) {
+            gState->stagedUpdate->canApplyInPlace && !gState->launchedUpdater &&
+            !gState->stagedUpdate->expectedSha256.empty()) {
             stagedPath = gState->stagedUpdate->stagedExePath;
+            expectedSha256 = gState->stagedUpdate->expectedSha256;
             gState->launchedUpdater = true;
         }
     }
-    if (!stagedPath.empty()) {
-        cinejoy::win_updater::launchStagedUpdater(stagedPath, false);
+    if (!stagedPath.empty() && !expectedSha256.empty()) {
+        cinejoy::win_updater::launchStagedUpdater(stagedPath, expectedSha256, false);
     }
 }
 
@@ -851,8 +868,6 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
         return;
     }
     applyDarkTitlebar(popupHwnd);
-    if (gState->hBigIcon) SendMessageW(popupHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(gState->hBigIcon));
-    if (gState->hSmallIcon) SendMessageW(popupHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(gState->hSmallIcon));
 
     auto* popupState = new PopupWindowState();
     popupState->hwnd = popupHwnd;
@@ -959,7 +974,7 @@ void handleMainProcessFailed(HWND hwnd, ICoreWebView2ProcessFailedEventArgs* arg
 
     if (gState->crashRecoveryCount > kMaxWebViewCrashRecoveries) {
         gState->needsWebViewRecreation = true;
-        showErrorOverlay(kHomeUrl, L"The renderer stopped repeatedly. Press Retry Now to reload.");
+        showErrorOverlay(kHomeUrl, L"The renderer stopped repeatedly. Press Retry Now to reload.", false);
         return;
     }
 
@@ -1352,6 +1367,7 @@ void retryNavigationNow(HWND hwnd) {
     if (gState->needsWebViewRecreation) {
         gState->needsWebViewRecreation = false;
         gState->crashRecoveryCount = 0;
+        gState->crashWindowStartMs = 0;
         hideErrorOverlay();
         teardownMainWebView();
         initWebView2(hwnd);
@@ -1414,7 +1430,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
         case WM_TIMER:
             if (wParam == kErrorRetryTimerId) {
-                retryNavigationNow(hwnd);
+                KillTimer(hwnd, kErrorRetryTimerId);
+                if (!gState || !gState->needsWebViewRecreation) {
+                    retryNavigationNow(hwnd);
+                }
                 return 0;
             }
             if (wParam == kSplashTimeoutTimerId) {

@@ -71,7 +71,8 @@ class CineJoyApplication : Application() {
                 "lists2.wing.st",
                 "server2.wing.st",
                 "api2.wing.st",
-                "imdb2.wing.st"
+                "imdb2.wing.st",
+                "subs2.wing.st"
             )
             for (host in hosts) {
                 try {

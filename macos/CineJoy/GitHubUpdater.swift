@@ -16,6 +16,7 @@ struct MacStagedUpdate {
     let stagedAppURL: URL?
     let stagedBinaryURL: URL?
     let sha256: String?
+    let stagedBinarySha256: String?
     let changelog: MacChangelogSummary
 
     func toBannerJSON() -> String? {
@@ -42,7 +43,7 @@ private struct MacFetchResult {
 private protocol UpdaterTaskHandler: AnyObject {
     func handleRedirect(newRequest: URLRequest, completion: @escaping (URLRequest?) -> Void)
     func handleResponse(_ response: URLResponse, completion: @escaping (URLSession.ResponseDisposition) -> Void)
-    func handleData(_ data: Data)
+    func handleData(_ data: Data, task: URLSessionDataTask)
     func handleDownloadWrite(totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64, task: URLSessionDownloadTask)
     func handleDownloadFinish(location: URL, response: URLResponse?)
     func handleComplete(error: Error?)
@@ -104,8 +105,9 @@ private final class MacDataTaskHandler: UpdaterTaskHandler {
             return
         }
         if let url = http.url {
+            let portOk = (url.port == nil || url.port == 443)
             let validHost = GitHubUpdater.isAllowedDownloadURL(url) ||
-                (allowAPIHost && url.user == nil && url.password == nil &&
+                (allowAPIHost && url.user == nil && url.password == nil && portOk &&
                  url.scheme?.lowercased() == "https" && url.host?.lowercased() == "api.github.com")
             if !validHost {
                 failed = true
@@ -116,9 +118,10 @@ private final class MacDataTaskHandler: UpdaterTaskHandler {
         completion(.allow)
     }
 
-    func handleData(_ data: Data) {
+    func handleData(_ data: Data, task: URLSessionDataTask) {
         if buffer.count + data.count > maxBytes {
             failed = true
+            task.cancel()
             return
         }
         buffer.append(data)
@@ -163,7 +166,7 @@ private final class MacDownloadTaskHandler: UpdaterTaskHandler {
         completion(.allow)
     }
 
-    func handleData(_ data: Data) {}
+    func handleData(_ data: Data, task: URLSessionDataTask) {}
 
     func handleDownloadWrite(totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64, task: URLSessionDownloadTask) {
         if totalBytesWritten > maxBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxBytes) {
@@ -200,6 +203,8 @@ private final class MacDownloadTaskHandler: UpdaterTaskHandler {
 private final class UpdaterSessionCoordinator: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
     private let lock = NSLock()
     private var handlers: [Int: UpdaterTaskHandler] = [:]
+    private var isInvalidated = false
+    private var sessionInitialized = false
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
@@ -210,10 +215,30 @@ private final class UpdaterSessionCoordinator: NSObject, URLSessionDataDelegate,
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
+    func invalidate() {
+        lock.lock()
+        isInvalidated = true
+        let activeHandlers = Array(handlers.values)
+        handlers.removeAll()
+        let shouldInvalidateSession = sessionInitialized
+        lock.unlock()
+        for handler in activeHandlers {
+            handler.handleComplete(error: URLError(.cancelled))
+        }
+        if shouldInvalidateSession {
+            session.invalidateAndCancel()
+        }
+    }
+
     func fetchDataSync(request: URLRequest, maxBytes: Int, allowAPIHost: Bool) -> MacFetchResult? {
+        lock.lock()
+        if isInvalidated {
+            lock.unlock()
+            return nil
+        }
+        sessionInitialized = true
         let handler = MacDataTaskHandler(maxBytes: maxBytes, allowAPIHost: allowAPIHost)
         let task = session.dataTask(with: request)
-        lock.lock()
         handlers[task.taskIdentifier] = handler
         lock.unlock()
         task.resume()
@@ -221,9 +246,14 @@ private final class UpdaterSessionCoordinator: NSObject, URLSessionDataDelegate,
     }
 
     func downloadFileSync(request: URLRequest, maxBytes: Int64, destination: URL) -> Bool {
+        lock.lock()
+        if isInvalidated {
+            lock.unlock()
+            return false
+        }
+        sessionInitialized = true
         let handler = MacDownloadTaskHandler(maxBytes: maxBytes, destination: destination)
         let task = session.downloadTask(with: request)
-        lock.lock()
         handlers[task.taskIdentifier] = handler
         lock.unlock()
         task.resume()
@@ -265,7 +295,7 @@ private final class UpdaterSessionCoordinator: NSObject, URLSessionDataDelegate,
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        handlerFor(dataTask)?.handleData(data)
+        handlerFor(dataTask)?.handleData(data, task: dataTask)
     }
 
     func urlSession(
@@ -321,8 +351,17 @@ final class GitHubUpdater {
     private let checkLock = NSLock()
     private var isChecking = false
     private var _stagedUpdate: MacStagedUpdate?
+    private var sessionEtag: String?
     private var _isDeferredApplyArmed = false
     private var hasLaunchedUpdater = false
+
+    deinit {
+        sessionCoordinator.invalidate()
+    }
+
+    func shutdown() {
+        sessionCoordinator.invalidate()
+    }
 
     var stagedUpdate: MacStagedUpdate? {
         checkLock.lock()
@@ -405,6 +444,7 @@ final class GitHubUpdater {
             return false
         }
         let fm = FileManager.default
+        let canonicalRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL
         guard let enumerator = fm.enumerator(
             at: rootURL,
             includingPropertiesForKeys: [.isSymbolicLinkKey],
@@ -414,9 +454,24 @@ final class GitHubUpdater {
         }
         for case let itemURL as URL in enumerator {
             if isSymbolicLink(at: itemURL) {
+                guard let rawDest = try? fm.destinationOfSymbolicLink(atPath: itemURL.path),
+                      !rawDest.isEmpty else {
+                    return false
+                }
+                let rawTargetURL: URL
+                if (rawDest as NSString).isAbsolutePath {
+                    rawTargetURL = URL(fileURLWithPath: rawDest).standardizedFileURL
+                } else {
+                    let parentCanonical = itemURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+                    rawTargetURL = URL(fileURLWithPath: rawDest, relativeTo: parentCanonical).standardizedFileURL
+                }
+                if !isPathStrictlyInside(rawTargetURL, rootURL: canonicalRoot) &&
+                    rawTargetURL.path != canonicalRoot.path {
+                    return false
+                }
                 let resolved = itemURL.resolvingSymlinksInPath().standardizedFileURL
-                if !isPathStrictlyInside(resolved, rootURL: rootURL) &&
-                    resolved.path != rootURL.resolvingSymlinksInPath().standardizedFileURL.path {
+                if !isPathStrictlyInside(resolved, rootURL: canonicalRoot) &&
+                    resolved.path != canonicalRoot.path {
                     return false
                 }
             }
@@ -509,6 +564,9 @@ final class GitHubUpdater {
               url.password == nil,
               url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else {
+            return false
+        }
+        if let port = url.port, port != 443 {
             return false
         }
         return allowedDownloadHosts.contains(host)
@@ -654,6 +712,8 @@ final class GitHubUpdater {
               staged.canApplyInPlace,
               let stagedApp = staged.stagedAppURL,
               let stagedBinary = staged.stagedBinaryURL,
+              let expectedBinarySha = staged.stagedBinarySha256,
+              !expectedBinarySha.isEmpty,
               let root = updatesRootOverride ?? Self.updatesRootURL() else {
             checkLock.unlock()
             return false
@@ -667,6 +727,14 @@ final class GitHubUpdater {
         }
         hasLaunchedUpdater = true
         checkLock.unlock()
+
+        guard let liveBinarySha = Self.sha256Hex(fileURL: stagedBinary),
+              Self.constantTimeEquals(liveBinarySha, expectedBinarySha) else {
+            checkLock.lock()
+            hasLaunchedUpdater = false
+            checkLock.unlock()
+            return false
+        }
 
         var args = [
             "--apply-update",
@@ -731,13 +799,25 @@ final class GitHubUpdater {
         }
     }
 
+    private func setSessionEtag(_ etag: String?) {
+        guard let trimmed = etag?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return
+        }
+        checkLock.lock()
+        sessionEtag = trimmed
+        checkLock.unlock()
+    }
+
     private func fetchAndStageLatest(alreadyStagedVersion: String?) -> MacStagedUpdate? {
         let updatesRoot = updatesRootOverride ?? Self.updatesRootURL()
         var req = URLRequest(url: Self.latestReleaseAPIURL)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("CineJoy-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        if let storedEtag = Self.readStoredEtag(updatesRoot: updatesRoot, currentVersion: currentVersion) {
-            req.setValue(storedEtag, forHTTPHeaderField: "If-None-Match")
+        checkLock.lock()
+        let memEtag = sessionEtag
+        checkLock.unlock()
+        if let activeEtag = memEtag ?? Self.readStoredEtag(updatesRoot: updatesRoot, currentVersion: currentVersion) {
+            req.setValue(activeEtag, forHTTPHeaderField: "If-None-Match")
         }
 
         guard let metaResult = sessionCoordinator.fetchDataSync(
@@ -762,10 +842,12 @@ final class GitHubUpdater {
         }
         if !Self.isNewerVersion(tag: tagName, currentVersion: currentVersion) {
             Self.writeStoredEtag(updatesRoot: updatesRoot, currentVersion: currentVersion, etag: metaResult.etag)
+            setSessionEtag(metaResult.etag)
             return nil
         }
         guard Self.shouldStageUpdate(tag: tagName, currentVersion: currentVersion, alreadyStagedVersion: alreadyStagedVersion),
               let assets = json["assets"] as? [[String: Any]] else {
+            setSessionEtag(metaResult.etag)
             return nil
         }
         let cleanVersion = String(tagName.dropFirst())
@@ -775,6 +857,7 @@ final class GitHubUpdater {
 
         let currentBundle = (targetBundleOverride ?? Bundle.main.bundleURL).standardizedFileURL
         if !Self.isTargetBundleWritable(currentBundle) {
+            setSessionEtag(metaResult.etag)
             return MacStagedUpdate(
                 version: cleanVersion,
                 canApplyInPlace: false,
@@ -782,6 +865,7 @@ final class GitHubUpdater {
                 stagedAppURL: nil,
                 stagedBinaryURL: nil,
                 sha256: nil,
+                stagedBinarySha256: nil,
                 changelog: changelog
             )
         }
@@ -881,12 +965,14 @@ final class GitHubUpdater {
               Self.isPathStrictlyInside(stagedBinary, rootURL: stagedApp),
               !Self.isSymbolicLink(at: stagedApp),
               !Self.isSymbolicLink(at: stagedBinary),
-              fm.isExecutableFile(atPath: stagedBinary.path) else {
+              fm.isExecutableFile(atPath: stagedBinary.path),
+              let binarySha = Self.sha256Hex(fileURL: stagedBinary) else {
             try? fm.removeItem(at: extractDir)
             return nil
         }
 
         Self.pruneStaleVersions(in: resolvedUpdatesRoot, keepVersion: cleanVersion)
+        setSessionEtag(metaResult.etag)
 
         return MacStagedUpdate(
             version: cleanVersion,
@@ -895,6 +981,7 @@ final class GitHubUpdater {
             stagedAppURL: stagedApp,
             stagedBinaryURL: stagedBinary,
             sha256: expectedSha,
+            stagedBinarySha256: binarySha,
             changelog: changelog
         )
     }

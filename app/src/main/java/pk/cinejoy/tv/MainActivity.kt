@@ -410,6 +410,7 @@ class MainActivity : AppCompatActivity() {
         targetWebView.webViewClient = CineJoyWebViewClient(
             onPageStart = { webView, url ->
                 hideErrorOverlay()
+                isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController.isVisible())
@@ -429,6 +430,7 @@ class MainActivity : AppCompatActivity() {
                 hideErrorOverlay()
                 failedNavAttempts = 0
                 crashRecoveryCount = 0
+                isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController.isVisible())
@@ -443,6 +445,7 @@ class MainActivity : AppCompatActivity() {
                 pushUpdateBannerIfReady()
             },
             onRouteChanged = { webView, url ->
+                isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController.isVisible())

@@ -184,6 +184,9 @@ inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
     if (parts.scheme != "https" || parts.hasUserInfo) {
         return false;
     }
+    if (parts.port != -1 && parts.port != 443) {
+        return false;
+    }
     return parts.host == "github.com" ||
         parts.host == "objects.githubusercontent.com" ||
         parts.host == "release-assets.githubusercontent.com";

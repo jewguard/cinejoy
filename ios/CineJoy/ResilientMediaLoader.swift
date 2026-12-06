@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
 
     static let resilientHTTPS = "cinejoy-resilient-https"
-    static let resilientHTTP = "cinejoy-resilient-http"
     static let maxManifestBytes = 4 * 1024 * 1024
 
     private static let uriRegex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"", options: [])
@@ -62,32 +61,22 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         guard var components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) else {
             return originalURL
         }
-        switch components.scheme?.lowercased() {
-        case "https":
+        if components.scheme?.lowercased() == "https" {
             components.scheme = resilientHTTPS
             return components.url ?? originalURL
-        case "http":
-            components.scheme = resilientHTTP
-            return components.url ?? originalURL
-        default:
-            return originalURL
         }
+        return originalURL
     }
 
     static func originalURL(from customURL: URL) -> URL? {
         guard var components = URLComponents(url: customURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
-        switch components.scheme?.lowercased() {
-        case resilientHTTPS:
+        if components.scheme?.lowercased() == resilientHTTPS {
             components.scheme = "https"
             return components.url
-        case resilientHTTP:
-            components.scheme = "http"
-            return components.url
-        default:
-            return customURL
         }
+        return customURL
     }
 
     init(customHeaders: [String: String] = [:]) {
