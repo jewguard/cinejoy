@@ -119,10 +119,11 @@ final class GitHubUpdateNotifier {
     private var isCancelled = false
     private var activeTask: URLSessionDataTask?
     private var activeSession: URLSession?
+    private var sessionEtag: String?
     private(set) var latestNotice: IOSUpdateNotice?
 
     init(
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.7",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.9",
         defaults: UserDefaults = .standard
     ) {
         self.currentVersion = currentVersion
@@ -230,6 +231,25 @@ final class GitHubUpdateNotifier {
         defaults.set(etag, forKey: Self.etagValueKey)
     }
 
+    func setSessionEtag(_ etag: String?) {
+        guard let trimmed = etag?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return
+        }
+        lock.lock()
+        sessionEtag = trimmed
+        lock.unlock()
+    }
+
+    func activeEtagForRequest() -> String? {
+        lock.lock()
+        let memEtag = sessionEtag
+        lock.unlock()
+        if let memEtag = memEtag, !memEtag.isEmpty {
+            return memEtag
+        }
+        return storedEtagIfValid()
+    }
+
     func dismissCurrentNotice() {
         lock.lock()
         let version = latestNotice?.version
@@ -266,7 +286,7 @@ final class GitHubUpdateNotifier {
         request.timeoutInterval = 12
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        if let etag = storedEtagIfValid() {
+        if let etag = activeEtagForRequest() {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
 
@@ -300,13 +320,16 @@ final class GitHubUpdateNotifier {
             }
             if !Self.isNewer(tag: tag, than: self.currentVersion) {
                 self.saveEtag(responseEtag)
+                self.setSessionEtag(responseEtag)
                 return
             }
             let version = String(tag.dropFirst())
             if self.defaults.string(forKey: Self.dismissedKey) == version {
                 self.saveEtag(responseEtag)
+                self.setSessionEtag(responseEtag)
                 return
             }
+            self.setSessionEtag(responseEtag)
             let pinnedTagURL = URL(string: "https://github.com/jewguard/cinejoy/releases/tag/\(tag)")
                 ?? Self.fallbackReleasesPageURL
             let body = (json["body"] as? String) ?? ""

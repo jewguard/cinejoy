@@ -121,6 +121,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var crashWindowStart: TimeInterval = 0
     private var lastFailedURL: URL?
     private var isWatchRoute = false
+    private var isWebExternalPlaybackActive = false
 
     private let backgroundDark = UIColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
     private let accentGreen = UIColor(red: 149.0 / 255.0, green: 1.0, blue: 80.0 / 255.0, alpha: 1.0)
@@ -257,15 +258,21 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     func releaseMediaResourcesForBackground() {
         nativePlayerController.releaseForBackground()
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-        webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
-        if !nativePlayerController.isPictureInPictureActive {
+        let keepBackgroundPlayback = nativePlayerController.isPictureInPictureActive ||
+            nativePlayerController.isExternalPlaybackActive ||
+            isWebExternalPlaybackActive
+        if !keepBackgroundPlayback {
+            webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
     func restoreMediaResourcesForForeground() {
         nativePlayerController.restoreFromBackground()
+        if isWatchRoute {
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
         webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         webView.evaluateJavaScript("if (window.__cinejoyResumeMedia) { window.__cinejoyResumeMedia(); }", completionHandler: nil)
     }
@@ -393,14 +400,21 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 webView.scrollView.bounces = !nextWatch
                 if nextWatch {
                     try? AVAudioSession.sharedInstance().setActive(true)
-                } else if !nativePlayerController.isPresented {
-                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                } else {
+                    isWebExternalPlaybackActive = false
+                    if !nativePlayerController.isPresented &&
+                        !nativePlayerController.isPictureInPictureActive &&
+                        !nativePlayerController.isExternalPlaybackActive {
+                        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    }
                 }
             }
             if let urlStr = dict["url"] as? String {
                 CrashGuard.saveLastURL(urlStr)
             }
             pushUpdateBannerIfReady()
+        case "webExternalPlaybackChanged":
+            isWebExternalPlaybackActive = (dict["active"] as? Bool) ?? false
         case "videoFitModeChanged":
             if let mode = dict["mode"] as? String {
                 nativePlayerController.applyFitMode(mode)
@@ -555,6 +569,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isWebExternalPlaybackActive = false
         let now = Date().timeIntervalSinceReferenceDate
         if now - crashWindowStart > Self.crashWindowSeconds {
             crashWindowStart = now
@@ -562,6 +577,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         }
         crashRecoveryCount += 1
         if crashRecoveryCount > Self.maxCrashRecoveries {
+            CrashGuard.clearRecoveryURL()
             dismissSplashOverlay()
             lastFailedURL = CrashGuard.homeURL
             showErrorOverlay(

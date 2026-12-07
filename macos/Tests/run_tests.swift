@@ -109,6 +109,17 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: outsideApp, targetURL: targetApp, updatesRootURL: updatesRoot), "source outside updates root rejected")
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: wrongNameApp, updatesRootURL: updatesRoot), "non-CineJoy.app target rejected")
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: wrongIdApp, updatesRootURL: updatesRoot), "mismatched bundle id rejected")
+        let missingTargetDir = tmpRoot.appendingPathComponent("WritableMissingParent", isDirectory: true)
+        try FileManager.default.createDirectory(at: missingTargetDir, withIntermediateDirectories: true)
+        let missingTarget = missingTargetDir.appendingPathComponent("CineJoy.app", isDirectory: true)
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: missingTarget, updatesRootURL: updatesRoot), "non-existent target rejected")
+
+        let symContentsParent = tmpRoot.appendingPathComponent("SymContents/CineJoy.app", isDirectory: true)
+        let realContents = targetApp.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: symContentsParent, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symContentsParent.appendingPathComponent("Contents"), withDestinationURL: realContents)
+        assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: symContentsParent, updatesRootURL: updatesRoot), "symlinked Contents in target rejected")
+
         assertTrue(!GitHubUpdater.isTargetBundleWritable(URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/CineJoy.app")), "AppTranslocation rejected")
 
         var launchCount = 0
@@ -182,9 +193,14 @@ enum MacTestRunner {
         let docStart = DesktopWebScripts.documentStartSource
         let docEnd = DesktopWebScripts.documentEndSource
         assertTrue(docStart.contains("https://subs2.wing.st"), "macOS subs2 preconnect present")
+        assertTrue(docStart.contains("https://recaps.wing.st"), "macOS recaps preconnect present")
         assertTrue(docStart.contains("https://subs2.wing.st/sub/"), "macOS subs2 subtitle retry present")
+        assertTrue(docStart.contains(".login-panel"), "macOS .login-panel notice mount present")
         assertTrue(docEnd.contains("webkitDisplayingFullscreen"), "macOS webkit fullscreen exit guard present")
         assertTrue(docEnd.contains("preferStorage"), "macOS storage zoom precedence present")
+        assertTrue(docEnd.contains("Storage.prototype.setItem"), "macOS same-tab setItem hook present")
+        assertTrue(docEnd.contains("vid.style.objectFit"), "macOS inline objectFit read present")
+        assertTrue(docEnd.contains("attributeFilter: [\"class\", \"style\"]"), "macOS style mutation observer present")
 
         let tmpFile = tmpRoot.appendingPathComponent("payload.bin")
         try "cinejoy-sha-test".data(using: .utf8)!.write(to: tmpFile)

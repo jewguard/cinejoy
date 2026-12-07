@@ -21,6 +21,12 @@ class CineJoyWebViewClient(
 
     companion object {
         private const val HOME_URL = "https://cinejoy.pk"
+
+        fun shouldReportSslErrorAsFatal(errorUrl: String?, currentPageUrl: String?): Boolean {
+            return errorUrl == null ||
+                errorUrl == currentPageUrl ||
+                AdBlockerFilter.isCineJoyHttpsUrl(errorUrl)
+        }
     }
 
     private var lastVisitedUrl: String = ""
@@ -75,8 +81,10 @@ class CineJoyWebViewClient(
         error: SslError?
     ) {
         handler?.cancel()
-        val failedUrl = error?.url ?: lastVisitedUrl.ifBlank { HOME_URL }
-        onLoadError("Secure connection could not be verified.", failedUrl)
+        if (shouldReportSslErrorAsFatal(error?.url, view?.url)) {
+            val failedUrl = error?.url ?: lastVisitedUrl.ifBlank { HOME_URL }
+            onLoadError("Secure connection could not be verified.", failedUrl)
+        }
     }
 
     override fun onReceivedError(

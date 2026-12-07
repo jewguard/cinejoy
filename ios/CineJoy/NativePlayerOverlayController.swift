@@ -10,6 +10,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
 
     var isPictureInPictureActive: Bool = false
 
+    var isExternalPlaybackActive: Bool {
+        return player?.isExternalPlaybackActive == true
+    }
+
     private weak var hostViewController: UIViewController?
     private var player: AVPlayer?
     private var playerViewController: AVPlayerViewController?
@@ -119,7 +123,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     func releaseForBackground() {
-        if isPictureInPictureActive {
+        if isPictureInPictureActive || player?.isExternalPlaybackActive == true {
             return
         }
         guard activeURLString != nil else {

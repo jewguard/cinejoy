@@ -1,5 +1,6 @@
 package pk.cinejoy.tv
 
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 
 class CineJoySecurityAndUpdaterTest {
@@ -213,11 +215,18 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("location.protocol !== \"https:\""))
         assertTrue(script.contains("cinejoy\\.pk"))
         assertTrue(script.contains("(\"$token\")"))
-        assertTrue(script.contains("__cinejoyCoreSyncToken"))
+        assertTrue(script.contains(SpatialNavigationEngine.coreSyncSlot))
+        assertTrue(script.contains(SpatialNavigationEngine.platformSyncSlot))
         assertTrue(script.contains("Object.defineProperty"))
         assertTrue(script.contains("https://subs2.wing.st"))
+        assertTrue(script.contains("https://recaps.wing.st"))
         assertTrue(script.contains("https://subs2.wing.st/sub/"))
+        assertTrue(script.contains(".login-panel"))
+        assertTrue(script.contains("Storage.prototype.setItem"))
+        assertTrue(script.contains("vid.style.objectFit"))
+        assertTrue(script.contains("attributeFilter: [\"class\", \"style\"]"))
         assertTrue(script.contains("preferStorage"))
+        assertFalse(script.contains("syncToken"))
         assertFalse(script.contains("window._tk"))
         assertFalse(script.contains("window.__cinejoyBridgeToken"))
 
@@ -226,7 +235,9 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(syncScript.contains("location.protocol!==\"https:\""))
         assertTrue(syncScript.contains("cinejoy\\.pk"))
         assertTrue(syncScript.contains("(\"$token\")"))
-        assertTrue(syncScript.contains("__cinejoyCoreSyncToken"))
+        assertTrue(syncScript.contains(SpatialNavigationEngine.coreSyncSlot))
+        assertTrue(syncScript.contains(SpatialNavigationEngine.platformSyncSlot))
+        assertFalse(syncScript.contains("syncToken"))
         assertFalse(syncScript.contains("window._tk"))
         assertFalse(syncScript.contains("window.__cinejoyBridgeToken"))
 
@@ -234,11 +245,112 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(platformScript.contains("window !== window.top"))
         assertTrue(platformScript.contains("location.protocol !== \"https:\""))
         assertTrue(platformScript.contains("cinejoy\\.pk"))
-        assertTrue(platformScript.contains("syncToken"))
+        assertTrue(platformScript.contains(SpatialNavigationEngine.platformSyncSlot))
         assertTrue(platformScript.contains("Object.defineProperty"))
-        assertTrue(platformScript.contains("__cinejoyBindVideoFit(null)"))
+        assertTrue(platformScript.contains("Object.freeze"))
+        assertTrue(platformScript.contains(".settings-popover"))
+        if (PlatformWebEngine.IS_TV_ENGINE) {
+            assertTrue(platformScript.contains(".bulletin"))
+            assertTrue(platformScript.contains("isVerticallyScrollableNode"))
+            assertTrue(platformScript.contains("hudWakeFocusRetryTimer"))
+        } else {
+            assertTrue(platformScript.contains("__cinejoyBindVideoFit(null)"))
+        }
         assertTrue(platformScript.contains("(\"$token\")"))
+        assertFalse(platformScript.contains("syncToken"))
         assertFalse(platformScript.contains("window._tk"))
         assertFalse(platformScript.contains("window.__cinejoyBridgeToken"))
+    }
+
+    @Test
+    fun sslErrorOnlyFailsForMainPageOrCineJoyOrigin() {
+        assertTrue(CineJoyWebViewClient.shouldReportSslErrorAsFatal(null, "https://cinejoy.pk/"))
+        assertTrue(CineJoyWebViewClient.shouldReportSslErrorAsFatal("https://cinejoy.pk/watch/1", "https://cinejoy.pk/watch/1"))
+        assertTrue(CineJoyWebViewClient.shouldReportSslErrorAsFatal("https://www.cinejoy.pk/api", "https://cinejoy.pk/watch/1"))
+        assertFalse(CineJoyWebViewClient.shouldReportSslErrorAsFatal("https://thirdparty.cdn.example/track.js", "https://cinejoy.pk/watch/1"))
+    }
+
+    @Test
+    fun recoveryUrlConsumesOnceAndClearsOnReset() {
+        val prefs = createInMemoryPrefs()
+        CineJoyApplication.saveLastUrl(prefs, "https://cinejoy.pk/watch/99")
+        assertEquals("https://cinejoy.pk/watch/99", CineJoyApplication.consumeRecoveryUrl(prefs))
+        assertEquals(CineJoyApplication.HOME_URL, CineJoyApplication.consumeRecoveryUrl(prefs))
+
+        CineJoyApplication.saveLastUrl(prefs, "https://cinejoy.pk/watch/100")
+        CineJoyApplication.clearRecoveryUrl(prefs)
+        assertEquals(CineJoyApplication.HOME_URL, CineJoyApplication.consumeRecoveryUrl(prefs))
+    }
+
+    @Test
+    fun updaterBannerNotSuppressedWhenInstallPermissionMissing() {
+        assertTrue(
+            GitHubUpdater.shouldSuppressUpdateBanner(
+                stagedVersion = "1.0.10",
+                dismissedVersion = "1.0.10",
+                applyOnNextOpen = true,
+                canRequestPackageInstalls = true
+            )
+        )
+        assertFalse(
+            GitHubUpdater.shouldSuppressUpdateBanner(
+                stagedVersion = "1.0.10",
+                dismissedVersion = "1.0.10",
+                applyOnNextOpen = true,
+                canRequestPackageInstalls = false
+            )
+        )
+        assertFalse(
+            GitHubUpdater.shouldSuppressUpdateBanner(
+                stagedVersion = "1.0.10",
+                dismissedVersion = null,
+                applyOnNextOpen = false,
+                canRequestPackageInstalls = false
+            )
+        )
+    }
+
+    private fun createInMemoryPrefs(): SharedPreferences {
+        val backing = mutableMapOf<String, Any?>()
+        lateinit var editorProxy: SharedPreferences.Editor
+        editorProxy = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "putString" -> {
+                    val k = args?.get(0) as? String
+                    val v = args?.get(1) as? String
+                    if (k != null) {
+                        if (v == null) backing.remove(k) else backing[k] = v
+                    }
+                    editorProxy
+                }
+                "remove" -> {
+                    val k = args?.get(0) as? String
+                    if (k != null) backing.remove(k)
+                    editorProxy
+                }
+                "clear" -> {
+                    backing.clear()
+                    editorProxy
+                }
+                "commit" -> true
+                "apply" -> Unit
+                else -> editorProxy
+            }
+        } as SharedPreferences.Editor
+
+        return Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getString" -> backing[args?.get(0) as? String] as? String ?: args?.get(1) as? String
+                "edit" -> editorProxy
+                "contains" -> backing.containsKey(args?.get(0) as? String)
+                else -> null
+            }
+        } as SharedPreferences
     }
 }

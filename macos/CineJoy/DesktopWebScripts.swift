@@ -24,7 +24,8 @@ enum DesktopWebScripts {
                 "https://server2.wing.st",
                 "https://api2.wing.st",
                 "https://imdb2.wing.st",
-                "https://subs2.wing.st"
+                "https://subs2.wing.st",
+                "https://recaps.wing.st"
             ];
             for (var i = 0; i < hosts.length; i++) {
                 var link = document.createElement("link");
@@ -92,7 +93,7 @@ enum DesktopWebScripts {
             if (!host) {
                 return;
             }
-            var card = host.querySelector("form") || host.firstElementChild || host;
+            var card = host.querySelector(".login-panel") || host.firstElementChild || host;
             var existing = document.getElementById("cinejoy-auth-status-notice");
             if (!message) {
                 if (existing && existing.parentNode) {
@@ -214,6 +215,7 @@ enum DesktopWebScripts {
     var bodyMo = null;
     var refreshTimer = null;
     var lastUrl = "";
+    var applyingVideoFit = false;
     var contentReadySent = false;
 
     function postBridgeMessage(payload) {
@@ -251,43 +253,58 @@ enum DesktopWebScripts {
     }
 
     function applyVideoFitMode(vid, preferStorage) {
-        if (!vid) {
+        if (!vid || applyingVideoFit) {
             return;
         }
-        var mode = "";
-        var hasClass = false;
-        if (!preferStorage) {
-            if (vid.classList && vid.classList.contains("object-cover")) {
-                mode = "cover";
-                hasClass = true;
-            } else if (vid.classList && vid.classList.contains("object-fill")) {
-                mode = "fill";
-                hasClass = true;
-            } else if (vid.classList && vid.classList.contains("object-contain")) {
-                mode = "contain";
-                hasClass = true;
-            }
-        }
-        if (!mode) {
-            try {
-                var rawSettings = localStorage.getItem("cinejoy_settings");
-                var parsed = rawSettings ? JSON.parse(rawSettings) : null;
-                if (parsed && typeof parsed.videoFitMode === "string") {
-                    mode = parsed.videoFitMode.toLowerCase();
+        applyingVideoFit = true;
+        try {
+            var mode = "";
+            var hasClass = false;
+            var hasInlineFit = false;
+            if (!preferStorage) {
+                var inlineFit = (vid.style && typeof vid.style.objectFit === "string")
+                    ? vid.style.objectFit.trim().toLowerCase()
+                    : "";
+                if (inlineFit === "cover" || inlineFit === "fill" || inlineFit === "contain") {
+                    mode = inlineFit;
+                    hasInlineFit = true;
+                } else if (vid.classList && vid.classList.contains("object-cover")) {
+                    mode = "cover";
+                    hasClass = true;
+                } else if (vid.classList && vid.classList.contains("object-fill")) {
+                    mode = "fill";
+                    hasClass = true;
+                } else if (vid.classList && vid.classList.contains("object-contain")) {
+                    mode = "contain";
+                    hasClass = true;
                 }
-            } catch (e) {}
-        }
-        if (mode !== "cover" && mode !== "fill") {
-            mode = "contain";
-        }
-        if (vid.classList) {
-            var targetCls = "object-" + mode;
-            if (preferStorage && !vid.classList.contains(targetCls)) {
-                vid.classList.remove("object-cover", "object-fill", "object-contain");
-                vid.classList.add(targetCls);
-            } else if (!hasClass && !vid.classList.contains(targetCls)) {
-                vid.classList.add(targetCls);
             }
+            if (!mode) {
+                try {
+                    var rawSettings = localStorage.getItem("cinejoy_settings");
+                    var parsed = rawSettings ? JSON.parse(rawSettings) : null;
+                    if (parsed && typeof parsed.videoFitMode === "string") {
+                        mode = parsed.videoFitMode.toLowerCase();
+                    }
+                } catch (e) {}
+            }
+            if (mode !== "cover" && mode !== "fill") {
+                mode = "contain";
+            }
+            if (vid.classList) {
+                var targetCls = "object-" + mode;
+                if ((preferStorage || hasInlineFit) && !vid.classList.contains(targetCls)) {
+                    vid.classList.remove("object-cover", "object-fill", "object-contain");
+                    vid.classList.add(targetCls);
+                } else if (!hasClass && !vid.classList.contains(targetCls)) {
+                    vid.classList.add(targetCls);
+                }
+            }
+            if (boundClassMo && typeof boundClassMo.takeRecords === "function") {
+                boundClassMo.takeRecords();
+            }
+        } finally {
+            applyingVideoFit = false;
         }
     }
 
@@ -492,7 +509,7 @@ enum DesktopWebScripts {
                     vid.addEventListener("loadedmetadata", function() { applyVideoFitMode(vid); });
                     if (typeof MutationObserver !== "undefined") {
                         boundClassMo = new MutationObserver(function() { applyVideoFitMode(vid); });
-                        boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+                        boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class", "style"] });
                     }
                 }
             }
@@ -539,6 +556,29 @@ enum DesktopWebScripts {
             if (v) { applyVideoFitMode(v, true); }
         }
     });
+    if (typeof Storage !== "undefined" && Storage.prototype && typeof Storage.prototype.setItem === "function" && !Storage.prototype.__cinejoySetItemHooked) {
+        try {
+            Object.defineProperty(Storage.prototype, "__cinejoySetItemHooked", {
+                value: true,
+                writable: false,
+                enumerable: false,
+                configurable: false
+            });
+        } catch (eHook) {
+            Storage.prototype.__cinejoySetItemHooked = true;
+        }
+        var origStorageSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(k, val) {
+            var ret = origStorageSetItem.apply(this, arguments);
+            try {
+                if (this === window.localStorage && k === "cinejoy_settings") {
+                    var v = document.querySelector("video");
+                    if (v) { applyVideoFitMode(v, true); }
+                }
+            } catch (eFit) {}
+            return ret;
+        };
+    }
 
     if (window.history) {
         var origPushState = window.history.pushState;
