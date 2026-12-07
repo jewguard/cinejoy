@@ -193,17 +193,37 @@ inline std::filesystem::path getUpdatesRootDir() {
     return dir;
 }
 
+inline constexpr bool isBenignCloudReparseTag(uint32_t tag) {
+    return (tag & ~0x0000F000u) == 0x9000001Au;
+}
+
 inline bool isReparsePoint(const std::filesystem::path& p) {
     DWORD attrs = GetFileAttributesW(p.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        return false;
+    }
+    std::wstring query = p.wstring();
+    while (query.size() > 3 && (query.back() == L'\\' || query.back() == L'/')) {
+        query.pop_back();
+    }
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW(query.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return true;
+    }
+    FindClose(hFind);
+    return !isBenignCloudReparseTag(static_cast<uint32_t>(fd.dwReserved0));
 }
 
 inline bool isRegularFileNoReparse(const std::filesystem::path& p) {
     DWORD attrs = GetFileAttributesW(p.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         return false;
     }
-    return (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return !isReparsePoint(p);
+    }
+    return true;
 }
 
 inline bool isDirectoryWritable(const std::filesystem::path& dir) {
@@ -222,7 +242,8 @@ inline bool isDirectoryWritable(const std::filesystem::path& dir) {
 inline bool validateApplyUpdatePaths(
     const std::filesystem::path& sourcePath,
     const std::filesystem::path& targetPath,
-    const std::filesystem::path& updatesRootDir
+    const std::filesystem::path& updatesRootDir,
+    std::filesystem::path* outCanonicalTarget = nullptr
 ) {
     if (sourcePath.empty() || !sourcePath.has_parent_path() ||
         targetPath.empty() || !targetPath.has_parent_path()) {
@@ -260,7 +281,13 @@ inline bool validateApplyUpdatePaths(
     if (updater::normalizePathForComparison(srcUtf8, true) == updater::normalizePathForComparison(dstUtf8, true)) {
         return false;
     }
-    return isDirectoryWritable(canonicalTarget.parent_path());
+    if (!isDirectoryWritable(canonicalTarget.parent_path())) {
+        return false;
+    }
+    if (outCanonicalTarget != nullptr) {
+        *outCanonicalTarget = canonicalTarget;
+    }
+    return true;
 }
 
 inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexOut) {
@@ -369,6 +396,37 @@ inline void writeStoredReleaseEtag(
     }
 }
 
+inline std::string readDismissedDownloadVersion(const std::filesystem::path& updatesDir) {
+    std::filesystem::path dismissedFile = updatesDir / L"dismissed_download.ver";
+    if (!isRegularFileNoReparse(dismissedFile)) {
+        return {};
+    }
+    std::ifstream in(dismissedFile, std::ios::in | std::ios::binary);
+    if (!in.is_open()) {
+        return {};
+    }
+    std::string ver;
+    std::getline(in, ver);
+    return updater::trimWhitespace(ver);
+}
+
+inline void writeDismissedDownloadVersion(
+    const std::filesystem::path& updatesDir,
+    const std::string& version
+) {
+    if (version.empty() || isReparsePoint(updatesDir)) {
+        return;
+    }
+    std::filesystem::path dismissedFile = updatesDir / L"dismissed_download.ver";
+    if (isReparsePoint(dismissedFile)) {
+        return;
+    }
+    std::ofstream out(dismissedFile, std::ios::out | std::ios::trunc | std::ios::binary);
+    if (out.is_open()) {
+        out << version << "\n";
+    }
+}
+
 inline void pruneLeftoverUpdateArtifacts(const std::string& currentVersion) {
     std::error_code ec;
     wchar_t selfBuf[MAX_PATH] = {};
@@ -387,7 +445,7 @@ inline void pruneLeftoverUpdateArtifacts(const std::string& currentVersion) {
         if (ec) break;
         std::wstring fname = entry.path().filename().wstring();
         std::string utf8Name = wideToUtf8(fname);
-        if (utf8Name == "release.etag") {
+        if (utf8Name == "release.etag" || utf8Name == "dismissed_download.ver") {
             continue;
         }
         if (utf8Name.size() > 4 && utf8Name.compare(utf8Name.size() - 4, 4, ".tmp") == 0) {
@@ -847,7 +905,7 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
     for (const auto& entry : std::filesystem::directory_iterator(updatesDir, ec)) {
         if (ec) break;
         std::wstring name = entry.path().filename().wstring();
-        if (name != destFileName && name != L"release.etag") {
+        if (name != destFileName && name != L"release.etag" && name != L"dismissed_download.ver") {
             std::filesystem::remove_all(entry.path(), ec);
         }
     }
@@ -961,8 +1019,9 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         return 1;
     }
     std::filesystem::path src(selfPath);
-    std::filesystem::path dst(targetPath);
-    if (!validateApplyUpdatePaths(src, dst, getUpdatesRootDir())) {
+    std::filesystem::path rawDst(targetPath);
+    std::filesystem::path canonicalDst;
+    if (!validateApplyUpdatePaths(src, rawDst, getUpdatesRootDir(), &canonicalDst)) {
         return 1;
     }
 
@@ -981,14 +1040,27 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         }
     }
 
-    std::wstring targetNew = targetPath + L".new";
-    std::wstring targetOld = targetPath + L".old";
+    std::filesystem::path verifiedDst;
+    if (!validateApplyUpdatePaths(src, canonicalDst, getUpdatesRootDir(), &verifiedDst)) {
+        return 1;
+    }
+    const std::wstring canonicalTargetW = verifiedDst.wstring();
+
+    std::wstring targetNew = canonicalTargetW + L".new";
+    std::wstring targetOld = canonicalTargetW + L".old";
+    std::filesystem::path newPathObj(targetNew);
+    std::filesystem::path oldPathObj(targetOld);
+    if (isReparsePoint(newPathObj) || isReparsePoint(oldPathObj)) {
+        return 2;
+    }
     DeleteFileW(targetNew.c_str());
+    if (isReparsePoint(newPathObj)) {
+        return 2;
+    }
     if (!CopyFileW(selfPath, targetNew.c_str(), FALSE)) {
         DeleteFileW(targetNew.c_str());
         return 2;
     }
-    std::filesystem::path newPathObj(targetNew);
     std::string copiedSha;
     uintmax_t copiedSize = std::filesystem::file_size(newPathObj, ec);
     if (ec || !isRegularFileNoReparse(newPathObj) || copiedSize != selfSize ||
@@ -999,22 +1071,30 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
 
     bool replaced = false;
     for (int attempt = 0; attempt < 25; attempt++) {
+        if (isReparsePoint(oldPathObj) || isReparsePoint(newPathObj) || isReparsePoint(verifiedDst)) {
+            DeleteFileW(targetNew.c_str());
+            return 2;
+        }
         DeleteFileW(targetOld.c_str());
+        if (isReparsePoint(oldPathObj)) {
+            DeleteFileW(targetNew.c_str());
+            return 2;
+        }
         bool movedOld = false;
-        if (GetFileAttributesW(targetPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            if (!MoveFileExW(targetPath.c_str(), targetOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (GetFileAttributesW(canonicalTargetW.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (!MoveFileExW(canonicalTargetW.c_str(), targetOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 Sleep(200);
                 continue;
             }
             movedOld = true;
         }
-        if (MoveFileExW(targetNew.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (MoveFileExW(targetNew.c_str(), canonicalTargetW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             DeleteFileW(targetOld.c_str());
             replaced = true;
             break;
         }
         if (movedOld) {
-            MoveFileExW(targetOld.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+            MoveFileExW(targetOld.c_str(), canonicalTargetW.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
         Sleep(200);
     }
@@ -1023,8 +1103,8 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         DeleteFileW(targetNew.c_str());
     }
 
-    if (relaunch && isRegularFileNoReparse(dst)) {
-        launchTargetExe(targetPath);
+    if (relaunch && isRegularFileNoReparse(verifiedDst)) {
+        launchTargetExe(canonicalTargetW);
     }
     return replaced ? 0 : 2;
 }

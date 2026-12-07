@@ -2,11 +2,30 @@ package pk.cinejoy.tv
 
 import android.os.Looper
 import android.webkit.WebView
+import java.security.SecureRandom
 
 object SpatialNavigationEngine {
 
+    private fun generateSlotName(prefix: String): String {
+        val bytes = ByteArray(12)
+        SecureRandom().nextBytes(bytes)
+        val hex = CharArray(24)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return prefix + String(hex)
+    }
+
+    internal val coreSyncSlot: String = generateSlotName("__cj_cs_")
+    internal val platformSyncSlot: String = generateSlotName("__cj_ps_")
+
     fun buildCoreScript(bridgeToken: String): String {
         val safeToken = if (bridgeToken.matches(Regex("^[0-9a-f]{64}$"))) bridgeToken else ""
+        val coreSlot = coreSyncSlot
+        val platformSlot = platformSyncSlot
         return """
 (function(_tk) {
     if (window !== window.top) {
@@ -15,21 +34,17 @@ object SpatialNavigationEngine {
     if (location.protocol !== "https:" || !/(^|\.)cinejoy\.pk$/i.test(location.hostname)) {
         return;
     }
-    if (window.__cinejoyCoreInstalled) {
-        if (typeof window.__cinejoyCoreSyncToken === "function") {
-            window.__cinejoyCoreSyncToken(_tk);
+    if (Object.prototype.hasOwnProperty.call(window, "$coreSlot")) {
+        if (typeof window["$coreSlot"] === "function") {
+            window["$coreSlot"](_tk);
         }
-        if (window.__cinejoyMobileHud && typeof window.__cinejoyMobileHud.syncToken === "function") {
-            window.__cinejoyMobileHud.syncToken(_tk);
-        }
-        if (window.__cinejoySpatialNav && typeof window.__cinejoySpatialNav.syncToken === "function") {
-            window.__cinejoySpatialNav.syncToken(_tk);
+        if (Object.prototype.hasOwnProperty.call(window, "$platformSlot") && typeof window["$platformSlot"] === "function") {
+            window["$platformSlot"](_tk, false);
         }
         return;
     }
-    window.__cinejoyCoreInstalled = true;
     try {
-        Object.defineProperty(window, "__cinejoyCoreSyncToken", {
+        Object.defineProperty(window, "$coreSlot", {
             value: function(nextTk) {
                 if (typeof nextTk === "string" && /^[0-9a-f]{64}$/.test(nextTk)) {
                     _tk = nextTk;
@@ -54,7 +69,8 @@ object SpatialNavigationEngine {
                 "https://server2.wing.st",
                 "https://api2.wing.st",
                 "https://imdb2.wing.st",
-                "https://subs2.wing.st"
+                "https://subs2.wing.st",
+                "https://recaps.wing.st"
             ];
             for (var i = 0; i < hosts.length; i++) {
                 var link = document.createElement("link");
@@ -122,7 +138,7 @@ object SpatialNavigationEngine {
             if (!host) {
                 return;
             }
-            var card = host.querySelector("form") || host.firstElementChild || host;
+            var card = host.querySelector(".login-panel") || host.firstElementChild || host;
             var existing = document.getElementById("cinejoy-auth-status-notice");
             if (!message) {
                 if (existing && existing.parentNode) {
@@ -222,6 +238,7 @@ object SpatialNavigationEngine {
     var lastPostedFitMode = "";
     var boundFitVid = null;
     var boundFitMo = null;
+    var applyingVideoFit = false;
 
     function detachFitObserver() {
         if (boundFitMo) {
@@ -260,52 +277,67 @@ object SpatialNavigationEngine {
     ensureVideoFitStyles();
 
     window.__cinejoyApplyVideoFit = function(vid, preferStorage) {
-        if (!vid) {
+        if (!vid || applyingVideoFit) {
             return;
         }
-        ensureVideoFitStyles();
-        var mode = "";
-        var hasClass = false;
-        if (!preferStorage) {
-            if (vid.classList && vid.classList.contains("object-cover")) {
-                mode = "cover";
-                hasClass = true;
-            } else if (vid.classList && vid.classList.contains("object-fill")) {
-                mode = "fill";
-                hasClass = true;
-            } else if (vid.classList && vid.classList.contains("object-contain")) {
+        applyingVideoFit = true;
+        try {
+            ensureVideoFitStyles();
+            var mode = "";
+            var hasClass = false;
+            var hasInlineFit = false;
+            if (!preferStorage) {
+                var inlineFit = (vid.style && typeof vid.style.objectFit === "string")
+                    ? vid.style.objectFit.trim().toLowerCase()
+                    : "";
+                if (inlineFit === "cover" || inlineFit === "fill" || inlineFit === "contain") {
+                    mode = inlineFit;
+                    hasInlineFit = true;
+                } else if (vid.classList && vid.classList.contains("object-cover")) {
+                    mode = "cover";
+                    hasClass = true;
+                } else if (vid.classList && vid.classList.contains("object-fill")) {
+                    mode = "fill";
+                    hasClass = true;
+                } else if (vid.classList && vid.classList.contains("object-contain")) {
+                    mode = "contain";
+                    hasClass = true;
+                }
+            }
+            if (!mode) {
+                try {
+                    var rawSettings = localStorage.getItem("cinejoy_settings");
+                    var parsed = rawSettings ? JSON.parse(rawSettings) : null;
+                    if (parsed && typeof parsed.videoFitMode === "string") {
+                        mode = parsed.videoFitMode.toLowerCase();
+                    }
+                } catch (e) {}
+            }
+            if (mode !== "cover" && mode !== "fill") {
                 mode = "contain";
-                hasClass = true;
             }
-        }
-        if (!mode) {
-            try {
-                var rawSettings = localStorage.getItem("cinejoy_settings");
-                var parsed = rawSettings ? JSON.parse(rawSettings) : null;
-                if (parsed && typeof parsed.videoFitMode === "string") {
-                    mode = parsed.videoFitMode.toLowerCase();
+            if (vid.classList) {
+                var targetCls = "object-" + mode;
+                if ((preferStorage || hasInlineFit) && !vid.classList.contains(targetCls)) {
+                    vid.classList.remove("object-cover", "object-fill", "object-contain");
+                    vid.classList.add(targetCls);
+                } else if (!hasClass && !vid.classList.contains(targetCls)) {
+                    vid.classList.add(targetCls);
                 }
-            } catch (e) {}
-        }
-        if (mode !== "cover" && mode !== "fill") {
-            mode = "contain";
-        }
-        if (vid.classList) {
-            var targetCls = "object-" + mode;
-            if (preferStorage && !vid.classList.contains(targetCls)) {
-                vid.classList.remove("object-cover", "object-fill", "object-contain");
-                vid.classList.add(targetCls);
-            } else if (!hasClass && !vid.classList.contains(targetCls)) {
-                vid.classList.add(targetCls);
             }
-        }
-        if (lastPostedFitMode !== mode) {
-            lastPostedFitMode = mode;
-            try {
-                if (window.__cinejoyNative && window.__cinejoyNative.setVideoFitMode) {
-                    window.__cinejoyNative.setVideoFitMode(_tk, mode);
-                }
-            } catch (eNat) {}
+            if (boundFitMo && typeof boundFitMo.takeRecords === "function") {
+                boundFitMo.takeRecords();
+            }
+            if (lastPostedFitMode !== mode) {
+                lastPostedFitMode = mode;
+                try {
+                    if (window.__cinejoyNative && window.__cinejoyNative.setVideoFitMode) {
+                        window.__cinejoyNative.setVideoFitMode(_tk, mode);
+                    }
+                } catch (eNat) {}
+            }
+        } finally {
+            applyingVideoFit = false;
         }
     };
 
@@ -329,7 +361,7 @@ object SpatialNavigationEngine {
             boundFitMo = new MutationObserver(function() {
                 window.__cinejoyApplyVideoFit(vid);
             });
-            boundFitMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+            boundFitMo.observe(vid, { attributes: true, attributeFilter: ["class", "style"] });
         }
     };
 
@@ -349,6 +381,31 @@ object SpatialNavigationEngine {
                 }
             }
         });
+        if (typeof Storage !== "undefined" && Storage.prototype && typeof Storage.prototype.setItem === "function" && !Storage.prototype.__cinejoySetItemHooked) {
+            try {
+                Object.defineProperty(Storage.prototype, "__cinejoySetItemHooked", {
+                    value: true,
+                    writable: false,
+                    enumerable: false,
+                    configurable: false
+                });
+            } catch (eHook) {
+                Storage.prototype.__cinejoySetItemHooked = true;
+            }
+            var origStorageSetItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(k, val) {
+                var ret = origStorageSetItem.apply(this, arguments);
+                try {
+                    if (this === window.localStorage && k === "cinejoy_settings") {
+                        var v = document.querySelector("video");
+                        if (v && window.__cinejoyApplyVideoFit) {
+                            window.__cinejoyApplyVideoFit(v, true);
+                        }
+                    }
+                } catch (eFit) {}
+                return ret;
+            };
+        }
     }
 
     window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
@@ -602,7 +659,9 @@ object SpatialNavigationEngine {
 
     fun buildCoreTokenSyncScript(bridgeToken: String): String {
         val safeToken = if (bridgeToken.matches(Regex("^[0-9a-f]{64}$"))) bridgeToken else ""
-        return "(function(_tk){if(window!==window.top){return;}if(location.protocol!==\"https:\"||!/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)){return;}if(typeof window.__cinejoyCoreSyncToken===\"function\"){window.__cinejoyCoreSyncToken(_tk);}if(window.__cinejoyMobileHud&&typeof window.__cinejoyMobileHud.syncToken===\"function\"){window.__cinejoyMobileHud.syncToken(_tk);}if(window.__cinejoySpatialNav&&typeof window.__cinejoySpatialNav.syncToken===\"function\"){window.__cinejoySpatialNav.syncToken(_tk);}})(\"$safeToken\");"
+        val coreSlot = coreSyncSlot
+        val platformSlot = platformSyncSlot
+        return "(function(_tk){if(window!==window.top){return;}if(location.protocol!==\"https:\"||!/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)){return;}if(Object.prototype.hasOwnProperty.call(window,\"$coreSlot\")&&typeof window[\"$coreSlot\"]===\"function\"){window[\"$coreSlot\"](_tk);}if(Object.prototype.hasOwnProperty.call(window,\"$platformSlot\")&&typeof window[\"$platformSlot\"]===\"function\"){window[\"$platformSlot\"](_tk,false);}})(\"$safeToken\");"
     }
 
     fun syncBridgeTokens(webView: WebView, bridgeToken: String?) {
@@ -615,7 +674,7 @@ object SpatialNavigationEngine {
     fun injectIntoWebView(webView: WebView, bridgeToken: String?) {
         val token = bridgeToken ?: return
         runOnUiImmediate(webView) {
-            safeEvaluateJs(webView, "Boolean(window.__cinejoyCoreInstalled)") { raw ->
+            safeEvaluateJs(webView, "Object.prototype.hasOwnProperty.call(window,\"$coreSyncSlot\")") { raw ->
                 val installed = raw?.trim() == "true"
                 if (!installed) {
                     safeEvaluateJs(webView, buildCoreScript(token))

@@ -182,25 +182,25 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openNativePlayer(token: String?, streamUrl: String?, headersJson: String?, startPositionMs: Long) {
-            if (streamUrl.isNullOrBlank() || !AdBlockerFilter.isAllowedMediaUrl(streamUrl)) {
-                return
-            }
-            val parsedHeaders = mutableMapOf<String, String>()
-            if (!headersJson.isNullOrBlank() && headersJson.length <= 4096) {
-                try {
-                    val obj = JSONObject(headersJson)
-                    val keys = obj.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val value = obj.optString(key, "")
-                        if (key.isNotBlank() && value.isNotBlank() && key.length <= 128 && value.length <= 1024) {
-                            parsedHeaders[key] = value
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-            }
             runIfTrustedOrigin(token) {
+                if (streamUrl.isNullOrBlank() || !AdBlockerFilter.isAllowedMediaUrl(streamUrl)) {
+                    return@runIfTrustedOrigin
+                }
+                val parsedHeaders = mutableMapOf<String, String>()
+                if (!headersJson.isNullOrBlank() && headersJson.length <= 4096) {
+                    try {
+                        val obj = JSONObject(headersJson)
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val value = obj.optString(key, "")
+                            if (key.isNotBlank() && value.isNotBlank() && key.length <= 128 && value.length <= 1024) {
+                                parsedHeaders[key] = value
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
                 if (::exoPlayerController.isInitialized) {
                     exoPlayerController.openStream(streamUrl, parsedHeaders, startPositionMs)
                 }
@@ -531,7 +531,7 @@ class MainActivity : AppCompatActivity() {
             crashRecoveryCount = 0
             crashWindowStartMs = 0L
             hideErrorOverlay()
-            recreateWebView(CineJoyApplication.consumeRecoveryUrl(this))
+            recreateWebView(lastFailedUrl)
             return
         }
         if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized) {
@@ -565,6 +565,7 @@ class MainActivity : AppCompatActivity() {
             crashRecoveryCount++
             if (crashRecoveryCount > MAX_WEBVIEW_CRASH_RECOVERIES) {
                 needsWebViewRecreation = true
+                CineJoyApplication.clearRecoveryUrl(this)
                 showNativeErrorOverlay("The page renderer stopped repeatedly. Press Retry Now to reload.", CineJoyApplication.HOME_URL)
                 return@runOnUiThread
             }
@@ -575,8 +576,7 @@ class MainActivity : AppCompatActivity() {
     private fun recreateWebView(urlToLoad: String) {
         bridgeTokenManager.invalidate()
         if (::chromeClient.isInitialized) {
-            chromeClient.exitCustomViewIfActive()
-            chromeClient.dismissPopup()
+            chromeClient.shutdown()
         }
         val oldWebView = cinejoyWebView
         try {

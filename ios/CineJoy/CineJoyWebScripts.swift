@@ -24,7 +24,8 @@ enum CineJoyWebScripts {
                 "https://server2.wing.st",
                 "https://api2.wing.st",
                 "https://imdb2.wing.st",
-                "https://subs2.wing.st"
+                "https://subs2.wing.st",
+                "https://recaps.wing.st"
             ];
             for (var i = 0; i < hosts.length; i++) {
                 var link = document.createElement("link");
@@ -92,7 +93,7 @@ enum CineJoyWebScripts {
             if (!host) {
                 return;
             }
-            var card = host.querySelector("form") || host.firstElementChild || host;
+            var card = host.querySelector(".login-panel") || host.firstElementChild || host;
             var existing = document.getElementById("cinejoy-auth-status-notice");
             if (!message) {
                 if (existing && existing.parentNode) {
@@ -191,10 +192,14 @@ enum CineJoyWebScripts {
     window.__cinejoyReleaseMedia = function(preservePos) {
         try {
             var videos = document.querySelectorAll("video");
-            var hadVideo = videos.length > 0;
+            var releasedAny = false;
             var savedTime = 0;
             for (var i = 0; i < videos.length; i++) {
                 var v = videos[i];
+                if (v.webkitPresentationMode === "picture-in-picture" || v.webkitCurrentPlaybackTargetIsWireless) {
+                    continue;
+                }
+                releasedAny = true;
                 if (preservePos && !savedTime && v.currentTime && !isNaN(v.currentTime) && v.currentTime > 1) {
                     savedTime = v.currentTime;
                 }
@@ -203,7 +208,7 @@ enum CineJoyWebScripts {
                 try { v.srcObject = null; } catch (e3) {}
                 try { v.load(); } catch (e4) {}
             }
-            if (preservePos && hadVideo && location.pathname.indexOf("/watch/") !== -1) {
+            if (preservePos && releasedAny && location.pathname.indexOf("/watch/") !== -1) {
                 sessionStorage.setItem("__cj_bg_resume", JSON.stringify({
                     path: location.pathname,
                     time: savedTime,
@@ -297,6 +302,8 @@ enum CineJoyWebScripts {
     var lastReportedWatch = null;
     var lastReportedUrl = "";
     var lastPostedFitMode = "";
+    var lastReportedWebExternal = null;
+    var applyingVideoFit = false;
     var contentReadySent = false;
 
     function ensureViewportMeta() {
@@ -359,47 +366,62 @@ enum CineJoyWebScripts {
     }
 
     function applyVideoFitMode(vid, preferStorage) {
-        if (!vid) {
+        if (!vid || applyingVideoFit) {
             return;
         }
-        var mode = "";
-        var hasClass = false;
-        if (!preferStorage) {
-            if (vid.classList && vid.classList.contains("object-cover")) {
-                mode = "cover";
-                hasClass = true;
-            } else if (vid.classList && vid.classList.contains("object-fill")) {
-                mode = "fill";
-                hasClass = true;
-            } else if (vid.classList && vid.classList.contains("object-contain")) {
-                mode = "contain";
-                hasClass = true;
-            }
-        }
-        if (!mode) {
-            try {
-                var rawSettings = localStorage.getItem("cinejoy_settings");
-                var parsed = rawSettings ? JSON.parse(rawSettings) : null;
-                if (parsed && typeof parsed.videoFitMode === "string") {
-                    mode = parsed.videoFitMode.toLowerCase();
+        applyingVideoFit = true;
+        try {
+            var mode = "";
+            var hasClass = false;
+            var hasInlineFit = false;
+            if (!preferStorage) {
+                var inlineFit = (vid.style && typeof vid.style.objectFit === "string")
+                    ? vid.style.objectFit.trim().toLowerCase()
+                    : "";
+                if (inlineFit === "cover" || inlineFit === "fill" || inlineFit === "contain") {
+                    mode = inlineFit;
+                    hasInlineFit = true;
+                } else if (vid.classList && vid.classList.contains("object-cover")) {
+                    mode = "cover";
+                    hasClass = true;
+                } else if (vid.classList && vid.classList.contains("object-fill")) {
+                    mode = "fill";
+                    hasClass = true;
+                } else if (vid.classList && vid.classList.contains("object-contain")) {
+                    mode = "contain";
+                    hasClass = true;
                 }
-            } catch (e) {}
-        }
-        if (mode !== "cover" && mode !== "fill") {
-            mode = "contain";
-        }
-        if (vid.classList) {
-            var targetCls = "object-" + mode;
-            if (preferStorage && !vid.classList.contains(targetCls)) {
-                vid.classList.remove("object-cover", "object-fill", "object-contain");
-                vid.classList.add(targetCls);
-            } else if (!hasClass && !vid.classList.contains(targetCls)) {
-                vid.classList.add(targetCls);
             }
-        }
-        if (lastPostedFitMode !== mode) {
-            lastPostedFitMode = mode;
-            postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
+            if (!mode) {
+                try {
+                    var rawSettings = localStorage.getItem("cinejoy_settings");
+                    var parsed = rawSettings ? JSON.parse(rawSettings) : null;
+                    if (parsed && typeof parsed.videoFitMode === "string") {
+                        mode = parsed.videoFitMode.toLowerCase();
+                    }
+                } catch (e) {}
+            }
+            if (mode !== "cover" && mode !== "fill") {
+                mode = "contain";
+            }
+            if (vid.classList) {
+                var targetCls = "object-" + mode;
+                if ((preferStorage || hasInlineFit) && !vid.classList.contains(targetCls)) {
+                    vid.classList.remove("object-cover", "object-fill", "object-contain");
+                    vid.classList.add(targetCls);
+                } else if (!hasClass && !vid.classList.contains(targetCls)) {
+                    vid.classList.add(targetCls);
+                }
+            }
+            if (boundClassMo && typeof boundClassMo.takeRecords === "function") {
+                boundClassMo.takeRecords();
+            }
+            if (lastPostedFitMode !== mode) {
+                lastPostedFitMode = mode;
+                postBridgeMessage({ type: "videoFitModeChanged", mode: mode });
+            }
+        } finally {
+            applyingVideoFit = false;
         }
     }
 
@@ -550,6 +572,15 @@ enum CineJoyWebScripts {
         return !!(vid && !vid.error && (vid.videoWidth > 0 || vid.readyState >= 2));
     }
 
+    function reportWebExternalPlayback(vid) {
+        var active = !!(vid && (vid.webkitPresentationMode === "picture-in-picture" || vid.webkitCurrentPlaybackTargetIsWireless));
+        if (lastReportedWebExternal === active) {
+            return;
+        }
+        lastReportedWebExternal = active;
+        postBridgeMessage({ type: "webExternalPlaybackChanged", active: active });
+    }
+
     function reportRouteState(onWatch) {
         if (lastReportedWatch === onWatch && lastReportedUrl === location.href) {
             return;
@@ -583,7 +614,7 @@ enum CineJoyWebScripts {
     }
 
     function hasActiveDialog() {
-        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel');
+        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel, .settings-popover');
         for (var i = 0; i < nodes.length; i++) {
             var style = window.getComputedStyle(nodes[i]);
             if (style && style.display !== "none" && style.visibility !== "hidden") {
@@ -697,11 +728,18 @@ enum CineJoyWebScripts {
                 clearTimer();
                 document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             });
+            vid.addEventListener("webkitpresentationmodechanged", function() {
+                reportWebExternalPlayback(vid);
+            });
+            vid.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", function() {
+                reportWebExternalPlayback(vid);
+            });
+            reportWebExternalPlayback(vid);
             if (typeof MutationObserver !== "undefined") {
                 boundClassMo = new MutationObserver(function() {
                     applyVideoFitMode(vid);
                 });
-                boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class"] });
+                boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class", "style"] });
             }
         }
     }
@@ -722,6 +760,7 @@ enum CineJoyWebScripts {
         injectSafeAreaAndHudStyles();
         if (boundVid && (!document.body || !document.body.contains(boundVid))) {
             detachVideoObserver();
+            reportWebExternalPlayback(null);
         }
         if (window.__cinejoyRenderUpdateBanner) {
             window.__cinejoyRenderUpdateBanner();
@@ -740,6 +779,7 @@ enum CineJoyWebScripts {
             }
         } else {
             reportRouteState(false);
+            reportWebExternalPlayback(null);
             clearTimer();
             lastPostedFitMode = "";
             if (boundVid || boundClassMo) {
@@ -806,6 +846,31 @@ enum CineJoyWebScripts {
             }
         }
     });
+    if (typeof Storage !== "undefined" && Storage.prototype && typeof Storage.prototype.setItem === "function" && !Storage.prototype.__cinejoySetItemHooked) {
+        try {
+            Object.defineProperty(Storage.prototype, "__cinejoySetItemHooked", {
+                value: true,
+                writable: false,
+                enumerable: false,
+                configurable: false
+            });
+        } catch (eHook) {
+            Storage.prototype.__cinejoySetItemHooked = true;
+        }
+        var origStorageSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(k, val) {
+            var ret = origStorageSetItem.apply(this, arguments);
+            try {
+                if (this === window.localStorage && k === "cinejoy_settings") {
+                    var v = document.querySelector("video");
+                    if (v) {
+                        applyVideoFitMode(v, true);
+                    }
+                }
+            } catch (eFit) {}
+            return ret;
+        };
+    }
 
     if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", repositionModalsForKeyboard);

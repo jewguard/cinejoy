@@ -29,6 +29,9 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         var remainingToSkip: Int64 = 0
         var remainingToDeliver: Int64?
         var manifestBuffer: Data?
+        var sentRangeHeader = false
+        var forceFullManifest = false
+        var shouldRefetchFullManifest = false
         var shouldRetryInComplete = false
         var completedByRangeLimit = false
 
@@ -161,7 +164,8 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     private func performRequest(
         for loadingRequest: AVAssetResourceLoadingRequest,
         targetURL: URL,
-        attempt: Int
+        attempt: Int,
+        forceFullManifest: Bool = false
     ) {
         let reqKey = ObjectIdentifier(loadingRequest)
         pendingRetries.removeValue(forKey: reqKey)
@@ -180,7 +184,8 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         }
 
         let state = ActiveLoadState(loadingRequest: loadingRequest, targetURL: targetURL, attempt: attempt)
-        let isLikelyPlaylist = targetURL.pathExtension.lowercased() == "m3u8"
+        state.forceFullManifest = forceFullManifest
+        let isLikelyPlaylist = forceFullManifest || targetURL.pathExtension.lowercased() == "m3u8"
         if isLikelyPlaylist {
             state.isManifest = true
             state.manifestBuffer = Data()
@@ -188,8 +193,10 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             if !state.requestsToEnd && state.requestedLength > 0 {
                 let end = state.requestedOffset + Int64(state.requestedLength) - 1
                 urlRequest.setValue("bytes=\(state.requestedOffset)-\(end)", forHTTPHeaderField: "Range")
+                state.sentRangeHeader = true
             } else if state.requestedOffset > 0 {
                 urlRequest.setValue("bytes=\(state.requestedOffset)-", forHTTPHeaderField: "Range")
+                state.sentRangeHeader = true
             }
         }
 
@@ -256,6 +263,17 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             completionHandler(.cancel)
             return
         }
+        if Self.shouldRefetchManifestWithoutRange(
+            statusCode: http.statusCode,
+            mimeType: state.mimeType,
+            resolvedURL: state.resolvedURL,
+            sentRangeHeader: state.sentRangeHeader,
+            forceFullManifest: state.forceFullManifest
+        ) {
+            state.shouldRefetchFullManifest = true
+            completionHandler(.cancel)
+            return
+        }
 
         if state.resolvedURL.pathExtension.lowercased() == "m3u8" || state.mimeType.contains("mpegurl") {
             state.isManifest = true
@@ -288,6 +306,11 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
 
         if !state.isManifest && !state.hasDeliveredBytes && !state.isContentInfoPopulated {
             if Self.looksLikeM3U8Playlist(data) {
+                if state.statusCode == 206 && state.sentRangeHeader && !state.forceFullManifest {
+                    state.shouldRefetchFullManifest = true
+                    dataTask.cancel()
+                    return
+                }
                 state.isManifest = true
                 state.manifestBuffer = Data()
             } else {
@@ -349,6 +372,15 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             state.loadingRequest.finishLoading(with: URLError(.cancelled))
             return
         }
+        if state.shouldRefetchFullManifest {
+            performRequest(
+                for: state.loadingRequest,
+                targetURL: state.targetURL,
+                attempt: state.attempt,
+                forceFullManifest: true
+            )
+            return
+        }
         if Self.isRangeLimitCompletion(
             completedByRangeLimit: state.completedByRangeLimit,
             requestCancelled: state.loadingRequest.isCancelled
@@ -368,7 +400,12 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             let jitter = Double.random(in: 0.0...0.12)
             let item = DispatchWorkItem { [weak self] in
                 guard let self = self, !self.isInvalidated else { return }
-                self.performRequest(for: state.loadingRequest, targetURL: state.targetURL, attempt: state.attempt + 1)
+                self.performRequest(
+                    for: state.loadingRequest,
+                    targetURL: state.targetURL,
+                    attempt: state.attempt + 1,
+                    forceFullManifest: state.forceFullManifest
+                )
             }
             pendingRetries[reqKey] = item
             workQueue.asyncAfter(deadline: .now() + baseDelay + jitter, execute: item)
@@ -425,6 +462,20 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         ), totalLength > 0 {
             infoRequest.contentLength = totalLength
         }
+    }
+
+    static func shouldRefetchManifestWithoutRange(
+        statusCode: Int,
+        mimeType: String,
+        resolvedURL: URL,
+        sentRangeHeader: Bool,
+        forceFullManifest: Bool
+    ) -> Bool {
+        guard statusCode == 206, sentRangeHeader, !forceFullManifest else {
+            return false
+        }
+        let lowerMime = mimeType.lowercased()
+        return lowerMime.contains("mpegurl") || resolvedURL.pathExtension.lowercased() == "m3u8"
     }
 
     static func looksLikeM3U8Playlist(_ data: Data) -> Bool {

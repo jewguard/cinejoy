@@ -45,6 +45,15 @@ int main() {
     expect(!isAllowedNavigationUrl("http://cinejoy.pk/", true), "http cinejoy nav rejected");
     expect(isAllowedNavigationUrl("https://a.wing.st/", true), "https host nav allowed");
     expect(isAllowedNavigationUrl("https://cdn.example/", true), "https host nav allowed");
+    expect(isAllowedNavigationUrl("https://cdn.example/embed", false), "https subframe nav allowed");
+    expect(!isAllowedNavigationUrl("http://cdn.example/embed", false), "http subframe nav rejected");
+
+    expect(cinejoy::win_updater::isBenignCloudReparseTag(0x9000001Au), "cloud reparse tag allowed");
+    expect(cinejoy::win_updater::isBenignCloudReparseTag(0x9000301Au), "cloud placeholder variant allowed");
+    expect(!cinejoy::win_updater::isBenignCloudReparseTag(0xA000000Cu), "symlink reparse tag rejected");
+    expect(!cinejoy::win_updater::isBenignCloudReparseTag(0xA0000003u), "mount point reparse tag rejected");
+    expect(!cinejoy::win_updater::isBenignCloudReparseTag(0x8000001Bu), "appexeclink reparse tag rejected");
+    expect(!cinejoy::win_updater::isBenignCloudReparseTag(0u), "zero tag rejected");
 
     expect(hasExeExtensionCaseInsensitive("C:\\Apps\\cinejoy-windows.exe"), ".exe lowercase accepted");
     expect(hasExeExtensionCaseInsensitive("C:\\Apps\\CINEJOY.EXE"), ".EXE uppercase accepted");
@@ -129,13 +138,20 @@ int main() {
             std::ofstream tOut(existingTarget, std::ios::binary);
             tOut << "MZ";
         }
+        std::filesystem::path resolvedTarget;
         expect(
-            cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, existingTarget, updatesDir),
-            "existing regular exe target accepted"
+            cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, existingTarget, updatesDir, &resolvedTarget) &&
+                !resolvedTarget.empty(),
+            "existing regular exe target accepted with canonical path"
         );
         expect(
             !cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, missingTarget, updatesDir),
             "non-existent target rejected"
+        );
+        cinejoy::win_updater::writeDismissedDownloadVersion(updatesDir, "1.0.9");
+        expect(
+            cinejoy::win_updater::readDismissedDownloadVersion(updatesDir) == "1.0.9",
+            "dismissed download version persisted and read back"
         );
         std::filesystem::remove_all(tmpBase, ec);
     }
@@ -236,8 +252,13 @@ int main() {
     expect(scriptView.find(L"cinejoy\\.pk") != std::wstring::npos, "strict cinejoy.pk origin check present");
     expect(scriptView.find(L"contentReady") != std::wstring::npos, "contentReady bridge message present");
     expect(scriptView.find(L"https://subs2.wing.st") != std::wstring::npos, "subs2 preconnect present");
+    expect(scriptView.find(L"https://recaps.wing.st") != std::wstring::npos, "recaps preconnect present");
     expect(scriptView.find(L"https://subs2.wing.st/sub/") != std::wstring::npos, "subs2 subtitle retry present");
+    expect(scriptView.find(L".login-panel") != std::wstring::npos, ".login-panel notice mount present");
     expect(scriptView.find(L"preferStorage") != std::wstring::npos, "storage zoom precedence flag present");
+    expect(scriptView.find(L"Storage.prototype.setItem") != std::wstring::npos, "same-tab setItem hook present");
+    expect(scriptView.find(L"vid.style.objectFit") != std::wstring::npos, "inline objectFit read present");
+    expect(scriptView.find(L"attributeFilter: [\"class\", \"style\"]") != std::wstring::npos, "style mutation observer present");
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;

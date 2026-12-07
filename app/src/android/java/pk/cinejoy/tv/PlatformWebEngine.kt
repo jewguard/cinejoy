@@ -17,11 +17,11 @@ object PlatformWebEngine {
         return;
     }
 
-    if (window.__cinejoyMobileHud && window.__cinejoyMobileHud.initialized) {
-        if (typeof window.__cinejoyMobileHud.syncToken === "function") {
-            window.__cinejoyMobileHud.syncToken(_tk);
+    var syncSlot = "${SpatialNavigationEngine.platformSyncSlot}";
+    if (Object.prototype.hasOwnProperty.call(window, syncSlot)) {
+        if (typeof window[syncSlot] === "function") {
+            window[syncSlot](_tk, true);
         }
-        window.__cinejoyMobileHud.refresh();
         return;
     }
 
@@ -146,7 +146,7 @@ object PlatformWebEngine {
     }
 
     function hasActiveDialog() {
-        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel');
+        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel, .settings-popover');
         for (var i = 0; i < nodes.length; i++) {
             var style = window.getComputedStyle(nodes[i]);
             if (style && style.display !== "none" && style.visibility !== "hidden") {
@@ -346,15 +346,14 @@ object PlatformWebEngine {
     }
     window.addEventListener("popstate", scheduleDebouncedRefresh);
 
-    window.__cinejoyMobileHud = {
-        initialized: true,
-        refresh: refresh
-    };
     try {
-        Object.defineProperty(window.__cinejoyMobileHud, "syncToken", {
-            value: function(nextTk) {
+        Object.defineProperty(window, syncSlot, {
+            value: function(nextTk, shouldRefresh) {
                 if (typeof nextTk === "string" && /^[0-9a-f]{64}$/.test(nextTk)) {
                     _tk = nextTk;
+                }
+                if (shouldRefresh) {
+                    refresh();
                 }
             },
             writable: false,
@@ -362,6 +361,22 @@ object PlatformWebEngine {
             configurable: false
         });
     } catch (eSync) {}
+    try {
+        Object.defineProperty(window, "__cinejoyMobileHud", {
+            value: Object.freeze({
+                initialized: true,
+                refresh: refresh
+            }),
+            writable: false,
+            enumerable: false,
+            configurable: false
+        });
+    } catch (eHud) {
+        window.__cinejoyMobileHud = {
+            initialized: true,
+            refresh: refresh
+        };
+    }
 
     try {
         var pendingResumeRaw = sessionStorage.getItem("__cj_bg_resume");

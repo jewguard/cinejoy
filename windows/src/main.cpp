@@ -171,6 +171,8 @@ struct PopupWindowState {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
     EventRegistrationToken navStartingToken{};
+    EventRegistrationToken frameNavStartingToken{};
+    EventRegistrationToken permissionRequestedToken{};
     EventRegistrationToken newWindowToken{};
     EventRegistrationToken windowCloseToken{};
     EventRegistrationToken processFailedToken{};
@@ -205,6 +207,8 @@ struct AppState {
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
     EventRegistrationToken navStartingToken{};
+    EventRegistrationToken frameNavStartingToken{};
+    EventRegistrationToken permissionRequestedToken{};
     EventRegistrationToken fullScreenToken{};
     EventRegistrationToken newWindowToken{};
     EventRegistrationToken navCompletedToken{};
@@ -214,6 +218,7 @@ struct AppState {
     std::mutex updateMutex;
     std::optional<cinejoy::win_updater::StagedUpdate> stagedUpdate;
     std::string dismissedBannerVersion;
+    std::string persistedDismissedDownloadVersion;
     bool deferredApplyArmed = false;
     bool launchedUpdater = false;
     cinejoy::win_updater::UpdateCancelContext updateCancel;
@@ -286,21 +291,27 @@ void layoutErrorOverlay(HWND hwnd) {
     GetClientRect(hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
+    UINT dpi = getWindowDpiSafe(hwnd);
+    auto dip = [dpi](int v) {
+        return MulDiv(v, static_cast<int>(dpi), 96);
+    };
+    int marginX = dip(40);
+    int contentW = std::max(dip(200), w - (marginX * 2));
     SetWindowPos(gState->errorOverlayHwnd, HWND_TOP, 0, 0, w, h, SWP_NOACTIVATE);
     int cy = h / 2;
     if (gState->errorTitleHwnd) {
-        SetWindowPos(gState->errorTitleHwnd, nullptr, 40, cy - 86, std::max(200, w - 80), 34, SWP_NOZORDER);
+        SetWindowPos(gState->errorTitleHwnd, nullptr, marginX, cy - dip(86), contentW, dip(34), SWP_NOZORDER);
     }
     if (gState->errorMessageHwnd) {
-        SetWindowPos(gState->errorMessageHwnd, nullptr, 40, cy - 46, std::max(200, w - 80), 40, SWP_NOZORDER);
+        SetWindowPos(gState->errorMessageHwnd, nullptr, marginX, cy - dip(46), contentW, dip(40), SWP_NOZORDER);
     }
     if (gState->errorStatusHwnd) {
-        SetWindowPos(gState->errorStatusHwnd, nullptr, 40, cy - 2, std::max(200, w - 80), 26, SWP_NOZORDER);
+        SetWindowPos(gState->errorStatusHwnd, nullptr, marginX, cy - dip(2), contentW, dip(26), SWP_NOZORDER);
     }
     if (gState->errorRetryBtnHwnd) {
-        int btnW = 140;
-        int btnH = 40;
-        SetWindowPos(gState->errorRetryBtnHwnd, nullptr, (w - btnW) / 2, cy + 32, btnW, btnH, SWP_NOZORDER);
+        int btnW = dip(140);
+        int btnH = dip(40);
+        SetWindowPos(gState->errorRetryBtnHwnd, nullptr, (w - btnW) / 2, cy + dip(32), btnW, btnH, SWP_NOZORDER);
     }
 }
 
@@ -540,9 +551,14 @@ void pushUpdateBannerIfReady() {
         if (!gState->stagedUpdate.has_value()) {
             return;
         }
+        const std::string& effectiveDismissed = gState->stagedUpdate->canApplyInPlace
+            ? gState->dismissedBannerVersion
+            : (gState->dismissedBannerVersion == gState->stagedUpdate->version
+                ? gState->dismissedBannerVersion
+                : gState->persistedDismissedDownloadVersion);
         if (!cinejoy::updater::shouldShowUpdateBanner(
                 gState->stagedUpdate->version,
-                gState->dismissedBannerVersion)) {
+                effectiveDismissed)) {
             return;
         }
         bannerJson = gState->stagedUpdate->bannerJson;
@@ -609,12 +625,24 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
             ShellExecuteW(gState->hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     } else if (*msgType == "dismissUpdateBanner") {
-        std::lock_guard<std::mutex> lock(gState->updateMutex);
-        if (gState->stagedUpdate.has_value()) {
-            gState->dismissedBannerVersion = gState->stagedUpdate->version;
-            if (gState->stagedUpdate->canApplyInPlace) {
-                gState->deferredApplyArmed = true;
+        std::string dismissedDownloadVer;
+        {
+            std::lock_guard<std::mutex> lock(gState->updateMutex);
+            if (gState->stagedUpdate.has_value()) {
+                gState->dismissedBannerVersion = gState->stagedUpdate->version;
+                if (gState->stagedUpdate->canApplyInPlace) {
+                    gState->deferredApplyArmed = true;
+                } else {
+                    gState->persistedDismissedDownloadVersion = gState->stagedUpdate->version;
+                    dismissedDownloadVer = gState->stagedUpdate->version;
+                }
             }
+        }
+        if (!dismissedDownloadVer.empty()) {
+            cinejoy::win_updater::writeDismissedDownloadVersion(
+                cinejoy::win_updater::getUpdatesRootDir(),
+                dismissedDownloadVer
+            );
         }
     } else if (*msgType == "toggleFullscreen") {
         setBorderlessFullscreen(gState->hwnd, !gState->isBorderlessFullscreen);
@@ -655,6 +683,8 @@ void teardownMainWebView() {
     gState->isWebViewSuspended = false;
     if (gState->webview) {
         gState->webview->remove_NavigationStarting(gState->navStartingToken);
+        gState->webview->remove_FrameNavigationStarting(gState->frameNavStartingToken);
+        gState->webview->remove_PermissionRequested(gState->permissionRequestedToken);
         gState->webview->remove_ContainsFullScreenElementChanged(gState->fullScreenToken);
         gState->webview->remove_NewWindowRequested(gState->newWindowToken);
         gState->webview->remove_NavigationCompleted(gState->navCompletedToken);
@@ -745,6 +775,8 @@ LRESULT CALLBACK popupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (popup) {
                 if (popup->webview) {
                     popup->webview->remove_NavigationStarting(popup->navStartingToken);
+                    popup->webview->remove_FrameNavigationStarting(popup->frameNavStartingToken);
+                    popup->webview->remove_PermissionRequested(popup->permissionRequestedToken);
                     popup->webview->remove_NewWindowRequested(popup->newWindowToken);
                     popup->webview->remove_WindowCloseRequested(popup->windowCloseToken);
                     popup->webview->remove_ProcessFailed(popup->processFailedToken);
@@ -768,6 +800,8 @@ void attachAdblockAndNavPolicies(
     ICoreWebView2* wv,
     bool isPopup,
     EventRegistrationToken& outNavToken,
+    EventRegistrationToken& outFrameNavToken,
+    EventRegistrationToken& outPermissionToken,
     EventRegistrationToken* outNewWindowToken = nullptr
 ) {
     ComPtr<ICoreWebView2Settings> settings;
@@ -812,6 +846,48 @@ void attachAdblockAndNavPolicies(
             }
         ).Get(),
         &outNavToken
+    );
+
+    wv->add_FrameNavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                LPWSTR rawUri = nullptr;
+                if (FAILED(args->get_Uri(&rawUri)) || rawUri == nullptr) {
+                    args->put_Cancel(TRUE);
+                    return S_OK;
+                }
+                std::string uriUtf8 = cinejoy::win_updater::wideToUtf8(rawUri);
+                CoTaskMemFree(rawUri);
+                if (!cinejoy::adblock::isAllowedNavigationUrl(uriUtf8, false)) {
+                    args->put_Cancel(TRUE);
+                }
+                return S_OK;
+            }
+        ).Get(),
+        &outFrameNavToken
+    );
+
+    wv->add_PermissionRequested(
+        Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
+                COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                if (args && SUCCEEDED(args->get_PermissionKind(&kind))) {
+                    switch (kind) {
+                        case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE:
+                        case COREWEBVIEW2_PERMISSION_KIND_CAMERA:
+                        case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION:
+                        case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
+                        case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ:
+                            args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                return S_OK;
+            }
+        ).Get(),
+        &outPermissionToken
     );
 
     if (isPopup && outNewWindowToken != nullptr) {
@@ -920,6 +996,8 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
                     livePopup->webview.Get(),
                     true,
                     livePopup->navStartingToken,
+                    livePopup->frameNavStartingToken,
+                    livePopup->permissionRequestedToken,
                     &livePopup->newWindowToken
                 );
 
@@ -1076,7 +1154,13 @@ void initWebView2(HWND hwnd) {
                             }
 
                             controller->put_IsVisible(gState->splashDismissed && !gState->isWindowMinimized ? TRUE : FALSE);
-                            attachAdblockAndNavPolicies(gState->webview.Get(), false, gState->navStartingToken);
+                            attachAdblockAndNavPolicies(
+                                gState->webview.Get(),
+                                false,
+                                gState->navStartingToken,
+                                gState->frameNavStartingToken,
+                                gState->permissionRequestedToken
+                            );
 
                             const std::wstring docStartScript = cinejoy::scripts::buildDocumentStartScript();
                             gState->webview->AddScriptToExecuteOnDocumentCreated(
@@ -1113,6 +1197,10 @@ void initWebView2(HWND hwnd) {
                                         BOOL isSuccess = FALSE;
                                         args->get_IsSuccess(&isSuccess);
                                         if (isSuccess) {
+                                            if (gState) {
+                                                gState->crashRecoveryCount = 0;
+                                                gState->crashWindowStartMs = 0;
+                                            }
                                             dismissSplash();
                                             hideErrorOverlay();
                                             pushUpdateBannerIfReady();
@@ -1511,6 +1599,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     gState = std::make_shared<AppState>();
+    gState->persistedDismissedDownloadVersion = cinejoy::win_updater::readDismissedDownloadVersion(
+        cinejoy::win_updater::getUpdatesRootDir()
+    );
     gState->darkBrush = CreateSolidBrush(RGB(5, 5, 5));
     gState->accentBrush = CreateSolidBrush(RGB(149, 255, 80));
 

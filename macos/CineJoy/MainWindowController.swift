@@ -68,6 +68,10 @@ private final class MacPopupWindowController: NSWindowController, NSWindowDelega
         }
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        close()
+    }
+
     func webViewDidClose(_ webView: WKWebView) {
         close()
     }
@@ -77,6 +81,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     private static let homeURL = URL(string: "https://cinejoy.pk")!
     private static let lastUrlKey = "cinejoy_mac_last_url"
+    private static let dismissedDownloadVersionKey = "cinejoy_mac_dismissed_download_version"
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
     private static let splashTimeoutSeconds: TimeInterval = 3.5
@@ -98,6 +103,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var lastFailedURL: URL = MainWindowController.homeURL
     private var pendingUpdateBannerJSON: String?
     private var pendingUpdateBannerVersion: String?
+    private var pendingUpdateCanApplyInPlace = false
     private var dismissedBannerVersion: String?
     private var activePopup: MacPopupWindowController?
 
@@ -341,15 +347,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         updater.checkForUpdate { [weak self] staged in
             guard let self = self, let staged = staged, let json = staged.toBannerJSON() else { return }
             self.pendingUpdateBannerVersion = staged.version
+            self.pendingUpdateCanApplyInPlace = staged.canApplyInPlace
             self.pendingUpdateBannerJSON = json
             self.pushUpdateBannerIfReady()
         }
     }
 
     private func pushUpdateBannerIfReady() {
+        let persistedDismissed = !pendingUpdateCanApplyInPlace
+            ? UserDefaults.standard.string(forKey: Self.dismissedDownloadVersionKey)
+            : nil
         guard let json = pendingUpdateBannerJSON,
               let version = pendingUpdateBannerVersion,
               GitHubUpdater.shouldShowBanner(stagedVersion: version, dismissedVersion: dismissedBannerVersion),
+              GitHubUpdater.shouldShowBanner(stagedVersion: version, dismissedVersion: persistedDismissed),
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
@@ -399,11 +410,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 NSWorkspace.shared.open(releaseURL)
             }
         case "dismissUpdateBanner":
+            let canApply = pendingUpdateCanApplyInPlace || (updater.stagedUpdate?.canApplyInPlace ?? false)
             if let version = pendingUpdateBannerVersion ?? updater.stagedUpdate?.version {
                 dismissedBannerVersion = version
+                if !canApply {
+                    UserDefaults.standard.set(version, forKey: Self.dismissedDownloadVersionKey)
+                }
             }
             pendingUpdateBannerJSON = nil
             pendingUpdateBannerVersion = nil
+            pendingUpdateCanApplyInPlace = false
             updater.armDeferredApply()
         case "toggleFullscreen":
             toggleFullscreen()
@@ -481,6 +497,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
         crashRecoveryCount += 1
         if crashRecoveryCount > Self.maxCrashRecoveries {
+            UserDefaults.standard.removeObject(forKey: Self.lastUrlKey)
             lastFailedURL = Self.homeURL
             dismissSplash()
             showErrorOverlay(

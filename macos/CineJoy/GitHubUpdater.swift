@@ -376,7 +376,7 @@ final class GitHubUpdater {
     }
 
     init(
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.7",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.9",
         updatesRootOverride: URL? = nil,
         targetBundleOverride: URL? = nil,
         processLauncher: ProcessLauncher? = nil
@@ -511,17 +511,20 @@ final class GitHubUpdater {
             return false
         }
         let fm = FileManager.default
-        if fm.fileExists(atPath: targetStd.path) {
-            let infoPlistURL = targetStd
-                .appendingPathComponent("Contents", isDirectory: true)
-                .appendingPathComponent("Info.plist")
-            guard !isSymbolicLink(at: infoPlistURL),
-                  let data = try? Data(contentsOf: infoPlistURL),
-                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  let bundleId = plist["CFBundleIdentifier"] as? String,
-                  bundleId == expectedBundleIdentifier else {
-                return false
-            }
+        var isTargetDir: ObjCBool = false
+        guard fm.fileExists(atPath: targetStd.path, isDirectory: &isTargetDir),
+              isTargetDir.boolValue else {
+            return false
+        }
+        let contentsURL = targetStd.appendingPathComponent("Contents", isDirectory: true)
+        let infoPlistURL = contentsURL.appendingPathComponent("Info.plist")
+        guard !isSymbolicLink(at: contentsURL),
+              !isSymbolicLink(at: infoPlistURL),
+              let data = try? Data(contentsOf: infoPlistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let bundleId = plist["CFBundleIdentifier"] as? String,
+              bundleId == expectedBundleIdentifier else {
+            return false
         }
         let targetParent = targetStd.deletingLastPathComponent()
         if isSymbolicLink(at: targetParent) || !fm.isWritableFile(atPath: targetParent.path) {
@@ -1036,6 +1039,10 @@ final class GitHubUpdater {
             }
         }
 
+        guard validateApplyUpdatePaths(sourceURL: sourceURL, targetURL: targetURL, updatesRootURL: updatesRoot) else {
+            return 1
+        }
+
         let fm = FileManager.default
         let targetParent = targetURL.deletingLastPathComponent()
         let stagingURL = targetParent
@@ -1076,10 +1083,10 @@ final class GitHubUpdater {
 
     private static func clearQuarantineRecursively(at root: URL) {
         let attrName = "com.apple.quarantine"
-        _ = removexattr(root.path, attrName, 0)
+        _ = removexattr(root.path, attrName, XATTR_NOFOLLOW)
         if let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
             for case let fileURL as URL in enumerator {
-                _ = removexattr(fileURL.path, attrName, 0)
+                _ = removexattr(fileURL.path, attrName, XATTR_NOFOLLOW)
             }
         }
     }

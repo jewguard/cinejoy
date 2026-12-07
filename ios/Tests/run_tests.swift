@@ -45,9 +45,19 @@ enum IOSTestRunner {
         assertTrue(notifier.storedEtagIfValid() == nil, "no initial ETag")
         notifier.saveEtag("\"abc123\"")
         assertEqual(notifier.storedEtagIfValid(), "\"abc123\"", "ETag persisted for matching version")
+        assertEqual(notifier.activeEtagForRequest(), "\"abc123\"", "active ETag falls back to persisted ETag")
+        notifier.setSessionEtag("\"sess456\"")
+        assertEqual(notifier.activeEtagForRequest(), "\"sess456\"", "in-memory session ETag overrides persisted ETag")
         let upgradedNotifier = GitHubUpdateNotifier(currentVersion: "1.0.8", defaults: testDefaults)
         assertTrue(upgradedNotifier.storedEtagIfValid() == nil, "ETag invalidated on version change")
         notifier.cancel()
+
+        CrashGuard.saveLastURL("https://cinejoy.pk/watch/42", defaults: testDefaults)
+        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults).absoluteString, "https://cinejoy.pk/watch/42", "recovery URL consumed first time")
+        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults), CrashGuard.homeURL, "recovery URL consumed one-shot")
+        CrashGuard.saveLastURL("https://cinejoy.pk/watch/77", defaults: testDefaults)
+        CrashGuard.clearRecoveryURL(defaults: testDefaults)
+        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults), CrashGuard.homeURL, "clearRecoveryURL resets to homeURL")
 
         let cl = GitHubUpdateNotifier.parseShortChangelog("### Added\n- Fast splash\n### Fixed\n- Audio session timing\n### Removed\n- Polling timer\n")
         assertEqual(cl.added, ["Fast splash"], "iOS changelog added")
@@ -64,8 +74,17 @@ enum IOSTestRunner {
         let iosDocStart = CineJoyWebScripts.documentStartSource
         let iosDocEnd = CineJoyWebScripts.documentEndSource
         assertTrue(iosDocStart.contains("https://subs2.wing.st"), "iOS subs2 preconnect present")
+        assertTrue(iosDocStart.contains("https://recaps.wing.st"), "iOS recaps preconnect present")
         assertTrue(iosDocStart.contains("https://subs2.wing.st/sub/"), "iOS subs2 subtitle retry present")
+        assertTrue(iosDocStart.contains(".login-panel"), "iOS .login-panel notice mount present")
+        assertTrue(iosDocStart.contains("webkitCurrentPlaybackTargetIsWireless"), "iOS AirPlay release guard present")
         assertTrue(iosDocEnd.contains("preferStorage"), "iOS storage zoom precedence present")
+        assertTrue(iosDocEnd.contains("Storage.prototype.setItem"), "iOS same-tab setItem hook present")
+        assertTrue(iosDocEnd.contains("vid.style.objectFit"), "iOS inline objectFit read present")
+        assertTrue(iosDocEnd.contains("attributeFilter: [\"class\", \"style\"]"), "iOS style mutation observer present")
+        assertTrue(iosDocEnd.contains(".settings-popover"), "iOS .settings-popover HUD dialog guard present")
+        assertTrue(iosDocEnd.contains("webkitpresentationmodechanged"), "iOS PiP listener present")
+        assertTrue(iosDocEnd.contains("webExternalPlaybackChanged"), "iOS AirPlay/PiP bridge message present")
 
         assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")
         assertTrue(!ResilientMediaLoader.looksLikeM3U8Playlist(Data([0x47, 0x40, 0x11, 0x10, 0x00, 0x47, 0x00, 0x00])), "ignores TS packet")
@@ -119,6 +138,48 @@ enum IOSTestRunner {
         assertTrue(
             !ResilientMediaLoader.isRangeLimitCompletion(completedByRangeLimit: false, requestCancelled: false),
             "non-range task without limit flag does not short-circuit"
+        )
+
+        let extlessPlaylistURL = URL(string: "https://cdn.example.com/stream/master")!
+        assertTrue(
+            ResilientMediaLoader.shouldRefetchManifestWithoutRange(
+                statusCode: 206,
+                mimeType: "application/vnd.apple.mpegurl",
+                resolvedURL: extlessPlaylistURL,
+                sentRangeHeader: true,
+                forceFullManifest: false
+            ),
+            "extensionless 206 mpegurl triggers full refetch"
+        )
+        assertTrue(
+            !ResilientMediaLoader.shouldRefetchManifestWithoutRange(
+                statusCode: 200,
+                mimeType: "application/vnd.apple.mpegurl",
+                resolvedURL: extlessPlaylistURL,
+                sentRangeHeader: true,
+                forceFullManifest: false
+            ),
+            "200 mpegurl does not trigger refetch"
+        )
+        assertTrue(
+            !ResilientMediaLoader.shouldRefetchManifestWithoutRange(
+                statusCode: 206,
+                mimeType: "video/mp4",
+                resolvedURL: extlessPlaylistURL,
+                sentRangeHeader: true,
+                forceFullManifest: false
+            ),
+            "206 video/mp4 does not trigger manifest refetch"
+        )
+        assertTrue(
+            !ResilientMediaLoader.shouldRefetchManifestWithoutRange(
+                statusCode: 206,
+                mimeType: "application/vnd.apple.mpegurl",
+                resolvedURL: extlessPlaylistURL,
+                sentRangeHeader: true,
+                forceFullManifest: true
+            ),
+            "already forced full manifest does not loop refetch"
         )
 
         let loader = ResilientMediaLoader()

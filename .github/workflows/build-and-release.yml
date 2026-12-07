@@ -5,6 +5,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub release when manually triggered on main"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -129,6 +135,7 @@ jobs:
             ios/Tests/run_tests.swift \
             ios/CineJoy/GitHubUpdateNotifier.swift \
             ios/CineJoy/ResilientMediaLoader.swift \
+            ios/CineJoy/CrashGuard.swift \
             ios/CineJoy/CineJoyWebScripts.swift \
             ios/CineJoy/AdBlockerRules.swift \
             -o "${RUNNER_TEMP}/cinejoy-ios-tests"
@@ -283,6 +290,7 @@ jobs:
           path: ${{ runner.temp }}/dist/cinejoy-windows.exe
 
   publish-release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_release == true)
     needs:
       - build-android
       - build-apple
@@ -415,7 +423,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
-          gh release delete "${TAG_NAME}" --yes >/dev/null 2>&1 || true
+          gh release delete "${TAG_NAME}" --yes --cleanup-tag >/dev/null 2>&1 || true
           gh release create "${TAG_NAME}" \
             ./release-assets/cinejoy-firestick.apk \
             ./release-assets/cinejoy-android.apk \

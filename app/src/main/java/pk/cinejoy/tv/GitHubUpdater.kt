@@ -69,6 +69,18 @@ class GitHubUpdater(
         private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
         private const val PREFS_NAME = "cinejoy_updater_state"
+        fun shouldSuppressUpdateBanner(
+            stagedVersion: String,
+            dismissedVersion: String?,
+            applyOnNextOpen: Boolean,
+            canRequestPackageInstalls: Boolean
+        ): Boolean {
+            if (applyOnNextOpen && !canRequestPackageInstalls) {
+                return false
+            }
+            return dismissedVersion == stagedVersion
+        }
+
         private const val KEY_STAGED_VERSION = "staged_version"
         private const val KEY_STAGED_PATH = "staged_path"
         private const val KEY_STAGED_SHA = "staged_sha"
@@ -352,7 +364,10 @@ class GitHubUpdater(
                     latestStaged = info
                     val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     val dismissed = prefs.getString(KEY_DISMISSED_VERSION, null)
-                    if (dismissed != info.version && !isShutdown.get()) {
+                    val applyOnNextOpen = prefs.getBoolean(KEY_APPLY_ON_NEXT_OPEN, false)
+                    val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        appContext.packageManager.canRequestPackageInstalls()
+                    if (!shouldSuppressUpdateBanner(info.version, dismissed, applyOnNextOpen, canInstall) && !isShutdown.get()) {
                         mainHandler.post {
                             if (!isShutdown.get()) {
                                 onReady(info)

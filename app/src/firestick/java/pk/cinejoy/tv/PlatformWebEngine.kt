@@ -41,11 +41,11 @@ object PlatformWebEngine {
 
     applyTvPresets();
 
-    if (window.__cinejoySpatialNav && window.__cinejoySpatialNav.initialized) {
-        if (typeof window.__cinejoySpatialNav.syncToken === "function") {
-            window.__cinejoySpatialNav.syncToken(_tk);
+    var syncSlot = "${SpatialNavigationEngine.platformSyncSlot}";
+    if (Object.prototype.hasOwnProperty.call(window, syncSlot)) {
+        if (typeof window[syncSlot] === "function") {
+            window[syncSlot](_tk, true);
         }
-        window.__cinejoySpatialNav.refresh();
         return;
     }
 
@@ -65,6 +65,7 @@ object PlatformWebEngine {
         observer: null,
         refreshTimer: null,
         hudWakeTimer: null,
+        hudWakeFocusRetryTimer: null,
         hudRetryWakeTimer: null,
         lastWatchReported: null,
         hudHidden: false,
@@ -336,6 +337,21 @@ object PlatformWebEngine {
         }
     }
 
+    function clearHudWakeTimers() {
+        if (state.hudWakeTimer) {
+            clearTimeout(state.hudWakeTimer);
+            state.hudWakeTimer = null;
+        }
+        if (state.hudWakeFocusRetryTimer) {
+            clearTimeout(state.hudWakeFocusRetryTimer);
+            state.hudWakeFocusRetryTimer = null;
+        }
+        if (state.hudRetryWakeTimer) {
+            clearTimeout(state.hudRetryWakeTimer);
+            state.hudRetryWakeTimer = null;
+        }
+    }
+
     function clearHudAutoHideTimer() {
         if (state.hudAutoHideTimer) {
             clearTimeout(state.hudAutoHideTimer);
@@ -345,6 +361,7 @@ object PlatformWebEngine {
 
     function hidePlayerControls() {
         clearHudAutoHideTimer();
+        clearHudWakeTimers();
         if (!isWatchRoute()) {
             return false;
         }
@@ -403,10 +420,7 @@ object PlatformWebEngine {
 
     function resetHudAutoHide() {
         clearHudAutoHideTimer();
-        if (state.hudRetryWakeTimer) {
-            clearTimeout(state.hudRetryWakeTimer);
-            state.hudRetryWakeTimer = null;
-        }
+        clearHudWakeTimers();
         state.hudHidden = false;
         state.lastHudElement = null;
         document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
@@ -624,7 +638,7 @@ object PlatformWebEngine {
         style.setAttribute(STYLE_ATTR, "true");
         style.type = "text/css";
         style.textContent =
-            ".glass-header, .glass-panel, .glass-card, .glass-bg, [class*=\"backdrop-blur\"] {" +
+            ".glass-header, .glass-panel, .glass-card, .glass-bg, .bulletin, [class*=\"backdrop-blur\"] {" +
             " backdrop-filter: none !important;" +
             " -webkit-backdrop-filter: none !important;" +
             " }" +
@@ -743,7 +757,7 @@ object PlatformWebEngine {
             }
         }
 
-        var specificModals = document.querySelectorAll(".menu-panel");
+        var specificModals = document.querySelectorAll(".menu-panel, .settings-popover");
         for (var sm = specificModals.length - 1; sm >= 0; sm--) {
             if (isNodeDisplayed(specificModals[sm]) && specificModals[sm].querySelector(SELECTOR) !== null) {
                 return specificModals[sm];
@@ -1302,8 +1316,17 @@ object PlatformWebEngine {
                     }
                     if (state.hudWakeTimer) {
                         clearTimeout(state.hudWakeTimer);
+                        state.hudWakeTimer = null;
+                    }
+                    if (state.hudWakeFocusRetryTimer) {
+                        clearTimeout(state.hudWakeFocusRetryTimer);
+                        state.hudWakeFocusRetryTimer = null;
                     }
                     state.hudWakeTimer = setTimeout(function() {
+                        state.hudWakeTimer = null;
+                        if (!isWatchRoute() || state.hudHidden) {
+                            return;
+                        }
                         syncWatchPageState();
                         scanElements(false);
                         var target = (state.lastHudElement && document.body.contains(state.lastHudElement) && isVisibleElement(state.lastHudElement, vw, vh, true))
@@ -1312,7 +1335,11 @@ object PlatformWebEngine {
                         if (target) {
                             applyFocus(target);
                         } else if (!ensureFocus()) {
-                            setTimeout(function() {
+                            state.hudWakeFocusRetryTimer = setTimeout(function() {
+                                state.hudWakeFocusRetryTimer = null;
+                                if (!isWatchRoute() || state.hudHidden) {
+                                    return;
+                                }
                                 syncWatchPageState();
                                 scanElements(false);
                                 var retryTarget = findNativeSeekControl() || findNativePlayPauseButton();
@@ -1396,6 +1423,46 @@ object PlatformWebEngine {
             return;
         }
 
+        function isVerticallyScrollableNode(el) {
+            if (!el || el.scrollHeight <= el.clientHeight + 8) {
+                return false;
+            }
+            var st = window.getComputedStyle(el);
+            if (!st) {
+                return false;
+            }
+            var ov = (st.overflowY || "").toLowerCase();
+            return ov === "auto" || ov === "scroll" || ov === "overlay";
+        }
+
+        function tryScrollOverlayVertically(overlay, deltaY) {
+            if (!overlay) {
+                return false;
+            }
+            var scrollers = overlay.querySelectorAll("div, ul, section");
+            for (var si = 0; si < scrollers.length; si++) {
+                var node = scrollers[si];
+                if (!isVerticallyScrollableNode(node)) {
+                    continue;
+                }
+                var before = node.scrollTop;
+                node.scrollTop = before + deltaY;
+                if (Math.abs(node.scrollTop - before) > 1) {
+                    setTimeout(function() { scanElements(false); }, 60);
+                    return true;
+                }
+            }
+            if (isVerticallyScrollableNode(overlay)) {
+                var beforeOverlay = overlay.scrollTop;
+                overlay.scrollTop = beforeOverlay + deltaY;
+                if (Math.abs(overlay.scrollTop - beforeOverlay) > 1) {
+                    setTimeout(function() { scanElements(false); }, 60);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         if (direction === "down") {
             var currInHdr = isInHeaderBar(curr.el);
             var downCand = pickBestVerticalCandidate(curr, "down", currInHdr, false);
@@ -1404,18 +1471,7 @@ object PlatformWebEngine {
                 return;
             }
             if (activeOverlayNow) {
-                var scrollersDown = activeOverlayNow.querySelectorAll("div, ul, section");
-                for (var sdi = 0; sdi < scrollersDown.length; sdi++) {
-                    if (scrollersDown[sdi].scrollHeight > scrollersDown[sdi].clientHeight + 8) {
-                        scrollersDown[sdi].scrollTop += 200;
-                        setTimeout(function() { scanElements(false); }, 60);
-                        return;
-                    }
-                }
-                if (activeOverlayNow.scrollHeight > activeOverlayNow.clientHeight + 8) {
-                    activeOverlayNow.scrollTop += 200;
-                    setTimeout(function() { scanElements(false); }, 60);
-                }
+                tryScrollOverlayVertically(activeOverlayNow, 200);
             } else if (!isWatchRoute()) {
                 window.scrollBy(0, 360);
                 scanElements(false);
@@ -1436,18 +1492,7 @@ object PlatformWebEngine {
                     return;
                 }
                 if (activeOverlayNow) {
-                    var scrollersUp = activeOverlayNow.querySelectorAll("div, ul, section");
-                    for (var sui = 0; sui < scrollersUp.length; sui++) {
-                        if (scrollersUp[sui].scrollHeight > scrollersUp[sui].clientHeight + 8) {
-                            scrollersUp[sui].scrollTop -= 200;
-                            setTimeout(function() { scanElements(false); }, 60);
-                            return;
-                        }
-                    }
-                    if (activeOverlayNow.scrollHeight > activeOverlayNow.clientHeight + 8) {
-                        activeOverlayNow.scrollTop -= 200;
-                        setTimeout(function() { scanElements(false); }, 60);
-                    }
+                    tryScrollOverlayVertically(activeOverlayNow, -200);
                 }
                 return;
             }
@@ -1944,22 +1989,14 @@ object PlatformWebEngine {
         emitContentReadyOnce();
     }
 
-    window.__cinejoySpatialNav = {
-        initialized: true,
-        refresh: refresh,
-        move: move,
-        activateOrTap: activateOrTap,
-        dismissActiveOverlay: dismissActiveOverlay,
-        toggleVideo: toggleVideo,
-        seekVideo: seekVideo,
-        releaseOverlay: releaseOverlaySafely,
-        getCount: function() { return state.spatialMap.length; }
-    };
     try {
-        Object.defineProperty(window.__cinejoySpatialNav, "syncToken", {
-            value: function(nextTk) {
+        Object.defineProperty(window, syncSlot, {
+            value: function(nextTk, shouldRefresh) {
                 if (typeof nextTk === "string" && /^[0-9a-f]{64}$/.test(nextTk)) {
                     _tk = nextTk;
+                }
+                if (shouldRefresh) {
+                    refresh();
                 }
             },
             writable: false,
@@ -1967,6 +2004,36 @@ object PlatformWebEngine {
             configurable: false
         });
     } catch (eSync) {}
+    try {
+        Object.defineProperty(window, "__cinejoySpatialNav", {
+            value: Object.freeze({
+                initialized: true,
+                refresh: refresh,
+                move: move,
+                activateOrTap: activateOrTap,
+                dismissActiveOverlay: dismissActiveOverlay,
+                toggleVideo: toggleVideo,
+                seekVideo: seekVideo,
+                releaseOverlay: releaseOverlaySafely,
+                getCount: function() { return state.spatialMap.length; }
+            }),
+            writable: false,
+            enumerable: false,
+            configurable: false
+        });
+    } catch (eNav) {
+        window.__cinejoySpatialNav = {
+            initialized: true,
+            refresh: refresh,
+            move: move,
+            activateOrTap: activateOrTap,
+            dismissActiveOverlay: dismissActiveOverlay,
+            toggleVideo: toggleVideo,
+            seekVideo: seekVideo,
+            releaseOverlay: releaseOverlaySafely,
+            getCount: function() { return state.spatialMap.length; }
+        };
+    }
 
     try {
         var pendingResumeRaw = sessionStorage.getItem("__cj_bg_resume");

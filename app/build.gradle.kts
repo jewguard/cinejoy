@@ -9,14 +9,14 @@ plugins {
 val resolvedVersionName = (
     project.findProperty("APP_VERSION")?.toString()
         ?: System.getenv("APP_VERSION")
-        ?: "1.0.7"
-    ).trim().ifEmpty { "1.0.7" }
+        ?: "1.0.9"
+    ).trim().ifEmpty { "1.0.9" }
 
 val resolvedVersionCode = (
     project.findProperty("VERSION_NUM")?.toString()
         ?: System.getenv("VERSION_NUM")
-        ?: "7"
-    ).trim().toIntOrNull()?.coerceAtLeast(1) ?: 7
+        ?: "9"
+    ).trim().toIntOrNull()?.coerceAtLeast(1) ?: 9
 
 val releaseKeystorePath = (
     project.findProperty("ANDROID_KEYSTORE_PATH")?.toString()

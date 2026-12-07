@@ -3,6 +3,7 @@ package pk.cinejoy.tv
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Process
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
@@ -17,7 +18,7 @@ class CineJoyApplication : Application() {
         private const val KEY_LAST_CRASH_AT = "last_crash_at"
         private const val CRASH_COOLDOWN_MS = 4000L
 
-        fun saveLastUrl(context: Context, url: String?) {
+        fun saveLastUrl(prefs: SharedPreferences, url: String?) {
             if (url.isNullOrBlank() || url == "about:blank") {
                 return
             }
@@ -25,24 +26,52 @@ class CineJoyApplication : Application() {
                 return
             }
             try {
-                context.applicationContext
-                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_LAST_URL, url)
-                    .apply()
+                prefs.edit().putString(KEY_LAST_URL, url).apply()
             } catch (_: Throwable) {
+            }
+        }
+
+        fun saveLastUrl(context: Context, url: String?) {
+            try {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                saveLastUrl(prefs, url)
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun clearRecoveryUrl(prefs: SharedPreferences) {
+            try {
+                prefs.edit().remove(KEY_LAST_URL).apply()
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun clearRecoveryUrl(context: Context) {
+            try {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                clearRecoveryUrl(prefs)
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun consumeRecoveryUrl(prefs: SharedPreferences): String {
+            return try {
+                val saved = prefs.getString(KEY_LAST_URL, null)
+                prefs.edit().remove(KEY_LAST_URL).apply()
+                if (!saved.isNullOrBlank() && AdBlockerFilter.isCineJoyHttpsUrl(saved)) {
+                    saved
+                } else {
+                    HOME_URL
+                }
+            } catch (_: Throwable) {
+                HOME_URL
             }
         }
 
         fun consumeRecoveryUrl(context: Context): String {
             return try {
                 val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val saved = prefs.getString(KEY_LAST_URL, null)
-                if (!saved.isNullOrBlank() && AdBlockerFilter.isCineJoyHttpsUrl(saved)) {
-                    saved
-                } else {
-                    HOME_URL
-                }
+                consumeRecoveryUrl(prefs)
             } catch (_: Throwable) {
                 HOME_URL
             }
@@ -72,7 +101,8 @@ class CineJoyApplication : Application() {
                 "server2.wing.st",
                 "api2.wing.st",
                 "imdb2.wing.st",
-                "subs2.wing.st"
+                "subs2.wing.st",
+                "recaps.wing.st"
             )
             for (host in hosts) {
                 try {
