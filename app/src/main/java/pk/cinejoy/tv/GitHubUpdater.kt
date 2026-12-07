@@ -88,6 +88,7 @@ class GitHubUpdater(
         private const val KEY_DISMISSED_VERSION = "dismissed_version"
         private const val KEY_ETAG_VERSION = "etag_app_version"
         private const val KEY_ETAG_VALUE = "latest_release_etag"
+        private const val KEY_AUTO_UPDATE_ENABLED = "auto_update_enabled"
 
         private val SEMVER_TAG_REGEX = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
         private val SEMVER_PLAIN_REGEX = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
@@ -303,8 +304,25 @@ class GitHubUpdater(
         }
     }
 
+    fun isAutoUpdateEnabled(): Boolean {
+        return appContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_UPDATE_ENABLED, true)
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        val editor = appContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_UPDATE_ENABLED, enabled)
+        if (!enabled) {
+            editor.putBoolean(KEY_APPLY_ON_NEXT_OPEN, false)
+        }
+        editor.apply()
+    }
+
     fun checkPendingDeferredInstallAsync(allowPermissionPrompt: Boolean) {
-        if (isShutdown.get() || !isApplying.compareAndSet(false, true)) {
+        if (!isAutoUpdateEnabled() || isShutdown.get() || !isApplying.compareAndSet(false, true)) {
             return
         }
         try {
@@ -354,7 +372,7 @@ class GitHubUpdater(
     }
 
     fun checkForUpdateAsync(onReady: (StagedUpdateInfo) -> Unit) {
-        if (isShutdown.get() || !isChecking.compareAndSet(false, true)) {
+        if (!isAutoUpdateEnabled() || isShutdown.get() || !isChecking.compareAndSet(false, true)) {
             return
         }
         try {

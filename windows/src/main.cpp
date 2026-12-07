@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -31,6 +32,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 1;
+constexpr UINT WM_APP_APPLY_UPDATE_RESTART = WM_APP + 2;
 constexpr UINT_PTR kErrorRetryTimerId = 101;
 constexpr UINT_PTR kUpdateInitialTimerId = 102;
 constexpr UINT_PTR kUpdatePeriodicTimerId = 103;
@@ -221,6 +223,9 @@ struct AppState {
     std::string persistedDismissedDownloadVersion;
     bool deferredApplyArmed = false;
     bool launchedUpdater = false;
+    bool autoUpdateEnabled = true;
+    bool isRestartingForUpdate = false;
+    std::vector<HWND> openPopups;
     cinejoy::win_updater::UpdateCancelContext updateCancel;
     std::atomic<bool> updateCheckInFlight{false};
     std::thread updateThread;
@@ -235,6 +240,7 @@ std::shared_ptr<AppState> gState;
 
 void initWebView2(HWND hwnd);
 void teardownMainWebView();
+void triggerBackgroundUpdateCheck(HWND hwnd);
 
 void updateUiFontsForDpi(HWND hwnd) {
     if (!gState) return;
@@ -531,10 +537,56 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
     resizeWebView();
 }
 
+void updateWindowTitle() {
+    if (!gState || !gState->hwnd || !IsWindow(gState->hwnd)) {
+        return;
+    }
+    bool restarting = false;
+    bool autoEnabled = true;
+    std::string readyVer;
+    {
+        std::lock_guard<std::mutex> lock(gState->updateMutex);
+        restarting = gState->isRestartingForUpdate;
+        autoEnabled = gState->autoUpdateEnabled;
+        if (!restarting && autoEnabled && gState->stagedUpdate.has_value()) {
+            const std::string& effectiveDismissed = gState->stagedUpdate->canApplyInPlace
+                ? gState->dismissedBannerVersion
+                : (gState->dismissedBannerVersion == gState->stagedUpdate->version
+                    ? gState->dismissedBannerVersion
+                    : gState->persistedDismissedDownloadVersion);
+            if (cinejoy::updater::shouldShowUpdateBanner(
+                    gState->stagedUpdate->version,
+                    effectiveDismissed)) {
+                readyVer = gState->stagedUpdate->version;
+            }
+        }
+    }
+    if (restarting) {
+        SetWindowTextW(gState->hwnd, L"CineJoy - Updating...");
+    } else if (!readyVer.empty()) {
+        std::wstring title = L"CineJoy - Update v" + cinejoy::win_updater::utf8ToWide(readyVer) + L" Ready";
+        SetWindowTextW(gState->hwnd, title.c_str());
+    } else {
+        SetWindowTextW(gState->hwnd, L"CineJoy");
+    }
+}
+
+void closeAllOpenPopups() {
+    if (!gState) return;
+    std::vector<HWND> popups = std::move(gState->openPopups);
+    gState->openPopups.clear();
+    for (HWND popupHwnd : popups) {
+        if (popupHwnd && IsWindow(popupHwnd)) {
+            DestroyWindow(popupHwnd);
+        }
+    }
+}
+
 void pushUpdateBannerIfReady() {
     if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
         return;
     }
+    updateWindowTitle();
     LPWSTR rawSrc = nullptr;
     if (FAILED(gState->webview->get_Source(&rawSrc)) || rawSrc == nullptr) {
         return;
@@ -548,7 +600,7 @@ void pushUpdateBannerIfReady() {
     std::string bannerJson;
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
-        if (!gState->stagedUpdate.has_value()) {
+        if (!gState->autoUpdateEnabled || gState->isRestartingForUpdate || !gState->stagedUpdate.has_value()) {
             return;
         }
         const std::string& effectiveDismissed = gState->stagedUpdate->canApplyInPlace
@@ -586,41 +638,28 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     } else if (*msgType == "routeChanged") {
         pushUpdateBannerIfReady();
     } else if (*msgType == "applyUpdateNow") {
-        bool shouldLaunch = false;
+        bool postRestart = false;
         bool isDownloadMode = false;
-        std::wstring stagedPath;
-        std::string expectedSha256;
         std::wstring releaseUrl;
         {
             std::lock_guard<std::mutex> lock(gState->updateMutex);
-            if (gState->stagedUpdate.has_value()) {
+            if (!gState->isRestartingForUpdate && gState->stagedUpdate.has_value()) {
                 releaseUrl = gState->stagedUpdate->releaseUrl;
                 if (gState->stagedUpdate->canApplyInPlace) {
                     if (!gState->launchedUpdater &&
                         !gState->stagedUpdate->stagedExePath.empty() &&
                         !gState->stagedUpdate->expectedSha256.empty()) {
-                        stagedPath = gState->stagedUpdate->stagedExePath;
-                        expectedSha256 = gState->stagedUpdate->expectedSha256;
-                        gState->launchedUpdater = true;
-                        shouldLaunch = true;
+                        gState->isRestartingForUpdate = true;
+                        postRestart = true;
                     }
                 } else {
                     isDownloadMode = true;
                 }
             }
         }
-        if (shouldLaunch) {
-            if (cinejoy::win_updater::launchStagedUpdater(stagedPath, expectedSha256, true)) {
-                DestroyWindow(gState->hwnd);
-            } else {
-                {
-                    std::lock_guard<std::mutex> lock(gState->updateMutex);
-                    gState->launchedUpdater = false;
-                }
-                if (!releaseUrl.empty()) {
-                    ShellExecuteW(gState->hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                }
-            }
+        if (postRestart && gState->hwnd && IsWindow(gState->hwnd)) {
+            updateWindowTitle();
+            PostMessageW(gState->hwnd, WM_APP_APPLY_UPDATE_RESTART, 0, 0);
         } else if (isDownloadMode && !releaseUrl.empty()) {
             ShellExecuteW(gState->hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
@@ -643,6 +682,36 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
                 cinejoy::win_updater::getUpdatesRootDir(),
                 dismissedDownloadVer
             );
+        }
+        updateWindowTitle();
+    } else if (*msgType == "setAutoUpdateEnabled") {
+        auto enabledVal = cinejoy::updater::extractJsonBoolField(rawJson, "enabled");
+        if (enabledVal.has_value()) {
+            bool enabled = *enabledVal;
+            {
+                std::lock_guard<std::mutex> lock(gState->updateMutex);
+                gState->autoUpdateEnabled = enabled;
+                if (!enabled) {
+                    gState->deferredApplyArmed = false;
+                }
+            }
+            cinejoy::win_updater::writeAutoUpdateEnabled(
+                cinejoy::win_updater::getUpdatesRootDir(),
+                enabled
+            );
+            updateWindowTitle();
+            if (enabled) {
+                bool hasStaged = false;
+                {
+                    std::lock_guard<std::mutex> lock(gState->updateMutex);
+                    hasStaged = gState->stagedUpdate.has_value();
+                }
+                if (hasStaged) {
+                    pushUpdateBannerIfReady();
+                } else if (gState->hwnd && IsWindow(gState->hwnd)) {
+                    triggerBackgroundUpdateCheck(gState->hwnd);
+                }
+            }
         }
     } else if (*msgType == "toggleFullscreen") {
         setBorderlessFullscreen(gState->hwnd, !gState->isBorderlessFullscreen);
@@ -772,6 +841,14 @@ LRESULT CALLBACK popupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             }
             return 0;
         case WM_NCDESTROY:
+            if (gState) {
+                for (auto it = gState->openPopups.begin(); it != gState->openPopups.end(); ++it) {
+                    if (*it == hwnd) {
+                        gState->openPopups.erase(it);
+                        break;
+                    }
+                }
+            }
             if (popup) {
                 if (popup->webview) {
                     popup->webview->remove_NavigationStarting(popup->navStartingToken);
@@ -948,6 +1025,7 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
     auto* popupState = new PopupWindowState();
     popupState->hwnd = popupHwnd;
     SetWindowLongPtrW(popupHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(popupState));
+    gState->openPopups.push_back(popupHwnd);
 
     ComPtr<ICoreWebView2NewWindowRequestedEventArgs> argsRef(args);
     gState->env->CreateCoreWebView2Controller(
@@ -1328,7 +1406,7 @@ void triggerBackgroundUpdateCheck(HWND hwnd) {
     }
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
-        if (gState->launchedUpdater) {
+        if (!gState->autoUpdateEnabled || gState->isRestartingForUpdate || gState->launchedUpdater) {
             return;
         }
     }
@@ -1551,6 +1629,52 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_UPDATE_READY:
             pushUpdateBannerIfReady();
             return 0;
+        case WM_APP_APPLY_UPDATE_RESTART: {
+            if (!gState) return 0;
+            bool shouldLaunch = false;
+            std::wstring stagedPath;
+            std::string expectedSha256;
+            std::wstring releaseUrl;
+            {
+                std::lock_guard<std::mutex> lock(gState->updateMutex);
+                if (gState->stagedUpdate.has_value() &&
+                    gState->stagedUpdate->canApplyInPlace &&
+                    !gState->launchedUpdater &&
+                    !gState->stagedUpdate->stagedExePath.empty() &&
+                    !gState->stagedUpdate->expectedSha256.empty()) {
+                    stagedPath = gState->stagedUpdate->stagedExePath;
+                    expectedSha256 = gState->stagedUpdate->expectedSha256;
+                    releaseUrl = gState->stagedUpdate->releaseUrl;
+                    gState->launchedUpdater = true;
+                    shouldLaunch = true;
+                } else {
+                    gState->isRestartingForUpdate = false;
+                }
+            }
+            if (shouldLaunch) {
+                if (cinejoy::win_updater::launchStagedUpdater(stagedPath, expectedSha256, true)) {
+                    {
+                        std::lock_guard<std::mutex> lock(gState->updateMutex);
+                        gState->deferredApplyArmed = false;
+                    }
+                    ShowWindow(hwnd, SW_HIDE);
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(gState->updateMutex);
+                    gState->launchedUpdater = false;
+                    gState->isRestartingForUpdate = false;
+                }
+                updateWindowTitle();
+                if (!releaseUrl.empty()) {
+                    ShellExecuteW(hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            } else {
+                updateWindowTitle();
+            }
+            return 0;
+        }
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -1561,6 +1685,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             KillTimer(hwnd, kUpdatePeriodicTimerId);
             stopUpdateThreadSafely();
             triggerDeferredUpdateIfArmed();
+            closeAllOpenPopups();
             teardownMainWebView();
             if (gState && gState->splashBitmap) {
                 DeleteObject(gState->splashBitmap);
@@ -1600,6 +1725,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     gState = std::make_shared<AppState>();
     gState->persistedDismissedDownloadVersion = cinejoy::win_updater::readDismissedDownloadVersion(
+        cinejoy::win_updater::getUpdatesRootDir()
+    );
+    gState->autoUpdateEnabled = cinejoy::win_updater::readAutoUpdateEnabled(
         cinejoy::win_updater::getUpdatesRootDir()
     );
     gState->darkBrush = CreateSolidBrush(RGB(5, 5, 5));

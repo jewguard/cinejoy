@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun applyUpdateNow(token: String?) {
             runIfTrustedOrigin(token) {
-                if (::updater.isInitialized) {
+                if (!isFinishing && !isDestroyed && ::updater.isInitialized) {
                     updater.applyUpdateNowAsync()
                 }
             }
@@ -176,6 +176,21 @@ class MainActivity : AppCompatActivity() {
                 pendingUpdateBannerJson = null
                 if (::updater.isInitialized) {
                     updater.deferUpdateOnClose()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setAutoUpdateEnabled(token: String?, enabled: Boolean) {
+            runIfTrustedOrigin(token) {
+                if (::updater.isInitialized) {
+                    updater.setAutoUpdateEnabled(enabled)
+                }
+                if (!enabled) {
+                    pendingUpdateBannerJson = null
+                } else {
+                    pushUpdateBannerIfReady()
+                    runUpdateCheck()
                 }
             }
         }
@@ -358,10 +373,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runUpdateCheck() {
-        if (isWebViewDestroyed || !::updater.isInitialized) {
+        if (isWebViewDestroyed || !::updater.isInitialized || !updater.isAutoUpdateEnabled()) {
             return
         }
         updater.checkForUpdateAsync { info ->
+            if (!::updater.isInitialized || !updater.isAutoUpdateEnabled()) {
+                return@checkForUpdateAsync
+            }
             pendingUpdateBannerJson = info.toBannerJson()
             pushUpdateBannerIfReady()
         }
@@ -480,6 +498,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pushUpdateBannerIfReady() {
+        if (::updater.isInitialized && !updater.isAutoUpdateEnabled()) {
+            return
+        }
         val json = pendingUpdateBannerJson ?: return
         if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
             return

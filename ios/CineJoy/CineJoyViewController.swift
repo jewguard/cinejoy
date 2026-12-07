@@ -101,6 +101,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
     private static let splashTimeoutSeconds: TimeInterval = 3.5
+    private static let autoUpdateEnabledKey = "cinejoy_auto_update_enabled"
 
     private var webView: WKWebView!
     private var nativePlayerController: NativePlayerOverlayController!
@@ -236,9 +237,17 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         updatePeriodicTimer = periodic
     }
 
+    private func isAutoUpdateEnabled() -> Bool {
+        if UserDefaults.standard.object(forKey: Self.autoUpdateEnabledKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: Self.autoUpdateEnabledKey)
+    }
+
     private func runUpdateCheck() {
+        guard isAutoUpdateEnabled() else { return }
         updateNotifier.checkForUpdate { [weak self] notice in
-            guard let self = self, let notice = notice, let json = notice.toBannerJSON() else { return }
+            guard let self = self, self.isAutoUpdateEnabled(), let notice = notice, let json = notice.toBannerJSON() else { return }
             self.pendingUpdateBannerJSON = json
             self.pushUpdateBannerIfReady()
         }
@@ -346,7 +355,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     private func pushUpdateBannerIfReady() {
-        guard let json = pendingUpdateBannerJSON,
+        guard isAutoUpdateEnabled(),
+              let json = pendingUpdateBannerJSON,
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
@@ -426,6 +436,15 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         case "dismissUpdateBanner":
             pendingUpdateBannerJSON = nil
             updateNotifier.dismissCurrentNotice()
+        case "setAutoUpdateEnabled":
+            let enabled = (dict["enabled"] as? Bool) ?? true
+            UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
+            if !enabled {
+                pendingUpdateBannerJSON = nil
+            } else {
+                pushUpdateBannerIfReady()
+                runUpdateCheck()
+            }
         case "openNativePlayer":
             guard let streamUrl = dict["streamUrl"] as? String,
                   AdBlockerRules.isAllowedMediaURL(streamUrl) else {

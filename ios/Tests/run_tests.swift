@@ -85,6 +85,13 @@ enum IOSTestRunner {
         assertTrue(iosDocEnd.contains(".settings-popover"), "iOS .settings-popover HUD dialog guard present")
         assertTrue(iosDocEnd.contains("webkitpresentationmodechanged"), "iOS PiP listener present")
         assertTrue(iosDocEnd.contains("webExternalPlaybackChanged"), "iOS AirPlay/PiP bridge message present")
+        assertTrue(iosDocEnd.contains("data-layout"), "iOS update banner data-layout present")
+        assertTrue(iosDocEnd.contains("\"compact\""), "iOS watch compact banner layout present")
+        assertTrue(iosDocEnd.contains("cinejoy-app-updates"), "iOS app updates settings card present")
+        assertTrue(iosDocEnd.contains("cinejoy-settings-tab-updates"), "iOS updates settings nav tab present")
+        assertTrue(iosDocEnd.contains("cinejoy_auto_update"), "iOS auto update storage key present")
+        assertTrue(iosDocEnd.contains("setAutoUpdateEnabled"), "iOS auto update bridge message present")
+        assertTrue(!iosDocEnd.contains("location.pathname !== \"/\""), "iOS update banner not restricted to home route")
 
         assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")
         assertTrue(!ResilientMediaLoader.looksLikeM3U8Playlist(Data([0x47, 0x40, 0x11, 0x10, 0x00, 0x47, 0x00, 0x00])), "ignores TS packet")

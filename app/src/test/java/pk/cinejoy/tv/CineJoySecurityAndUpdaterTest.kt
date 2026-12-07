@@ -310,6 +310,18 @@ class CineJoySecurityAndUpdaterTest {
         )
     }
 
+    @Test
+    fun coreScriptIncludesAutoUpdateSettingsAndCompactWatchBanner() {
+        val script = SpatialNavigationEngine.buildCoreScript("t0k3n")
+        assertTrue(script.contains("data-layout"))
+        assertTrue(script.contains("\"compact\""))
+        assertTrue(script.contains("cinejoy-app-updates"))
+        assertTrue(script.contains("cinejoy-settings-tab-updates"))
+        assertTrue(script.contains("cinejoy_auto_update"))
+        assertTrue(script.contains("setAutoUpdateEnabled"))
+        assertFalse(script.contains("location.pathname !== \"/\""))
+    }
+
     private fun createInMemoryPrefs(): SharedPreferences {
         val backing = mutableMapOf<String, Any?>()
         lateinit var editorProxy: SharedPreferences.Editor

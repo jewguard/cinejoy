@@ -326,31 +326,278 @@ LR"CJJS2(
 LR"CJJS3(
     window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
         payload: null,
-        dismissedVersion: null
+        dismissedVersion: null,
+        applying: false
     };
+
+    function isAutoUpdateEnabled() {
+        try {
+            return localStorage.getItem("cinejoy_auto_update") !== "false";
+        } catch (e) {
+            return true;
+        }
+    }
+
+    function applyAutoUpdateSwitchState(btn, enabled, hasScope) {
+        if (!btn) {
+            return;
+        }
+        var cls = btn.getAttribute("data-cj-base-class") || "toggle";
+        btn.setAttribute("aria-checked", enabled ? "true" : "false");
+        btn.className = enabled ? (cls + " toggle-on") : cls;
+        if (!hasScope) {
+            btn.style.backgroundColor = enabled ? "rgb(63, 138, 29)" : "rgba(255, 255, 255, 0.12)";
+            btn.style.borderColor = enabled ? "rgb(63, 138, 29)" : "rgba(255, 255, 255, 0.1)";
+            var dot = btn.firstElementChild;
+            if (dot) {
+                dot.style.transform = enabled ? "translateX(20px)" : "translateX(0px)";
+                dot.style.backgroundColor = enabled ? "rgb(255, 255, 255)" : "rgba(255, 255, 255, 0.7)";
+            }
+        }
+    }
+
+    function syncAutoUpdateSettingsCard() {
+        try {
+            var existingSec = document.getElementById("cinejoy-app-updates");
+            var existingTab = document.getElementById("cinejoy-settings-tab-updates");
+            if (location.pathname.indexOf("/settings") !== 0) {
+                if (existingSec && existingSec.parentNode) {
+                    existingSec.parentNode.removeChild(existingSec);
+                }
+                if (existingTab && existingTab.parentNode) {
+                    existingTab.parentNode.removeChild(existingTab);
+                }
+                return;
+            }
+            var enabled = isAutoUpdateEnabled();
+            if (existingSec) {
+                var existingBtn = existingSec.querySelector('button[role="switch"]');
+                if (existingBtn) {
+                    var existingScope = existingSec.getAttribute("data-cj-has-scope") === "1";
+                    applyAutoUpdateSwitchState(existingBtn, enabled, existingScope);
+                }
+                return;
+            }
+            var container = document.querySelector(".space-y-6");
+            var febboxSec = document.getElementById("febbox");
+            var cards = container ? container.querySelectorAll("section.glass-card") : document.querySelectorAll("section.glass-card");
+            var anchor = febboxSec || (cards.length > 0 ? cards[cards.length - 1] : null);
+            if (!anchor || !anchor.parentNode) {
+                return;
+            }
+            var m = (anchor.className || "").match(/\bsvelte-[a-z0-9]+\b/i);
+            var sc = m ? (" " + m[0]) : "";
+            var hasScope = !!m;
+
+            var nav = document.querySelector(".settings-nav");
+            if (nav && !document.getElementById("cinejoy-settings-tab-updates")) {
+                var sampleTab = nav.querySelector("button.settings-tab");
+                var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\bsvelte-[a-z0-9]+\b/i) : null;
+                var tsc = tm ? (" " + tm[0]) : sc;
+                var tabBtn = document.createElement("button");
+                tabBtn.type = "button";
+                tabBtn.id = "cinejoy-settings-tab-updates";
+                tabBtn.className = "settings-tab" + tsc;
+                var svgNs = "http://www.w3.org/2000/svg";
+                var svg = document.createElementNS(svgNs, "svg");
+                svg.setAttribute("width", "24");
+                svg.setAttribute("height", "24");
+                svg.setAttribute("viewBox", "0 0 24 24");
+                svg.setAttribute("fill", "none");
+                svg.setAttribute("stroke", "currentColor");
+                svg.setAttribute("stroke-width", "2");
+                svg.setAttribute("stroke-linecap", "round");
+                svg.setAttribute("stroke-linejoin", "round");
+                svg.setAttribute("class", "lucide-icon lucide h-4 w-4 shrink-0");
+                svg.setAttribute("aria-hidden", "true");
+                var p1 = document.createElementNS(svgNs, "path");
+                p1.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4");
+                var p2 = document.createElementNS(svgNs, "polyline");
+                p2.setAttribute("points", "7 10 12 15 17 10");
+                var p3 = document.createElementNS(svgNs, "line");
+                p3.setAttribute("x1", "12");
+                p3.setAttribute("x2", "12");
+                p3.setAttribute("y1", "15");
+                p3.setAttribute("y2", "3");
+                svg.appendChild(p1);
+                svg.appendChild(p2);
+                svg.appendChild(p3);
+                tabBtn.appendChild(svg);
+                tabBtn.appendChild(document.createTextNode(" Updates"));
+                tabBtn.addEventListener("click", function() {
+                    var targetSec = document.getElementById("cinejoy-app-updates");
+                    if (targetSec && typeof targetSec.scrollIntoView === "function") {
+                        targetSec.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }
+                });
+                nav.appendChild(tabBtn);
+            }
+)CJJS3",
+LR"CJJS7(
+            var sec = document.createElement("section");
+            sec.id = "cinejoy-app-updates";
+            sec.className = "glass-card" + sc;
+            sec.setAttribute("data-cj-has-scope", hasScope ? "1" : "0");
+            if (!hasScope) {
+                sec.style.cssText = "background:rgba(20,20,20,0.6);border:1px solid rgba(255,255,255,0.08);border-radius:20px;padding:24px;margin-bottom:24px;color:rgb(255,255,255);font-family:'Inter','Segoe UI',system-ui,sans-serif;";
+            }
+
+            var header = document.createElement("div");
+            header.className = "section-header" + sc;
+            var headerTextWrap = document.createElement("div");
+            var titleEl = document.createElement("h2");
+            titleEl.className = "section-title" + sc;
+            titleEl.textContent = "App Updates";
+            var subEl = document.createElement("p");
+            subEl.className = "section-subtitle" + sc;
+            subEl.textContent = "Control automatic update checks for this CineJoy app.";
+            if (!hasScope) {
+                header.style.cssText = "display:flex;align-items:center;gap:14px;margin:0 0 20px;";
+                titleEl.style.cssText = "font-size:17.6px;font-weight:600;color:rgba(255,255,255,0.95);margin:0;";
+                subEl.style.cssText = "font-size:13.6px;color:rgba(255,255,255,0.65);margin:2px 0 0;";
+            }
+            headerTextWrap.appendChild(titleEl);
+            headerTextWrap.appendChild(subEl);
+            header.appendChild(headerTextWrap);
+
+            var list = document.createElement("div");
+            list.className = "settings-list" + sc;
+            var row = document.createElement("div");
+            row.className = "setting-row" + sc;
+            var meta = document.createElement("div");
+            meta.className = "setting-meta" + sc;
+            var rowTitle = document.createElement("span");
+            rowTitle.className = "setting-title" + sc;
+            rowTitle.textContent = "Auto Update";
+            var rowDesc = document.createElement("span");
+            rowDesc.className = "setting-desc" + sc;
+            rowDesc.textContent = "Check for new CineJoy releases automatically and keep the app up to date.";
+            if (!hasScope) {
+                row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
+                meta.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+                rowTitle.style.cssText = "font-size:14.4px;font-weight:500;color:rgba(255,255,255,0.95);";
+                rowDesc.style.cssText = "font-size:12.8px;color:rgba(255,255,255,0.55);";
+            }
+            meta.appendChild(rowTitle);
+            meta.appendChild(rowDesc);
+
+            var ctrl = document.createElement("div");
+            ctrl.className = "setting-control" + sc;
+            var sw = document.createElement("button");
+            sw.type = "button";
+            sw.setAttribute("role", "switch");
+            sw.setAttribute("aria-label", "Auto Update");
+            sw.setAttribute("data-cj-base-class", "toggle" + sc);
+            var dot = document.createElement("span");
+            dot.className = "toggle-dot" + sc;
+            if (!hasScope) {
+                sw.style.cssText = "position:relative;display:block;width:44px;height:24px;border-radius:999px;border:1px solid rgba(255,255,255,0.1);padding:0;cursor:pointer;transition:background-color 160ms ease;";
+                dot.style.cssText = "position:absolute;top:2px;left:2px;display:block;width:18px;height:18px;border-radius:999px;transition:transform 160ms ease;";
+            }
+            sw.appendChild(dot);
+            applyAutoUpdateSwitchState(sw, enabled, hasScope);
+            sw.addEventListener("click", function() {
+                var next = !isAutoUpdateEnabled();
+                try {
+                    localStorage.setItem("cinejoy_auto_update", next ? "true" : "false");
+                } catch (eSet) {}
+                applyAutoUpdateSwitchState(sw, next, hasScope);
+                if (window.__cinejoyRenderUpdateBanner) {
+                    window.__cinejoyRenderUpdateBanner();
+                }
+                postNative({ type: "setAutoUpdateEnabled", enabled: !!next });
+            });
+            ctrl.appendChild(sw);
+
+            row.appendChild(meta);
+            row.appendChild(ctrl);
+            list.appendChild(row);
+            sec.appendChild(header);
+            sec.appendChild(list);
+
+            if (anchor.nextSibling) {
+                anchor.parentNode.insertBefore(sec, anchor.nextSibling);
+            } else {
+                anchor.parentNode.appendChild(sec);
+            }
+        } catch (e) {}
+    }
 
     window.__cinejoyRenderUpdateBanner = function() {
         try {
             var st = window.__cinejoyUpdateBannerState;
             var existing = document.getElementById("cinejoy-update-card");
-            if (!st || !st.payload || location.pathname !== "/" || st.dismissedVersion === st.payload.version) {
+            if (!st || !st.payload || !isAutoUpdateEnabled() || st.dismissedVersion === st.payload.version) {
                 if (existing && existing.parentNode) {
                     existing.parentNode.removeChild(existing);
                 }
                 return;
             }
-            if (existing && existing.getAttribute("data-version") === st.payload.version) {
+            var payload = st.payload;
+            var isWatch = location.pathname.indexOf("/watch/") !== -1;
+            var desiredLayout = isWatch ? "compact" : "full";
+            var isDownload = payload.mode === "download";
+            if (existing && existing.getAttribute("data-version") === payload.version && existing.getAttribute("data-layout") === desiredLayout) {
                 return;
             }
             if (existing && existing.parentNode) {
                 existing.parentNode.removeChild(existing);
             }
-            var payload = st.payload;
             var card = document.createElement("div");
             card.id = "cinejoy-update-card";
             card.setAttribute("data-version", payload.version || "");
-            card.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:95;max-width:340px;width:calc(100vw - 40px);background:rgba(18,18,22,0.94);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,0.08);border-radius:24px;box-shadow:0 24px 64px rgba(0,0,0,0.65);padding:18px 20px;color:rgb(255,255,255);font-family:'Inter','Segoe UI',system-ui,sans-serif;box-sizing:border-box;";
+            card.setAttribute("data-layout", desiredLayout);
 
+            if (isWatch) {
+                card.style.cssText = "position:fixed;top:12px;right:14px;z-index:95;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 6px 0 10px;background:rgba(18,18,22,0.74);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.14);border-radius:9999px;box-shadow:0 8px 24px rgba(0,0,0,0.45);color:rgb(255,255,255);font-family:'Inter','Segoe UI',system-ui,sans-serif;opacity:0.68;transition:opacity 160ms ease;box-sizing:border-box;";
+                card.addEventListener("mouseenter", function() { card.style.opacity = "1"; });
+                card.addEventListener("focusin", function() { card.style.opacity = "1"; });
+                card.addEventListener("mouseleave", function() { card.style.opacity = "0.68"; });
+                card.addEventListener("focusout", function() { card.style.opacity = "0.68"; });
+
+                var dot = document.createElement("span");
+                dot.style.cssText = "width:6px;height:6px;border-radius:9999px;background:#95ff50;flex-shrink:0;";
+
+                var actBtn = document.createElement("button");
+                actBtn.type = "button";
+                actBtn.style.cssText = "border:none;background:transparent;padding:0 4px 0 0;color:rgb(255,255,255);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1;";
+                actBtn.textContent = st.applying ? "Restarting..." : ("v" + String(payload.version || "") + " - " + (isDownload ? "Update" : "Restart"));
+                actBtn.disabled = !!st.applying;
+                actBtn.addEventListener("click", function() {
+                    if (!isDownload) {
+                        if (st.applying) { return; }
+                        st.applying = true;
+                        actBtn.disabled = true;
+                        actBtn.textContent = "Restarting...";
+                    }
+                    postNative({ type: "applyUpdateNow" });
+                });
+
+                var closePillBtn = document.createElement("button");
+                closePillBtn.type = "button";
+                closePillBtn.setAttribute("aria-label", "Dismiss update");
+                closePillBtn.style.cssText = "width:20px;height:20px;border:none;border-radius:9999px;background:rgba(255,255,255,0.1);color:rgba(255,255,255,0.8);font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;";
+                closePillBtn.textContent = "\u00d7";
+                closePillBtn.addEventListener("click", function() {
+                    st.dismissedVersion = payload.version;
+                    postNative({ type: "dismissUpdateBanner" });
+                    if (card.parentNode) {
+                        card.parentNode.removeChild(card);
+                    }
+                });
+
+                card.appendChild(dot);
+                card.appendChild(actBtn);
+                card.appendChild(closePillBtn);
+                if (document.body) {
+                    document.body.appendChild(card);
+                }
+                return;
+            }
+
+            card.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:95;max-width:340px;width:calc(100vw - 40px);background:rgba(18,18,22,0.94);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,0.08);border-radius:24px;box-shadow:0 24px 64px rgba(0,0,0,0.65);padding:18px 20px;color:rgb(255,255,255);font-family:'Inter','Segoe UI',system-ui,sans-serif;box-sizing:border-box;";
+)CJJS3",
+LR"CJJS4(
             var header = document.createElement("div");
             header.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:10px;";
             var title = document.createElement("span");
@@ -395,15 +642,21 @@ LR"CJJS3(
                 listWrap.appendChild(fallbackRow);
             }
             card.appendChild(listWrap);
-)CJJS3",
-LR"CJJS4(
+
             var actions = document.createElement("div");
             actions.style.cssText = "display:flex;align-items:center;gap:8px;";
             var primaryBtn = document.createElement("button");
             primaryBtn.type = "button";
             primaryBtn.style.cssText = "flex:1;height:40px;padding:0 16px;border:none;border-radius:9999px;background:rgb(255,255,255);color:rgb(0,0,0);font-size:13px;font-weight:600;cursor:pointer;";
-            primaryBtn.textContent = payload.mode === "download" ? "Download" : "Restart Now";
+            primaryBtn.textContent = st.applying ? "Restarting..." : (isDownload ? "Download" : "Restart Now");
+            primaryBtn.disabled = !!st.applying;
             primaryBtn.addEventListener("click", function() {
+                if (!isDownload) {
+                    if (st.applying) { return; }
+                    st.applying = true;
+                    primaryBtn.disabled = true;
+                    primaryBtn.textContent = "Restarting...";
+                }
                 postNative({ type: "applyUpdateNow" });
             });
 
@@ -414,7 +667,7 @@ LR"CJJS4(
             closeBtn.addEventListener("click", function() {
                 st.dismissedVersion = payload.version;
                 postNative({ type: "dismissUpdateBanner" });
-                if (payload.mode !== "download") {
+                if (!isDownload) {
                     card.textContent = "";
                     var note = document.createElement("div");
                     note.style.cssText = "font-size:12px;color:rgba(235,238,245,0.88);text-align:center;padding:2px 0;";
@@ -443,6 +696,7 @@ LR"CJJS4(
     window.__cinejoyShowUpdateBanner = function(payload) {
         window.__cinejoyUpdateBannerState.payload = payload;
         window.__cinejoyRenderUpdateBanner();
+        syncAutoUpdateSettingsCard();
     };
 )CJJS4",
 LR"CJJS5(
@@ -462,7 +716,8 @@ LR"CJJS5(
     }
 
     function syncBodyObserver(onWatch) {
-        var shouldObserve = !contentReadySent || (onWatch && !boundVid);
+        var needsSettingsCard = location.pathname.indexOf("/settings") === 0 && !document.getElementById("cinejoy-app-updates");
+        var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && !boundVid);
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
             bodyMo = new MutationObserver(scheduleRefresh);
             bodyMo.observe(document.body, { childList: true, subtree: true });
@@ -500,6 +755,7 @@ LR"CJJS5(
             }
         }
         window.__cinejoyRenderUpdateBanner();
+        syncAutoUpdateSettingsCard();
         if (lastUrl !== location.href) {
             lastUrl = location.href;
             postNative({ type: "routeChanged", url: location.href });
@@ -585,6 +841,9 @@ LR"CJJS6(
 
     try {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
+        if (localStorage.getItem("cinejoy_auto_update") === "false") {
+            postNative({ type: "setAutoUpdateEnabled", enabled: false });
+        }
     } catch (e) {}
 
     if (document.readyState === "loading") {

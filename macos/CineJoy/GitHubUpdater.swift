@@ -680,6 +680,12 @@ final class GitHubUpdater {
         checkLock.unlock()
     }
 
+    func disarmDeferredApply() {
+        checkLock.lock()
+        _isDeferredApplyArmed = false
+        checkLock.unlock()
+    }
+
     func checkForUpdate(completion: @escaping (MacStagedUpdate?) -> Void) {
         checkLock.lock()
         if isChecking || hasLaunchedUpdater {
@@ -974,6 +980,7 @@ final class GitHubUpdater {
             return nil
         }
 
+        Self.clearQuarantineRecursively(at: stagedApp)
         Self.pruneStaleVersions(in: resolvedUpdatesRoot, keepVersion: cleanVersion)
         setSessionEtag(metaResult.etag)
 
@@ -993,7 +1000,38 @@ final class GitHubUpdater {
         let openProc = Process()
         openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         openProc.arguments = ["-n", targetURL.path]
-        try? openProc.run()
+        var opened = false
+        do {
+            try openProc.run()
+            openProc.waitUntilExit()
+            opened = (openProc.terminationStatus == 0)
+        } catch {
+            opened = false
+        }
+        if !opened {
+            usleep(120_000)
+            let retryProc = Process()
+            retryProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            retryProc.arguments = ["-n", targetURL.path]
+            do {
+                try retryProc.run()
+                retryProc.waitUntilExit()
+                opened = (retryProc.terminationStatus == 0)
+            } catch {
+                opened = false
+            }
+        }
+        if !opened {
+            let directBin = targetURL
+                .appendingPathComponent("Contents", isDirectory: true)
+                .appendingPathComponent("MacOS", isDirectory: true)
+                .appendingPathComponent("CineJoy")
+            if !isSymbolicLink(at: directBin), FileManager.default.isExecutableFile(atPath: directBin.path) {
+                let directProc = Process()
+                directProc.executableURL = directBin
+                try? directProc.run()
+            }
+        }
     }
 
     static func runApplyHelper(arguments: [String]) -> Int32 {
@@ -1031,11 +1069,23 @@ final class GitHubUpdater {
         }
 
         if waitPid > 0 {
-            for _ in 0..<1200 {
+            for _ in 0..<1000 {
                 if kill(waitPid, 0) != 0 && errno == ESRCH {
                     break
                 }
-                usleep(25_000)
+                usleep(10_000)
+            }
+            if kill(waitPid, 0) == 0 || errno != ESRCH {
+                _ = kill(waitPid, SIGTERM)
+                for _ in 0..<300 {
+                    if kill(waitPid, 0) != 0 && errno == ESRCH {
+                        break
+                    }
+                    usleep(10_000)
+                }
+                if kill(waitPid, 0) == 0 || errno != ESRCH {
+                    return 2
+                }
             }
         }
 
@@ -1055,7 +1105,7 @@ final class GitHubUpdater {
             try? fm.removeItem(at: stagingURL)
             try? fm.removeItem(at: backupURL)
             try fm.copyItem(at: sourceURL, to: stagingURL)
-            clearQuarantineRecursively(at: stagingURL)
+            _ = removexattr(stagingURL.path, "com.apple.quarantine", XATTR_NOFOLLOW)
 
             if fm.fileExists(atPath: targetURL.path) {
                 try fm.moveItem(at: targetURL, to: backupURL)

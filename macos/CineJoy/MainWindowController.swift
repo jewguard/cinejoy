@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import WebKit
 
 private final class WeakMacScriptHandler: NSObject, WKScriptMessageHandler {
@@ -82,6 +83,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private static let homeURL = URL(string: "https://cinejoy.pk")!
     private static let lastUrlKey = "cinejoy_mac_last_url"
     private static let dismissedDownloadVersionKey = "cinejoy_mac_dismissed_download_version"
+    private static let autoUpdateEnabledKey = "cinejoy_mac_auto_update_enabled"
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
     private static let splashTimeoutSeconds: TimeInterval = 3.5
@@ -106,6 +108,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var pendingUpdateCanApplyInPlace = false
     private var dismissedBannerVersion: String?
     private var activePopup: MacPopupWindowController?
+    private var isRestartingForUpdate = false
 
     init(updater: GitHubUpdater) {
         self.updater = updater
@@ -178,8 +181,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         updatePeriodicTimer = nil
         activePopup?.close()
         activePopup = nil
-        webView.closeAllMediaPresentations(completionHandler: nil)
-        webView.stopLoading()
+        if !isRestartingForUpdate {
+            webView?.closeAllMediaPresentations(completionHandler: nil)
+            webView?.stopLoading()
+        }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
@@ -343,9 +348,43 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
     }
 
+    private func isAutoUpdateEnabled() -> Bool {
+        if UserDefaults.standard.object(forKey: Self.autoUpdateEnabledKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: Self.autoUpdateEnabledKey)
+    }
+
+    private func updateWindowTitle() {
+        guard let win = window else { return }
+        if isRestartingForUpdate {
+            win.title = "CineJoy - Updating..."
+            return
+        }
+        guard isAutoUpdateEnabled(),
+              let version = pendingUpdateBannerVersion ?? updater.stagedUpdate?.version else {
+            win.title = "CineJoy"
+            return
+        }
+        let persistedDismissed = !pendingUpdateCanApplyInPlace
+            ? UserDefaults.standard.string(forKey: Self.dismissedDownloadVersionKey)
+            : nil
+        if GitHubUpdater.shouldShowBanner(stagedVersion: version, dismissedVersion: dismissedBannerVersion),
+           GitHubUpdater.shouldShowBanner(stagedVersion: version, dismissedVersion: persistedDismissed) {
+            win.title = "CineJoy - Update v\(version) Ready"
+        } else {
+            win.title = "CineJoy"
+        }
+    }
+
     private func runUpdateCheck() {
+        guard isAutoUpdateEnabled(), !isRestartingForUpdate else { return }
         updater.checkForUpdate { [weak self] staged in
-            guard let self = self, let staged = staged, let json = staged.toBannerJSON() else { return }
+            guard let self = self,
+                  self.isAutoUpdateEnabled(),
+                  !self.isRestartingForUpdate,
+                  let staged = staged,
+                  let json = staged.toBannerJSON() else { return }
             self.pendingUpdateBannerVersion = staged.version
             self.pendingUpdateCanApplyInPlace = staged.canApplyInPlace
             self.pendingUpdateBannerJSON = json
@@ -354,6 +393,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     private func pushUpdateBannerIfReady() {
+        updateWindowTitle()
+        guard isAutoUpdateEnabled(), !isRestartingForUpdate else { return }
         let persistedDismissed = !pendingUpdateCanApplyInPlace
             ? UserDefaults.standard.string(forKey: Self.dismissedDownloadVersionKey)
             : nil
@@ -402,12 +443,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             }
             pushUpdateBannerIfReady()
         case "applyUpdateNow":
-            if updater.launchStagedUpdater(relaunch: true) {
-                webView.closeAllMediaPresentations(completionHandler: nil)
-                webView.stopLoading()
-                NSApp.terminate(nil)
-            } else if let releaseURL = updater.stagedUpdate?.releaseURL {
-                NSWorkspace.shared.open(releaseURL)
+            guard !isRestartingForUpdate else { return }
+            isRestartingForUpdate = true
+            updateWindowTitle()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if self.updater.launchStagedUpdater(relaunch: true) {
+                    self.updater.disarmDeferredApply()
+                    self.splashTimeoutTimer?.invalidate()
+                    self.splashTimeoutTimer = nil
+                    self.errorRetryTimer?.invalidate()
+                    self.errorRetryTimer = nil
+                    self.updateInitialTimer?.invalidate()
+                    self.updateInitialTimer = nil
+                    self.updatePeriodicTimer?.invalidate()
+                    self.updatePeriodicTimer = nil
+                    self.activePopup?.close()
+                    self.activePopup = nil
+                    self.webView?.closeAllMediaPresentations(completionHandler: nil)
+                    self.webView?.stopLoading()
+                    self.window?.orderOut(nil)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                        _exit(0)
+                    }
+                    NSApp.terminate(nil)
+                } else {
+                    self.isRestartingForUpdate = false
+                    self.updateWindowTitle()
+                    if let releaseURL = self.updater.stagedUpdate?.releaseURL {
+                        NSWorkspace.shared.open(releaseURL)
+                    }
+                }
             }
         case "dismissUpdateBanner":
             let canApply = pendingUpdateCanApplyInPlace || (updater.stagedUpdate?.canApplyInPlace ?? false)
@@ -421,6 +487,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             pendingUpdateBannerVersion = nil
             pendingUpdateCanApplyInPlace = false
             updater.armDeferredApply()
+            updateWindowTitle()
+        case "setAutoUpdateEnabled":
+            if let enabled = dict["enabled"] as? Bool {
+                UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
+                if !enabled {
+                    updater.disarmDeferredApply()
+                    updateWindowTitle()
+                } else if pendingUpdateBannerJSON != nil {
+                    pushUpdateBannerIfReady()
+                } else {
+                    updateWindowTitle()
+                    runUpdateCheck()
+                }
+            }
         case "toggleFullscreen":
             toggleFullscreen()
         default:

@@ -201,6 +201,13 @@ enum MacTestRunner {
         assertTrue(docEnd.contains("Storage.prototype.setItem"), "macOS same-tab setItem hook present")
         assertTrue(docEnd.contains("vid.style.objectFit"), "macOS inline objectFit read present")
         assertTrue(docEnd.contains("attributeFilter: [\"class\", \"style\"]"), "macOS style mutation observer present")
+        assertTrue(docEnd.contains("data-layout"), "macOS update banner data-layout present")
+        assertTrue(docEnd.contains("\"compact\""), "macOS watch compact banner layout present")
+        assertTrue(docEnd.contains("cinejoy-app-updates"), "macOS app updates settings card present")
+        assertTrue(docEnd.contains("cinejoy-settings-tab-updates"), "macOS updates settings nav tab present")
+        assertTrue(docEnd.contains("cinejoy_auto_update"), "macOS auto update storage key present")
+        assertTrue(docEnd.contains("setAutoUpdateEnabled"), "macOS auto update bridge message present")
+        assertTrue(!docEnd.contains("location.pathname !== \"/\""), "macOS update banner not restricted to home route")
 
         let tmpFile = tmpRoot.appendingPathComponent("payload.bin")
         try "cinejoy-sha-test".data(using: .utf8)!.write(to: tmpFile)

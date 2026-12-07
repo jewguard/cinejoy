@@ -226,7 +226,8 @@ object PlatformWebEngine {
     }
 
     function syncBodyObserver(onWatch) {
-        var shouldObserve = !contentReadySent || (onWatch && (!boundVid || !hasMountedPlayerControls()));
+        var needsSettingsCard = location.pathname.indexOf("/settings") === 0 && !document.getElementById("cinejoy-app-updates");
+        var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && (!boundVid || !hasMountedPlayerControls()));
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
             bodyMo = new MutationObserver(scheduleDebouncedRefresh);
             bodyMo.observe(document.body, { childList: true, subtree: true });
@@ -244,6 +245,9 @@ object PlatformWebEngine {
         var onWatch = isWatchRoute();
         if (window.__cinejoyRenderUpdateBanner) {
             window.__cinejoyRenderUpdateBanner();
+        }
+        if (window.__cinejoySyncAutoUpdateSettings) {
+            window.__cinejoySyncAutoUpdateSettings();
         }
         if (onWatch) {
             document.documentElement.classList.add(WATCH_CLASS);

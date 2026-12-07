@@ -259,6 +259,13 @@ int main() {
     expect(scriptView.find(L"Storage.prototype.setItem") != std::wstring::npos, "same-tab setItem hook present");
     expect(scriptView.find(L"vid.style.objectFit") != std::wstring::npos, "inline objectFit read present");
     expect(scriptView.find(L"attributeFilter: [\"class\", \"style\"]") != std::wstring::npos, "style mutation observer present");
+    expect(scriptView.find(L"data-layout") != std::wstring::npos, "update banner data-layout present");
+    expect(scriptView.find(L"\"compact\"") != std::wstring::npos, "watch compact banner layout present");
+    expect(scriptView.find(L"cinejoy-app-updates") != std::wstring::npos, "app updates settings card present");
+    expect(scriptView.find(L"cinejoy-settings-tab-updates") != std::wstring::npos, "updates settings nav tab present");
+    expect(scriptView.find(L"cinejoy_auto_update") != std::wstring::npos, "auto update storage key present");
+    expect(scriptView.find(L"setAutoUpdateEnabled") != std::wstring::npos, "auto update bridge message present");
+    expect(scriptView.find(L"location.pathname !== \"/\"") == std::wstring::npos, "update banner not restricted to home route");
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;

@@ -572,6 +572,9 @@ object PlatformWebEngine {
         if (window.__cinejoyRenderUpdateBanner) {
             window.__cinejoyRenderUpdateBanner();
         }
+        if (window.__cinejoySyncAutoUpdateSettings) {
+            window.__cinejoySyncAutoUpdateSettings();
+        }
         if (onWatch) {
             document.documentElement.classList.add(WATCH_CLASS);
             reportSurfaceTransparency(true);

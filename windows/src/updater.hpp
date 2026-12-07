@@ -427,6 +427,46 @@ inline void writeDismissedDownloadVersion(
     }
 }
 
+inline bool readAutoUpdateEnabled(const std::filesystem::path& updatesRoot) {
+    if (updatesRoot.empty()) {
+        return true;
+    }
+    std::error_code ec;
+    std::filesystem::path prefPath = updatesRoot / L"auto_update.pref";
+    if (std::filesystem::is_symlink(prefPath, ec) || !std::filesystem::is_regular_file(prefPath, ec)) {
+        return true;
+    }
+    std::ifstream in(prefPath, std::ios::binary);
+    if (!in.is_open()) {
+        return true;
+    }
+    std::string val;
+    std::getline(in, val);
+    while (!val.empty() && (val.back() == '\r' || val.back() == '\n' || val.back() == ' ')) {
+        val.pop_back();
+    }
+    return val != "0" && val != "false";
+}
+
+inline void writeAutoUpdateEnabled(const std::filesystem::path& updatesRoot, bool enabled) {
+    if (updatesRoot.empty()) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(updatesRoot, ec);
+    if (ec) {
+        return;
+    }
+    std::filesystem::path prefPath = updatesRoot / L"auto_update.pref";
+    if (std::filesystem::is_symlink(prefPath, ec)) {
+        return;
+    }
+    std::ofstream out(prefPath, std::ios::binary | std::ios::trunc);
+    if (out.is_open()) {
+        out << (enabled ? "1" : "0");
+    }
+}
+
 inline void pruneLeftoverUpdateArtifacts(const std::string& currentVersion) {
     std::error_code ec;
     wchar_t selfBuf[MAX_PATH] = {};
@@ -445,7 +485,7 @@ inline void pruneLeftoverUpdateArtifacts(const std::string& currentVersion) {
         if (ec) break;
         std::wstring fname = entry.path().filename().wstring();
         std::string utf8Name = wideToUtf8(fname);
-        if (utf8Name == "release.etag" || utf8Name == "dismissed_download.ver") {
+        if (utf8Name == "release.etag" || utf8Name == "dismissed_download.ver" || utf8Name == "auto_update.pref") {
             continue;
         }
         if (utf8Name.size() > 4 && utf8Name.compare(utf8Name.size() - 4, 4, ".tmp") == 0) {
@@ -905,7 +945,7 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
     for (const auto& entry : std::filesystem::directory_iterator(updatesDir, ec)) {
         if (ec) break;
         std::wstring name = entry.path().filename().wstring();
-        if (name != destFileName && name != L"release.etag" && name != L"dismissed_download.ver") {
+        if (name != destFileName && name != L"release.etag" && name != L"dismissed_download.ver" && name != L"auto_update.pref") {
             std::filesystem::remove_all(entry.path(), ec);
         }
     }
@@ -983,15 +1023,23 @@ inline bool launchStagedUpdater(
 }
 
 inline void launchTargetExe(const std::wstring& targetPath) {
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"\"" + targetPath + L"\"";
-    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
-    mutableCmd.push_back(L'\0');
-    if (CreateProcessW(targetPath.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+    for (int attempt = 0; attempt < 4; attempt++) {
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + targetPath + L"\"";
+        std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+        mutableCmd.push_back(L'\0');
+        if (CreateProcessW(targetPath.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return;
+        }
+        DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) {
+            return;
+        }
+        Sleep(75);
     }
 }
 
@@ -1035,8 +1083,11 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     if (waitPid != 0) {
         HANDLE hParent = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
         if (hParent != nullptr) {
-            WaitForSingleObject(hParent, 30000);
+            DWORD waitRes = WaitForSingleObject(hParent, 15000);
             CloseHandle(hParent);
+            if (waitRes == WAIT_TIMEOUT) {
+                return 2;
+            }
         }
     }
 
@@ -1070,7 +1121,8 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     }
 
     bool replaced = false;
-    for (int attempt = 0; attempt < 25; attempt++) {
+    for (int attempt = 0; attempt < 40; attempt++) {
+        DWORD retryDelay = attempt < 10 ? 20 : (attempt < 25 ? 50 : 120);
         if (isReparsePoint(oldPathObj) || isReparsePoint(newPathObj) || isReparsePoint(verifiedDst)) {
             DeleteFileW(targetNew.c_str());
             return 2;
@@ -1083,7 +1135,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         bool movedOld = false;
         if (GetFileAttributesW(canonicalTargetW.c_str()) != INVALID_FILE_ATTRIBUTES) {
             if (!MoveFileExW(canonicalTargetW.c_str(), targetOld.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                Sleep(200);
+                Sleep(retryDelay);
                 continue;
             }
             movedOld = true;
@@ -1096,7 +1148,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         if (movedOld) {
             MoveFileExW(targetOld.c_str(), canonicalTargetW.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
-        Sleep(200);
+        Sleep(retryDelay);
     }
 
     if (!replaced) {
