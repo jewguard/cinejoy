@@ -434,14 +434,14 @@ enum DesktopWebScripts {
             if (!anchor || !anchor.parentNode) {
                 return;
             }
-            var m = (anchor.className || "").match(/\bsvelte-[a-z0-9]+\b/i);
+            var m = (anchor.className || "").match(/\\bsvelte-[a-z0-9]+\\b/i);
             var sc = m ? (" " + m[0]) : "";
             var hasScope = !!m;
 
             var nav = document.querySelector(".settings-nav");
             if (nav && !document.getElementById("cinejoy-settings-tab-updates")) {
                 var sampleTab = nav.querySelector("button.settings-tab");
-                var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\bsvelte-[a-z0-9]+\b/i) : null;
+                var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\\bsvelte-[a-z0-9]+\\b/i) : null;
                 var tsc = tm ? (" " + tm[0]) : sc;
                 var tabBtn = document.createElement("button");
                 tabBtn.type = "button";
@@ -625,7 +625,7 @@ enum DesktopWebScripts {
                 closePillBtn.type = "button";
                 closePillBtn.setAttribute("aria-label", "Dismiss update");
                 closePillBtn.style.cssText = "width:20px;height:20px;border:none;border-radius:9999px;background:rgba(255,255,255,0.1);color:rgba(255,255,255,0.8);font-size:13px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;";
-                closePillBtn.textContent = "\u00d7";
+                closePillBtn.textContent = "\u{00d7}";
                 closePillBtn.addEventListener("click", function() {
                     st.dismissedVersion = payload.version;
                     postBridgeMessage({ type: "dismissUpdateBanner" });
