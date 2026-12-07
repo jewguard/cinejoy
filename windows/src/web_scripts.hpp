@@ -6,7 +6,7 @@
 
 namespace cinejoy::scripts {
 
-inline constexpr std::array<const wchar_t*, 7> kDocumentStartScriptChunks = {
+inline constexpr std::array<const wchar_t*, 9> kDocumentStartScriptChunks = {
 LR"CJJS0(
 (function() {
     if (window !== window.top) {
@@ -522,7 +522,8 @@ LR"CJJS7(
             }
         } catch (e) {}
     }
-
+)CJJS7",
+LR"CJJS8(
     window.__cinejoyRenderUpdateBanner = function() {
         try {
             var st = window.__cinejoyUpdateBannerState;
@@ -596,7 +597,7 @@ LR"CJJS7(
             }
 
             card.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:95;max-width:340px;width:calc(100vw - 40px);background:rgba(18,18,22,0.94);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,0.08);border-radius:24px;box-shadow:0 24px 64px rgba(0,0,0,0.65);padding:18px 20px;color:rgb(255,255,255);font-family:'Inter','Segoe UI',system-ui,sans-serif;box-sizing:border-box;";
-)CJJS3",
+)CJJS8",
 LR"CJJS4(
             var header = document.createElement("div");
             header.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:10px;";
