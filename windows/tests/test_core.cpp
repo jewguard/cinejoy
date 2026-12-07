@@ -96,8 +96,8 @@ int main() {
     expect(shouldShowUpdateBanner("1.0.4", ""), "banner shown for new version");
     expect(!shouldShowUpdateBanner("1.0.4", "1.0.4"), "dismissed version banner suppressed");
     expect(!shouldShowUpdateBanner("", ""), "empty staged version suppresses banner");
-    expect(kUpdateCheckIntervalSeconds == 2700u, "Windows updater repeats every 45 minutes");
-    expect(kUpdateCheckIntervalMs == 2700000u, "Windows updater interval in milliseconds");
+    expect(kUpdateCheckIntervalSeconds == 1200u, "Windows updater repeats every 20 minutes");
+    expect(kUpdateCheckIntervalMs == 1200000u, "Windows updater interval in milliseconds");
     expect(kUpdateInitialCheckDelayMs < 10000u, "Windows updater initial launch check is prompt");
 
     expect(isAllowedDownloadUrl("https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-windows.exe"), "github allowed");
@@ -108,6 +108,15 @@ int main() {
     expect(!isAllowedDownloadUrl("https://evil.test@github.com/a.exe"), "userinfo rejected in download URL");
     expect(!isAllowedDownloadUrl("https://github.com:8443/a.exe"), "non-443 port rejected in download URL");
     expect(isAllowedDownloadUrl("https://github.com:443/a.exe"), "explicit 443 port allowed in download URL");
+    expect(isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/tag/v1.0.9"), "release tag URL allowed");
+    expect(isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/latest"), "release latest URL allowed");
+    expect(!isAllowedReleasePageUrl("http://github.com/jewguard/cinejoy/releases/latest"), "http release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/evil/cinejoy/releases/latest"), "wrong repo release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://user@github.com/jewguard/cinejoy/releases/latest"), "userinfo release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com:8443/jewguard/cinejoy/releases/latest"), "non-443 release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/../evil"), "dotdot release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/latest\\x"), "backslash release URL rejected");
+    expect(!isAllowedReleasePageUrl(std::string("https://github.com/jewguard/cinejoy/releases/latest") + '\n'), "control char release URL rejected");
 
     {
         ParsedUrlParts urlParts;
@@ -233,6 +242,14 @@ int main() {
     expect(bannerApply.find("\"mode\":\"apply\"") != std::string::npos, "banner json apply mode");
     auto bannerDownload = buildBannerJson("1.0.4", cl, false);
     expect(bannerDownload.find("\"mode\":\"download\"") != std::string::npos, "banner json download mode");
+    ChangelogSummary xssCl;
+    xssCl.added.push_back("<script>alert(1)&</script>");
+    xssCl.fixed.push_back(std::string("A\xE2\x80\xA8") + "B\xE2\x80\xA9" + "C");
+    auto xssBanner = buildBannerJson("1.0.9", xssCl, true);
+    expect(xssBanner.find("\\u003cscript\\u003e") != std::string::npos, "banner json escapes < and >");
+    expect(xssBanner.find("\\u0026") != std::string::npos, "banner json escapes &");
+    expect(xssBanner.find("\\u2028") != std::string::npos && xssBanner.find("\\u2029") != std::string::npos, "banner json escapes U+2028 and U+2029");
+    expect(xssBanner.find('<') == std::string::npos && xssBanner.find('>') == std::string::npos && xssBanner.find('&') == std::string::npos, "banner json has no raw < > &");
 
     expect(!cinejoy::scripts::kDocumentStartScriptChunks.empty(), "script chunks non-empty");
     for (const wchar_t* chunk : cinejoy::scripts::kDocumentStartScriptChunks) {
@@ -265,6 +282,12 @@ int main() {
     expect(scriptView.find(L"cinejoy-settings-tab-updates") != std::wstring::npos, "updates settings nav tab present");
     expect(scriptView.find(L"cinejoy_auto_update") != std::wstring::npos, "auto update storage key present");
     expect(scriptView.find(L"setAutoUpdateEnabled") != std::wstring::npos, "auto update bridge message present");
+    expect(scriptView.find(L"__cinejoySyncNativeAutoUpdate") != std::wstring::npos, "native auto update sync present");
+    expect(scriptView.find(L"data-cj-nav-bound") != std::wstring::npos, "settings nav delegation guard present");
+    expect(scriptView.find(L"is-active") != std::wstring::npos, "settings tab active class handling present");
+    expect(scriptView.find(L"location.pathname === \"/settings\"") != std::wstring::npos, "exact settings route match present");
+    expect(scriptView.find(L"location.pathname.indexOf(\"/settings\")") == std::wstring::npos, "settings prefix match removed");
+    expect(scriptView.find(L"ev.key === \"cinejoy_auto_update\"") != std::wstring::npos, "auto update storage listener present");
     expect(scriptView.find(L"location.pathname !== \"/\"") == std::wstring::npos, "update banner not restricted to home route");
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";

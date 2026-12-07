@@ -226,7 +226,7 @@ object PlatformWebEngine {
     }
 
     function syncBodyObserver(onWatch) {
-        var needsSettingsCard = location.pathname.indexOf("/settings") === 0 && !document.getElementById("cinejoy-app-updates");
+        var needsSettingsCard = (location.pathname === "/settings" || location.pathname === "/settings/") && !document.getElementById("cinejoy-app-updates");
         var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && (!boundVid || !hasMountedPlayerControls()));
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
             bodyMo = new MutationObserver(scheduleDebouncedRefresh);

@@ -348,11 +348,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
     }
 
-    private func isAutoUpdateEnabled() -> Bool {
-        if UserDefaults.standard.object(forKey: Self.autoUpdateEnabledKey) == nil {
+    static func isAutoUpdatePreferenceEnabled() -> Bool {
+        if UserDefaults.standard.object(forKey: autoUpdateEnabledKey) == nil {
             return true
         }
-        return UserDefaults.standard.bool(forKey: Self.autoUpdateEnabledKey)
+        return UserDefaults.standard.bool(forKey: autoUpdateEnabledKey)
+    }
+
+    private func isAutoUpdateEnabled() -> Bool {
+        return Self.isAutoUpdatePreferenceEnabled()
+    }
+
+    private func syncNativeAutoUpdateStateToWeb() {
+        guard !isAutoUpdateEnabled(),
+              AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+            return
+        }
+        webView.evaluateJavaScript(
+            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(false); }",
+            completionHandler: nil
+        )
     }
 
     private func updateWindowTitle() {
@@ -381,7 +396,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         guard isAutoUpdateEnabled(), !isRestartingForUpdate else { return }
         updater.checkForUpdate { [weak self] staged in
             guard let self = self,
-                  self.isAutoUpdateEnabled(),
                   !self.isRestartingForUpdate,
                   let staged = staged,
                   let json = staged.toBannerJSON() else { return }
@@ -436,6 +450,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         switch msgType {
         case "contentReady":
             dismissSplash()
+            syncNativeAutoUpdateStateToWeb()
             pushUpdateBannerIfReady()
         case "routeChanged":
             if let urlStr = dict["url"] as? String, let url = URL(string: urlStr) {
@@ -470,7 +485,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 } else {
                     self.isRestartingForUpdate = false
                     self.updateWindowTitle()
-                    if let releaseURL = self.updater.stagedUpdate?.releaseURL {
+                    if let releaseURL = self.updater.stagedUpdate?.releaseURL,
+                       GitHubUpdater.isAllowedReleasePageURL(releaseURL) {
                         NSWorkspace.shared.open(releaseURL)
                     }
                 }
@@ -486,7 +502,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             pendingUpdateBannerJSON = nil
             pendingUpdateBannerVersion = nil
             pendingUpdateCanApplyInPlace = false
-            updater.armDeferredApply()
+            if isAutoUpdateEnabled() && canApply {
+                updater.armDeferredApply()
+            } else {
+                updater.disarmDeferredApply()
+            }
             updateWindowTitle()
         case "setAutoUpdateEnabled":
             if let enabled = dict["enabled"] as? Bool {
@@ -558,6 +578,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         failedAttempts = 0
         crashRecoveryCount = 0
         saveLastURL(webView.url)
+        syncNativeAutoUpdateStateToWeb()
         pushUpdateBannerIfReady()
     }
 

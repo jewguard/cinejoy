@@ -244,10 +244,21 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         return UserDefaults.standard.bool(forKey: Self.autoUpdateEnabledKey)
     }
 
+    private func syncNativeAutoUpdateStateToWeb() {
+        guard !isAutoUpdateEnabled(),
+              AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+            return
+        }
+        webView.evaluateJavaScript(
+            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(false); }",
+            completionHandler: nil
+        )
+    }
+
     private func runUpdateCheck() {
         guard isAutoUpdateEnabled() else { return }
         updateNotifier.checkForUpdate { [weak self] notice in
-            guard let self = self, self.isAutoUpdateEnabled(), let notice = notice, let json = notice.toBannerJSON() else { return }
+            guard let self = self, let notice = notice, let json = notice.toBannerJSON() else { return }
             self.pendingUpdateBannerJSON = json
             self.pushUpdateBannerIfReady()
         }
@@ -402,6 +413,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         switch msgType {
         case "contentReady":
             dismissSplashOverlay()
+            syncNativeAutoUpdateStateToWeb()
             pushUpdateBannerIfReady()
         case "routeChanged":
             let nextWatch = (dict["isWatch"] as? Bool) ?? false
@@ -430,20 +442,23 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 nativePlayerController.applyFitMode(mode)
             }
         case "openUpdateDownload":
-            if let url = updateNotifier.latestNotice?.releaseURL {
+            if let url = updateNotifier.latestNotice?.releaseURL,
+               GitHubUpdateNotifier.isAllowedReleasePageURL(url) {
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             }
         case "dismissUpdateBanner":
             pendingUpdateBannerJSON = nil
             updateNotifier.dismissCurrentNotice()
         case "setAutoUpdateEnabled":
-            let enabled = (dict["enabled"] as? Bool) ?? true
-            UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
-            if !enabled {
-                pendingUpdateBannerJSON = nil
-            } else {
-                pushUpdateBannerIfReady()
-                runUpdateCheck()
+            if let enabled = dict["enabled"] as? Bool {
+                UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
+                if enabled {
+                    if pendingUpdateBannerJSON != nil {
+                        pushUpdateBannerIfReady()
+                    } else {
+                        runUpdateCheck()
+                    }
+                }
             }
         case "openNativePlayer":
             guard let streamUrl = dict["streamUrl"] as? String,
@@ -568,6 +583,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         if let currentURL = webView.url?.absoluteString {
             CrashGuard.saveLastURL(currentURL)
         }
+        syncNativeAutoUpdateStateToWeb()
         pushUpdateBannerIfReady()
     }
 

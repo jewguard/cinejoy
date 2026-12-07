@@ -157,6 +157,7 @@ class MainActivity : AppCompatActivity() {
         fun onWebContentRendered(token: String?) {
             runIfTrustedOrigin(token) {
                 this@MainActivity.markInitialContentReady()
+                syncNativeAutoUpdateStateToWeb()
                 pushUpdateBannerIfReady()
             }
         }
@@ -174,7 +175,7 @@ class MainActivity : AppCompatActivity() {
         fun dismissUpdateBanner(token: String?) {
             runIfTrustedOrigin(token) {
                 pendingUpdateBannerJson = null
-                if (::updater.isInitialized) {
+                if (::updater.isInitialized && updater.isAutoUpdateEnabled()) {
                     updater.deferUpdateOnClose()
                 }
             }
@@ -186,11 +187,12 @@ class MainActivity : AppCompatActivity() {
                 if (::updater.isInitialized) {
                     updater.setAutoUpdateEnabled(enabled)
                 }
-                if (!enabled) {
-                    pendingUpdateBannerJson = null
-                } else {
-                    pushUpdateBannerIfReady()
-                    runUpdateCheck()
+                if (enabled) {
+                    if (pendingUpdateBannerJson != null) {
+                        pushUpdateBannerIfReady()
+                    } else {
+                        runUpdateCheck()
+                    }
                 }
             }
         }
@@ -377,7 +379,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         updater.checkForUpdateAsync { info ->
-            if (!::updater.isInitialized || !updater.isAutoUpdateEnabled()) {
+            if (!::updater.isInitialized) {
                 return@checkForUpdateAsync
             }
             pendingUpdateBannerJson = info.toBannerJson()
@@ -458,9 +460,11 @@ class MainActivity : AppCompatActivity() {
                     bridgeTokenManager.invalidate()
                     null
                 }
-                SpatialNavigationEngine.injectIntoWebView(webView, token)
+                SpatialNavigationEngine.injectIntoWebView(webView, token) {
+                    syncNativeAutoUpdateStateToWeb()
+                    pushUpdateBannerIfReady()
+                }
                 flushCookiesAsync()
-                pushUpdateBannerIfReady()
             },
             onRouteChanged = { webView, url ->
                 isWebInputFocused = false
@@ -495,6 +499,17 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: RejectedExecutionException) {
         }
+    }
+
+    private fun syncNativeAutoUpdateStateToWeb() {
+        if (isWebViewDestroyed || !::cinejoyWebView.isInitialized || !::updater.isInitialized || updater.isAutoUpdateEnabled()) {
+            return
+        }
+        val currentUrl = cinejoyWebView.url ?: return
+        if (!AdBlockerFilter.isCineJoyHttpsUrl(currentUrl)) {
+            return
+        }
+        SpatialNavigationEngine.syncNativeAutoUpdateState(cinejoyWebView, false)
     }
 
     private fun pushUpdateBannerIfReady() {

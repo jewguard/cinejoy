@@ -15,10 +15,11 @@ struct IOSUpdateNotice {
             "fixed": fixed,
             "removed": removed
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []) else {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+              let raw = String(data: data, encoding: .utf8) else {
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        return GitHubUpdateNotifier.escapeJSONForJS(raw)
     }
 }
 
@@ -107,7 +108,7 @@ final class GitHubUpdateNotifier {
     static let fallbackReleasesPageURL = URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!
     static let maxMetadataBytes = 1024 * 1024
     static let initialCheckDelaySeconds: TimeInterval = 4.5
-    static let periodicCheckIntervalSeconds: TimeInterval = 45.0 * 60.0
+    static let periodicCheckIntervalSeconds: TimeInterval = 20.0 * 60.0
     private static let dismissedKey = "cinejoy_ios_dismissed_update_version"
     private static let etagVersionKey = "cinejoy_ios_release_etag_version"
     private static let etagValueKey = "cinejoy_ios_release_etag_value"
@@ -128,6 +129,45 @@ final class GitHubUpdateNotifier {
     ) {
         self.currentVersion = currentVersion
         self.defaults = defaults
+    }
+
+    static func escapeJSONForJS(_ raw: String) -> String {
+        return raw
+            .replacingOccurrences(of: "<", with: "\\u003c")
+            .replacingOccurrences(of: ">", with: "\\u003e")
+            .replacingOccurrences(of: "&", with: "\\u0026")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    static func isAllowedReleasePageURL(_ url: URL) -> Bool {
+        let abs = url.absoluteString
+        guard abs.hasPrefix("https://github.com/jewguard/cinejoy/releases/"),
+              !abs.contains(".."),
+              url.user == nil,
+              url.password == nil,
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com" else {
+            return false
+        }
+        if let port = url.port, port != 443 {
+            return false
+        }
+        for scalar in abs.unicodeScalars {
+            if scalar.value <= 0x20 || scalar.value == 0x7F || scalar == "\\" {
+                return false
+            }
+        }
+        for scalar in url.path.unicodeScalars {
+            if scalar.value <= 0x20 || scalar.value == 0x7F || scalar == "\\" {
+                return false
+            }
+        }
+        let lowerPath = url.path.lowercased()
+        let stdPath = url.standardized.path.lowercased()
+        return !lowerPath.contains("..") &&
+            lowerPath.hasPrefix("/jewguard/cinejoy/releases/") &&
+            stdPath.hasPrefix("/jewguard/cinejoy/releases/")
     }
 
     static func isAllowedAPIURL(_ url: URL) -> Bool {

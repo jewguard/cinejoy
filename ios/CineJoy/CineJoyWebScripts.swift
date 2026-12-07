@@ -456,11 +456,34 @@ enum CineJoyWebScripts {
         }
     }
 
+    function isSettingsRoute() {
+        return location.pathname === "/settings" || location.pathname === "/settings/";
+    }
+
+    window.__cinejoySyncNativeAutoUpdate = function(enabled) {
+        try {
+            var next = !!enabled;
+            try {
+                localStorage.setItem("cinejoy_auto_update", next ? "true" : "false");
+            } catch (eSet) {}
+            var sec = document.getElementById("cinejoy-app-updates");
+            if (sec) {
+                var sw = sec.querySelector('button[role="switch"]');
+                if (sw) {
+                    applyAutoUpdateSwitchState(sw, next, sec.getAttribute("data-cj-has-scope") === "1");
+                }
+            }
+            if (window.__cinejoyRenderUpdateBanner) {
+                window.__cinejoyRenderUpdateBanner();
+            }
+        } catch (e) {}
+    };
+
     function syncAutoUpdateSettingsCard() {
         try {
             var existingSec = document.getElementById("cinejoy-app-updates");
             var existingTab = document.getElementById("cinejoy-settings-tab-updates");
-            if (location.pathname.indexOf("/settings") !== 0) {
+            if (!isSettingsRoute()) {
                 if (existingSec && existingSec.parentNode) {
                     existingSec.parentNode.removeChild(existingSec);
                 }
@@ -490,6 +513,19 @@ enum CineJoyWebScripts {
             var hasScope = !!m;
 
             var nav = document.querySelector(".settings-nav");
+            if (nav && nav.getAttribute("data-cj-nav-bound") !== "1") {
+                nav.setAttribute("data-cj-nav-bound", "1");
+                nav.addEventListener("click", function(ev) {
+                    var clickedTab = ev.target && ev.target.closest ? ev.target.closest(".settings-tab") : null;
+                    if (!clickedTab || clickedTab.id === "cinejoy-settings-tab-updates") {
+                        return;
+                    }
+                    var updatesTab = document.getElementById("cinejoy-settings-tab-updates");
+                    if (updatesTab) {
+                        updatesTab.classList.remove("is-active");
+                    }
+                });
+            }
             if (nav && !document.getElementById("cinejoy-settings-tab-updates")) {
                 var sampleTab = nav.querySelector("button.settings-tab");
                 var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\\bsvelte-[a-z0-9]+\\b/i) : null;
@@ -525,6 +561,14 @@ enum CineJoyWebScripts {
                 tabBtn.appendChild(svg);
                 tabBtn.appendChild(document.createTextNode(" Updates"));
                 tabBtn.addEventListener("click", function() {
+                    var parent = tabBtn.parentNode;
+                    if (parent) {
+                        var siblings = parent.querySelectorAll(".settings-tab");
+                        for (var si = 0; si < siblings.length; si++) {
+                            siblings[si].classList.remove("is-active");
+                        }
+                    }
+                    tabBtn.classList.add("is-active");
                     var targetSec = document.getElementById("cinejoy-app-updates");
                     if (targetSec && typeof targetSec.scrollIntoView === "function") {
                         targetSec.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -981,7 +1025,7 @@ enum CineJoyWebScripts {
     }
 
     function syncBodyObserver(onWatch) {
-        var needsSettingsCard = location.pathname.indexOf("/settings") === 0 && !document.getElementById("cinejoy-app-updates");
+        var needsSettingsCard = isSettingsRoute() && !document.getElementById("cinejoy-app-updates");
         var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && (!boundVid || !hasMountedPlayerControls()));
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
             bodyMo = new MutationObserver(scheduleDebouncedRefresh);
@@ -1081,6 +1125,18 @@ enum CineJoyWebScripts {
             var v = document.querySelector("video");
             if (v) {
                 applyVideoFitMode(v, true);
+            }
+        }
+        if (!ev || !ev.key || ev.key === "cinejoy_auto_update") {
+            var sec = document.getElementById("cinejoy-app-updates");
+            if (sec) {
+                var sw = sec.querySelector('button[role="switch"]');
+                if (sw) {
+                    applyAutoUpdateSwitchState(sw, isAutoUpdateEnabled(), sec.getAttribute("data-cj-has-scope") === "1");
+                }
+            }
+            if (window.__cinejoyRenderUpdateBanner) {
+                window.__cinejoyRenderUpdateBanner();
             }
         }
     });

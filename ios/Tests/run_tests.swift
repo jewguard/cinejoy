@@ -30,11 +30,19 @@ enum IOSTestRunner {
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil@api.github.com/test")!), "userinfo rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com:8443/test")!), "non-443 port rejected")
         assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com:443/test")!), "explicit 443 port allowed")
+        assertTrue(GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/tag/v1.0.9")!), "iOS release tag page allowed")
+        assertTrue(GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!), "iOS release latest page allowed")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "http://github.com/jewguard/cinejoy/releases/latest")!), "http release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/evil/cinejoy/releases/latest")!), "wrong repo release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://user@github.com/jewguard/cinejoy/releases/latest")!), "userinfo release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com:8443/jewguard/cinejoy/releases/latest")!), "non-443 release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/../evil")!), "dotdot release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest%0a")!), "control char release page rejected")
 
         assertTrue(GitHubUpdateNotifier.isNewer(tag: "v1.0.8", than: "1.0.7"), "v1.0.8 > 1.0.7")
         assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.7", than: "1.0.7"), "same version not newer")
         assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.8-beta", than: "1.0.7"), "prerelease rejected")
-        assertTrue(GitHubUpdateNotifier.periodicCheckIntervalSeconds == 2700.0, "iOS repeats every 45 min")
+        assertTrue(GitHubUpdateNotifier.periodicCheckIntervalSeconds == 1200.0, "iOS repeats every 20 min")
         assertTrue(GitHubUpdateNotifier.initialCheckDelaySeconds < 10.0, "iOS initial check delay bounded")
 
         let suiteName = "pk.cinejoy.ios.test.\(UUID().uuidString)"
@@ -64,6 +72,20 @@ enum IOSTestRunner {
         assertEqual(cl.fixed, ["Audio session timing"], "iOS changelog fixed")
         assertEqual(cl.removed, ["Polling timer"], "iOS changelog removed")
 
+        let xssNotice = IOSUpdateNotice(
+            version: "1.0.9",
+            releaseURL: GitHubUpdateNotifier.fallbackReleasesPageURL,
+            added: ["<script>alert(1)&</script>"],
+            fixed: ["Line\u{2028}Sep\u{2029}End"],
+            removed: []
+        )
+        let xssJson = xssNotice.toBannerJSON() ?? ""
+        assertTrue(xssJson.contains("\\u003cscript\\u003e"), "iOS banner JSON escapes < and >")
+        assertTrue(xssJson.contains("\\u0026"), "iOS banner JSON escapes &")
+        assertTrue(xssJson.contains("\\u2028") && xssJson.contains("\\u2029"), "iOS banner JSON escapes U+2028 and U+2029")
+        assertTrue(!xssJson.contains("<") && !xssJson.contains(">") && !xssJson.contains("&"), "iOS banner JSON contains no raw < > &")
+        assertTrue(!xssJson.contains("\u{2028}") && !xssJson.contains("\u{2029}"), "iOS banner JSON contains no raw line/paragraph separators")
+
         let origHTTPS = URL(string: "https://cdn.example.com/hls/master.m3u8?token=abc")!
         let wrappedHTTPS = ResilientMediaLoader.resilientURL(from: origHTTPS)
         assertTrue(wrappedHTTPS.scheme == ResilientMediaLoader.resilientHTTPS, "https scheme rewritten")
@@ -91,6 +113,12 @@ enum IOSTestRunner {
         assertTrue(iosDocEnd.contains("cinejoy-settings-tab-updates"), "iOS updates settings nav tab present")
         assertTrue(iosDocEnd.contains("cinejoy_auto_update"), "iOS auto update storage key present")
         assertTrue(iosDocEnd.contains("setAutoUpdateEnabled"), "iOS auto update bridge message present")
+        assertTrue(iosDocEnd.contains("__cinejoySyncNativeAutoUpdate"), "iOS native auto update sync present")
+        assertTrue(iosDocEnd.contains("data-cj-nav-bound"), "iOS settings nav delegation guard present")
+        assertTrue(iosDocEnd.contains("is-active"), "iOS settings tab active class handling present")
+        assertTrue(iosDocEnd.contains("location.pathname === \"/settings\""), "iOS exact settings route match present")
+        assertTrue(!iosDocEnd.contains("location.pathname.indexOf(\"/settings\")"), "iOS settings prefix match removed")
+        assertTrue(iosDocEnd.contains("ev.key === \"cinejoy_auto_update\""), "iOS auto update storage listener present")
         assertTrue(!iosDocEnd.contains("location.pathname !== \"/\""), "iOS update banner not restricted to home route")
 
         assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")

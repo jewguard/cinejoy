@@ -380,6 +380,18 @@ object SpatialNavigationEngine {
                     window.__cinejoyApplyVideoFit(v, true);
                 }
             }
+            if (!ev || !ev.key || ev.key === "cinejoy_auto_update") {
+                var sec = document.getElementById("cinejoy-app-updates");
+                if (sec) {
+                    var sw = sec.querySelector('button[role="switch"]');
+                    if (sw) {
+                        applyAutoUpdateSwitchState(sw, isAutoUpdateEnabled(), sec.getAttribute("data-cj-has-scope") === "1");
+                    }
+                }
+                if (window.__cinejoyRenderUpdateBanner) {
+                    window.__cinejoyRenderUpdateBanner();
+                }
+            }
         });
         if (typeof Storage !== "undefined" && Storage.prototype && typeof Storage.prototype.setItem === "function" && !Storage.prototype.__cinejoySetItemHooked) {
             try {
@@ -441,11 +453,30 @@ object SpatialNavigationEngine {
         }
     }
 
+    window.__cinejoySyncNativeAutoUpdate = function(enabled) {
+        try {
+            var next = !!enabled;
+            try {
+                localStorage.setItem("cinejoy_auto_update", next ? "true" : "false");
+            } catch (eSet) {}
+            var sec = document.getElementById("cinejoy-app-updates");
+            if (sec) {
+                var sw = sec.querySelector('button[role="switch"]');
+                if (sw) {
+                    applyAutoUpdateSwitchState(sw, next, sec.getAttribute("data-cj-has-scope") === "1");
+                }
+            }
+            if (window.__cinejoyRenderUpdateBanner) {
+                window.__cinejoyRenderUpdateBanner();
+            }
+        } catch (e) {}
+    };
+
     window.__cinejoySyncAutoUpdateSettings = function() {
         try {
             var existingSec = document.getElementById("cinejoy-app-updates");
             var existingTab = document.getElementById("cinejoy-settings-tab-updates");
-            if (location.pathname.indexOf("/settings") !== 0) {
+            if (location.pathname !== "/settings" && location.pathname !== "/settings/") {
                 if (existingSec && existingSec.parentNode) {
                     existingSec.parentNode.removeChild(existingSec);
                 }
@@ -475,6 +506,19 @@ object SpatialNavigationEngine {
             var hasScope = !!m;
 
             var nav = document.querySelector(".settings-nav");
+            if (nav && nav.getAttribute("data-cj-nav-bound") !== "1") {
+                nav.setAttribute("data-cj-nav-bound", "1");
+                nav.addEventListener("click", function(ev) {
+                    var clickedTab = ev.target && ev.target.closest ? ev.target.closest(".settings-tab") : null;
+                    if (!clickedTab || clickedTab.id === "cinejoy-settings-tab-updates") {
+                        return;
+                    }
+                    var updatesTab = document.getElementById("cinejoy-settings-tab-updates");
+                    if (updatesTab) {
+                        updatesTab.classList.remove("is-active");
+                    }
+                });
+            }
             if (nav && !document.getElementById("cinejoy-settings-tab-updates")) {
                 var sampleTab = nav.querySelector("button.settings-tab");
                 var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\bsvelte-[a-z0-9]+\b/i) : null;
@@ -510,6 +554,14 @@ object SpatialNavigationEngine {
                 tabBtn.appendChild(svg);
                 tabBtn.appendChild(document.createTextNode(" Updates"));
                 tabBtn.addEventListener("click", function() {
+                    var parent = tabBtn.parentNode;
+                    if (parent) {
+                        var siblings = parent.querySelectorAll(".settings-tab");
+                        for (var si = 0; si < siblings.length; si++) {
+                            siblings[si].classList.remove("is-active");
+                        }
+                    }
+                    tabBtn.classList.add("is-active");
                     var targetSec = document.getElementById("cinejoy-app-updates");
                     if (targetSec && typeof targetSec.scrollIntoView === "function") {
                         targetSec.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -948,7 +1000,11 @@ object SpatialNavigationEngine {
         }
     }
 
-    fun injectIntoWebView(webView: WebView, bridgeToken: String?) {
+    fun injectIntoWebView(
+        webView: WebView,
+        bridgeToken: String?,
+        onInjected: (() -> Unit)? = null
+    ) {
         val token = bridgeToken ?: return
         runOnUiImmediate(webView) {
             safeEvaluateJs(webView, "Object.prototype.hasOwnProperty.call(window,\"$coreSyncSlot\")") { raw ->
@@ -958,8 +1014,19 @@ object SpatialNavigationEngine {
                 } else {
                     safeEvaluateJs(webView, buildCoreTokenSyncScript(token))
                 }
-                safeEvaluateJs(webView, PlatformWebEngine.buildScript(token))
+                safeEvaluateJs(webView, PlatformWebEngine.buildScript(token)) {
+                    onInjected?.invoke()
+                }
             }
+        }
+    }
+
+    fun syncNativeAutoUpdateState(webView: WebView, enabled: Boolean) {
+        runOnUiImmediate(webView) {
+            safeEvaluateJs(
+                webView,
+                "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate($enabled); }"
+            )
         }
     }
 

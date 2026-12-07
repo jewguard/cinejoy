@@ -582,6 +582,33 @@ void closeAllOpenPopups() {
     }
 }
 
+void syncNativeAutoUpdateStateToWeb() {
+    if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
+        return;
+    }
+    bool autoEnabled = true;
+    {
+        std::lock_guard<std::mutex> lock(gState->updateMutex);
+        autoEnabled = gState->autoUpdateEnabled;
+    }
+    if (autoEnabled) {
+        return;
+    }
+    LPWSTR rawSrc = nullptr;
+    if (FAILED(gState->webview->get_Source(&rawSrc)) || rawSrc == nullptr) {
+        return;
+    }
+    std::string srcUtf8 = cinejoy::win_updater::wideToUtf8(rawSrc);
+    CoTaskMemFree(rawSrc);
+    if (!cinejoy::adblock::isCineJoyHttpsUrl(srcUtf8)) {
+        return;
+    }
+    gState->webview->ExecuteScript(
+        L"if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(false); }",
+        nullptr
+    );
+}
+
 void pushUpdateBannerIfReady() {
     if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
         return;
@@ -634,6 +661,7 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     }
     if (*msgType == "contentReady") {
         dismissSplash();
+        syncNativeAutoUpdateStateToWeb();
         pushUpdateBannerIfReady();
     } else if (*msgType == "routeChanged") {
         pushUpdateBannerIfReady();
@@ -660,7 +688,8 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         if (postRestart && gState->hwnd && IsWindow(gState->hwnd)) {
             updateWindowTitle();
             PostMessageW(gState->hwnd, WM_APP_APPLY_UPDATE_RESTART, 0, 0);
-        } else if (isDownloadMode && !releaseUrl.empty()) {
+        } else if (isDownloadMode && !releaseUrl.empty() &&
+                   cinejoy::updater::isAllowedReleasePageUrl(cinejoy::win_updater::wideToUtf8(releaseUrl))) {
             ShellExecuteW(gState->hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     } else if (*msgType == "dismissUpdateBanner") {
@@ -670,7 +699,7 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
             if (gState->stagedUpdate.has_value()) {
                 gState->dismissedBannerVersion = gState->stagedUpdate->version;
                 if (gState->stagedUpdate->canApplyInPlace) {
-                    gState->deferredApplyArmed = true;
+                    gState->deferredApplyArmed = gState->autoUpdateEnabled;
                 } else {
                     gState->persistedDismissedDownloadVersion = gState->stagedUpdate->version;
                     dismissedDownloadVer = gState->stagedUpdate->version;
@@ -724,7 +753,7 @@ void triggerDeferredUpdateIfArmed() {
     std::string expectedSha256;
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
-        if (gState->deferredApplyArmed && gState->stagedUpdate.has_value() &&
+        if (gState->autoUpdateEnabled && gState->deferredApplyArmed && gState->stagedUpdate.has_value() &&
             gState->stagedUpdate->canApplyInPlace && !gState->launchedUpdater &&
             !gState->stagedUpdate->expectedSha256.empty()) {
             stagedPath = gState->stagedUpdate->stagedExePath;
@@ -948,17 +977,20 @@ void attachAdblockAndNavPolicies(
         Callback<ICoreWebView2PermissionRequestedEventHandler>(
             [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
                 COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-                if (args && SUCCEEDED(args->get_PermissionKind(&kind))) {
-                    switch (kind) {
-                        case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE:
-                        case COREWEBVIEW2_PERMISSION_KIND_CAMERA:
-                        case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION:
-                        case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
-                        case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ:
-                            args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                            break;
-                        default:
-                            break;
+                if (args) {
+                    if (SUCCEEDED(args->get_PermissionKind(&kind))) {
+                        switch (kind) {
+                            case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE:
+                            case COREWEBVIEW2_PERMISSION_KIND_CAMERA:
+                            case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION:
+                            case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
+                            case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ:
+                            default:
+                                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                                break;
+                        }
+                    } else {
+                        args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
                     }
                 }
                 return S_OK;
@@ -1281,6 +1313,7 @@ void initWebView2(HWND hwnd) {
                                             }
                                             dismissSplash();
                                             hideErrorOverlay();
+                                            syncNativeAutoUpdateStateToWeb();
                                             pushUpdateBannerIfReady();
                                             return S_OK;
                                         }
@@ -1667,7 +1700,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     gState->isRestartingForUpdate = false;
                 }
                 updateWindowTitle();
-                if (!releaseUrl.empty()) {
+                if (!releaseUrl.empty() &&
+                    cinejoy::updater::isAllowedReleasePageUrl(cinejoy::win_updater::wideToUtf8(releaseUrl))) {
                     ShellExecuteW(hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }
             } else {

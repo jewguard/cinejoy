@@ -91,9 +91,9 @@ class CineJoySecurityAndUpdaterTest {
     }
 
     @Test
-    fun updaterRunsEveryFortyFiveMinutes() {
-        assertEquals(2700, GitHubUpdater.UPDATE_CHECK_INTERVAL_SECONDS)
-        assertEquals(2_700_000L, GitHubUpdater.UPDATE_CHECK_INTERVAL_MS)
+    fun updaterRunsEveryTwentyMinutes() {
+        assertEquals(1200, GitHubUpdater.UPDATE_CHECK_INTERVAL_SECONDS)
+        assertEquals(1_200_000L, GitHubUpdater.UPDATE_CHECK_INTERVAL_MS)
         assertEquals(1_500L, GitHubUpdater.UPDATE_INITIAL_CHECK_DELAY_MS)
     }
 
@@ -178,6 +178,23 @@ class CineJoySecurityAndUpdaterTest {
         assertNotNull(json)
         assertTrue(json.contains("\"version\":\"1.0.4\""))
         assertTrue(json.contains("\"mode\":\"apply\""))
+
+        val xssStaged = StagedUpdateInfo(
+            "1.0.9",
+            "/tmp/x.apk",
+            "a".repeat(64),
+            ChangelogSummary(
+                added = listOf("<script>alert(1)&</script>"),
+                fixed = listOf("Line\u2028Sep\u2029End"),
+                removed = emptyList()
+            )
+        )
+        val xssJson = xssStaged.toBannerJson()
+        assertTrue(xssJson.contains("\\u003cscript\\u003e"))
+        assertTrue(xssJson.contains("\\u0026"))
+        assertTrue(xssJson.contains("\\u2028") && xssJson.contains("\\u2029"))
+        assertFalse(xssJson.contains("<") || xssJson.contains(">") || xssJson.contains("&"))
+        assertFalse(xssJson.contains("\u2028") || xssJson.contains("\u2029"))
     }
 
     @Test
@@ -249,12 +266,16 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(platformScript.contains("Object.defineProperty"))
         assertTrue(platformScript.contains("Object.freeze"))
         assertTrue(platformScript.contains(".settings-popover"))
+        assertFalse(platformScript.contains("location.pathname.indexOf(\"/settings\")"))
         if (PlatformWebEngine.IS_TV_ENGINE) {
             assertTrue(platformScript.contains(".bulletin"))
             assertTrue(platformScript.contains("isVerticallyScrollableNode"))
             assertTrue(platformScript.contains("hudWakeFocusRetryTimer"))
+            assertTrue(platformScript.contains("cinejoy_tv_presets_v1"))
+            assertTrue(platformScript.contains("[role=\\\"switch\\\"]"))
         } else {
             assertTrue(platformScript.contains("__cinejoyBindVideoFit(null)"))
+            assertTrue(platformScript.contains("location.pathname === \"/settings\""))
         }
         assertTrue(platformScript.contains("(\"$token\")"))
         assertFalse(platformScript.contains("syncToken"))
@@ -319,6 +340,12 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("cinejoy-settings-tab-updates"))
         assertTrue(script.contains("cinejoy_auto_update"))
         assertTrue(script.contains("setAutoUpdateEnabled"))
+        assertTrue(script.contains("__cinejoySyncNativeAutoUpdate"))
+        assertTrue(script.contains("data-cj-nav-bound"))
+        assertTrue(script.contains("is-active"))
+        assertTrue(script.contains("location.pathname !== \"/settings\""))
+        assertFalse(script.contains("location.pathname.indexOf(\"/settings\")"))
+        assertTrue(script.contains("ev.key === \"cinejoy_auto_update\""))
         assertFalse(script.contains("location.pathname !== \"/\""))
     }
 

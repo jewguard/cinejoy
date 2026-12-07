@@ -19,7 +19,7 @@
 namespace cinejoy::updater {
 
 inline constexpr uint32_t kUpdateInitialCheckDelayMs = 4500u;
-inline constexpr uint32_t kUpdateCheckIntervalSeconds = 45u * 60u;
+inline constexpr uint32_t kUpdateCheckIntervalSeconds = 20u * 60u;
 inline constexpr uint32_t kUpdateCheckIntervalMs = kUpdateCheckIntervalSeconds * 1000u;
 
 struct SemVer {
@@ -192,6 +192,42 @@ inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
         parts.host == "release-assets.githubusercontent.com";
 }
 
+inline bool isAllowedReleasePageUrl(std::string_view rawUrl) {
+    if (rawUrl.empty()) {
+        return false;
+    }
+    for (unsigned char uc : rawUrl) {
+        if (uc <= 0x20u || uc == 0x7Fu || uc == '\\') {
+            return false;
+        }
+    }
+    if (rawUrl.find("..") != std::string_view::npos) {
+        return false;
+    }
+    std::string lowerRaw = adblock::toLowerAscii(rawUrl);
+    if (lowerRaw.find("%2e%2e") != std::string::npos ||
+        lowerRaw.find("%5c") != std::string::npos) {
+        return false;
+    }
+    if (rawUrl.rfind("https://github.com/jewguard/cinejoy/releases/", 0) != 0) {
+        return false;
+    }
+    adblock::ParsedUrlParts parts;
+    if (!adblock::parseUrlParts(rawUrl, parts)) {
+        return false;
+    }
+    if (parts.scheme != "https" || parts.hasUserInfo || parts.host != "github.com") {
+        return false;
+    }
+    if (parts.port != -1 && parts.port != 443) {
+        return false;
+    }
+    if (parts.path.find("..") != std::string::npos) {
+        return false;
+    }
+    return parts.path.rfind("/jewguard/cinejoy/releases/", 0) == 0;
+}
+
 inline std::optional<std::string> resolveRedirectUrl(std::string_view baseUrl, std::string_view rawLocation) {
     std::string loc = trimWhitespace(rawLocation);
     if (loc.empty()) {
@@ -348,8 +384,17 @@ inline ChangelogSummary parseShortChangelog(std::string_view markdown) {
 
 inline std::string escapeJsonString(std::string_view input) {
     std::string out;
-    out.reserve(input.size() + 8);
-    for (unsigned char ch : input) {
+    out.reserve(input.size() + 16);
+    for (size_t i = 0; i < input.size(); i++) {
+        unsigned char ch = static_cast<unsigned char>(input[i]);
+        if (ch == 0xE2u && i + 2 < input.size() &&
+            static_cast<unsigned char>(input[i + 1]) == 0x80u &&
+            (static_cast<unsigned char>(input[i + 2]) == 0xA8u ||
+             static_cast<unsigned char>(input[i + 2]) == 0xA9u)) {
+            out += (static_cast<unsigned char>(input[i + 2]) == 0xA8u) ? "\\u2028" : "\\u2029";
+            i += 2;
+            continue;
+        }
         switch (ch) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
@@ -358,8 +403,11 @@ inline std::string escapeJsonString(std::string_view input) {
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
+            case '<': out += "\\u003c"; break;
+            case '>': out += "\\u003e"; break;
+            case '&': out += "\\u0026"; break;
             default:
-                if (ch < 0x20) {
+                if (ch < 0x20u || ch == 0x7Fu) {
                     out += ' ';
                 } else {
                     out.push_back(static_cast<char>(ch));

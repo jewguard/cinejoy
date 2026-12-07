@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if updater.isDeferredApplyArmed {
+        if MainWindowController.isAutoUpdatePreferenceEnabled() && updater.isDeferredApplyArmed {
             _ = updater.launchStagedUpdater(relaunch: false)
         }
         updater.shutdown()

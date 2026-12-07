@@ -30,12 +30,24 @@ object PlatformWebEngine {
             document.documentElement.setAttribute("data-theme-ambient-bleed", "off");
             document.documentElement.setAttribute("data-glass-refract", "off");
 
-            var rawSettings = localStorage.getItem("cinejoy_settings");
-            var settings = rawSettings ? JSON.parse(rawSettings) : {};
-            settings.trailersEnabled = false;
-            settings.reduceMotion = true;
-            settings.autoplay = true;
-            localStorage.setItem("cinejoy_settings", JSON.stringify(settings));
+            if (localStorage.getItem("cinejoy_tv_presets_v1") !== "1") {
+                var rawSettings = localStorage.getItem("cinejoy_settings");
+                var settings = rawSettings ? JSON.parse(rawSettings) : {};
+                if (!settings || typeof settings !== "object") {
+                    settings = {};
+                }
+                if (typeof settings.trailersEnabled === "undefined") {
+                    settings.trailersEnabled = false;
+                }
+                if (typeof settings.reduceMotion === "undefined") {
+                    settings.reduceMotion = true;
+                }
+                if (typeof settings.autoplay === "undefined") {
+                    settings.autoplay = true;
+                }
+                localStorage.setItem("cinejoy_settings", JSON.stringify(settings));
+                localStorage.setItem("cinejoy_tv_presets_v1", "1");
+            }
         } catch (e) {}
     }
 
@@ -54,7 +66,7 @@ object PlatformWebEngine {
     var WATCH_CLASS = "cinejoy-watch-active";
     var HUD_HIDDEN_CLASS = "cinejoy-hud-hidden";
     var HUD_AUTO_HIDE_MS = 3000;
-    var SELECTOR = "a[href], button, input, select, textarea, summary, [role=\"button\"], [role=\"link\"], [role=\"tab\"], [role=\"menuitem\"], [role=\"menuitemradio\"], [role=\"menuitemcheckbox\"], [role=\"option\"], [role=\"slider\"], [onclick], [tabindex], .turnstile-slot, [data-sitekey], iframe[src*=\"challenges.cloudflare.com\"]";
+    var SELECTOR = "a[href], button, input, select, textarea, summary, [role=\"button\"], [role=\"switch\"], [role=\"link\"], [role=\"tab\"], [role=\"menuitem\"], [role=\"menuitemradio\"], [role=\"menuitemcheckbox\"], [role=\"option\"], [role=\"slider\"], [onclick], [tabindex], .turnstile-slot, [data-sitekey], iframe[src*=\"challenges.cloudflare.com\"]";
 
     var state = {
         initialized: true,

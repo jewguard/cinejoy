@@ -78,7 +78,7 @@ enum MacTestRunner {
         assertTrue(GitHubUpdater.shouldShowBanner(stagedVersion: "1.0.4", dismissedVersion: nil), "banner shown for new version")
         assertTrue(!GitHubUpdater.shouldShowBanner(stagedVersion: "1.0.4", dismissedVersion: "1.0.4"), "dismissed version banner suppressed")
         assertTrue(!GitHubUpdater.shouldShowBanner(stagedVersion: "", dismissedVersion: nil), "empty staged version suppresses banner")
-        assertTrue(GitHubUpdater.periodicCheckIntervalSeconds == 2700.0, "macOS updater repeats every 45 minutes")
+        assertTrue(GitHubUpdater.periodicCheckIntervalSeconds == 1200.0, "macOS updater repeats every 20 minutes")
         assertTrue(GitHubUpdater.initialCheckDelaySeconds < 10.0, "macOS updater initial launch check is prompt")
 
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com/jewguard/cinejoy/releases/download/v1.0.4/cinejoy-macos-arm64.zip")!), "github.com allowed")
@@ -89,6 +89,14 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://evil@github.com/file")!), "userinfo rejected")
         assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com:8443/file")!), "non-443 port rejected")
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com:443/file")!), "explicit 443 port allowed")
+        assertTrue(GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/tag/v1.0.9")!), "release tag page allowed")
+        assertTrue(GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!), "release latest page allowed")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "http://github.com/jewguard/cinejoy/releases/latest")!), "http release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/evil/cinejoy/releases/latest")!), "wrong repo release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://user@github.com/jewguard/cinejoy/releases/latest")!), "userinfo release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com:8443/jewguard/cinejoy/releases/latest")!), "non-443 release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/../evil")!), "dotdot release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest%0a")!), "control char release page rejected")
 
         let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cinejoy-mac-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
@@ -207,6 +215,12 @@ enum MacTestRunner {
         assertTrue(docEnd.contains("cinejoy-settings-tab-updates"), "macOS updates settings nav tab present")
         assertTrue(docEnd.contains("cinejoy_auto_update"), "macOS auto update storage key present")
         assertTrue(docEnd.contains("setAutoUpdateEnabled"), "macOS auto update bridge message present")
+        assertTrue(docEnd.contains("__cinejoySyncNativeAutoUpdate"), "macOS native auto update sync present")
+        assertTrue(docEnd.contains("data-cj-nav-bound"), "macOS settings nav delegation guard present")
+        assertTrue(docEnd.contains("is-active"), "macOS settings tab active class handling present")
+        assertTrue(docEnd.contains("location.pathname === \"/settings\""), "macOS exact settings route match present")
+        assertTrue(!docEnd.contains("location.pathname.indexOf(\"/settings\")"), "macOS settings prefix match removed")
+        assertTrue(docEnd.contains("ev.key === \"cinejoy_auto_update\""), "macOS auto update storage listener present")
         assertTrue(!docEnd.contains("location.pathname !== \"/\""), "macOS update banner not restricted to home route")
 
         let tmpFile = tmpRoot.appendingPathComponent("payload.bin")
@@ -218,6 +232,27 @@ enum MacTestRunner {
         assertEqual(parsedSums["cinejoy-macos-arm64.zip"] ?? "", computed!, "parsed macos sha")
         assertTrue(GitHubUpdater.constantTimeEquals(computed!, parsedSums["cinejoy-macos-arm64.zip"]!), "constant-time match")
         assertTrue(!GitHubUpdater.constantTimeEquals(computed!, otherHash), "constant-time mismatch")
+
+        let xssStaged = MacStagedUpdate(
+            version: "1.0.9",
+            canApplyInPlace: true,
+            releaseURL: GitHubUpdater.fallbackReleasesPageURL,
+            stagedAppURL: nil,
+            stagedBinaryURL: nil,
+            sha256: nil,
+            stagedBinarySha256: nil,
+            changelog: MacChangelogSummary(
+                added: ["<script>alert(1)&</script>"],
+                fixed: ["Line\u{2028}Sep\u{2029}End"],
+                removed: []
+            )
+        )
+        let xssJson = xssStaged.toBannerJSON() ?? ""
+        assertTrue(xssJson.contains("\\u003cscript\\u003e"), "macOS banner JSON escapes < and >")
+        assertTrue(xssJson.contains("\\u0026"), "macOS banner JSON escapes &")
+        assertTrue(xssJson.contains("\\u2028") && xssJson.contains("\\u2029"), "macOS banner JSON escapes U+2028 and U+2029")
+        assertTrue(!xssJson.contains("<") && !xssJson.contains(">") && !xssJson.contains("&"), "macOS banner JSON contains no raw < > &")
+        assertTrue(!xssJson.contains("\u{2028}") && !xssJson.contains("\u{2029}"), "macOS banner JSON contains no raw line/paragraph separators")
 
         let cl = GitHubUpdater.parseShortChangelog("### Added\n- Native macOS arm64 app\n### Fixed\n- Turnstile signup\n### Removed\n- Fullscreen toggle\n")
         assertEqual(cl.added, ["Native macOS arm64 app"], "changelog added")

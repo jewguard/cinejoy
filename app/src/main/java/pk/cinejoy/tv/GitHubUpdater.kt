@@ -50,6 +50,11 @@ data class StagedUpdateInfo(
         obj.put("fixed", JSONArray(changelog.fixed))
         obj.put("removed", JSONArray(changelog.removed))
         return obj.toString()
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
     }
 }
 
@@ -62,7 +67,7 @@ class GitHubUpdater(
     companion object {
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/jewguard/cinejoy/releases/latest"
         const val UPDATE_INITIAL_CHECK_DELAY_MS = 1_500L
-        const val UPDATE_CHECK_INTERVAL_SECONDS = 45 * 60
+        const val UPDATE_CHECK_INTERVAL_SECONDS = 20 * 60
         const val UPDATE_CHECK_INTERVAL_MS = UPDATE_CHECK_INTERVAL_SECONDS * 1000L
         private const val SHA256SUMS_NAME = "SHA256SUMS.txt"
         private const val MAX_METADATA_BYTES = 1024L * 1024L
@@ -328,6 +333,9 @@ class GitHubUpdater(
         try {
             applyExecutor.execute {
                 try {
+                    if (!isAutoUpdateEnabled()) {
+                        return@execute
+                    }
                     val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     if (!prefs.getBoolean(KEY_APPLY_ON_NEXT_OPEN, false)) {
                         return@execute
@@ -350,7 +358,7 @@ class GitHubUpdater(
                         return@execute
                     }
                     mainHandler.post {
-                        if (!isShutdown.get()) {
+                        if (!isShutdown.get() && isAutoUpdateEnabled()) {
                             launchApkInstallerOnMain(apkFile, allowPermissionPrompt)
                         }
                     }
@@ -440,7 +448,7 @@ class GitHubUpdater(
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_DISMISSED_VERSION, staged.version)
-            .putBoolean(KEY_APPLY_ON_NEXT_OPEN, true)
+            .putBoolean(KEY_APPLY_ON_NEXT_OPEN, isAutoUpdateEnabled())
             .apply()
     }
 
