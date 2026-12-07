@@ -4,7 +4,7 @@
 
 # CineJoy
 
-**Movies and series, on every screen you own.**
+**Movies and series, on every screen you own. (UNOFFICIAL)**
 
 <br>
 
