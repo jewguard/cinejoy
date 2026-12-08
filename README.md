@@ -4,13 +4,14 @@
 
 # CineJoy
 
-**Movies and series, on every screen you own. (UNOFFICIAL)**
+**Movies and series, on every screen you own.**
 
 <br>
 
 [![Latest release](https://img.shields.io/github/v/release/jewguard/cinejoy?style=for-the-badge&label=latest&color=e50914)](https://github.com/jewguard/cinejoy/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jewguard/cinejoy/total?style=for-the-badge&color=1f1f1f)](https://github.com/jewguard/cinejoy/releases)
 [![Website](https://img.shields.io/badge/cinejoy.pk-open-1f1f1f?style=for-the-badge)](https://cinejoy.pk)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1f1f1f?style=for-the-badge)](LICENSE)
 
 <br>
 
@@ -18,29 +19,29 @@
 
 ## Download
 
-CineJoy is open source. Grab a release below or build it yourself from this repo. After the first install, it checks GitHub Releases for updates on its own (on iOS it lets you know when a new one is out).
+Download the latest release for your device below, or build it yourself from source. After install, the app checks GitHub Releases automatically for updates (you can toggle Auto Update in Settings; iOS notifies you when a new release is out).
 
 <table>
   <tr>
-    <td align="center" width="20%"><b>Fire TV</b><br><sub>Fire Stick and Fire TV</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-firestick.apk">cinejoy-firestick.apk</a></td>
-    <td align="center" width="20%"><b>Android</b><br><sub>Phone and tablet</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-android.apk">cinejoy-android.apk</a></td>
-    <td align="center" width="20%"><b>iOS</b><br><sub>iPhone and iPad</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-ios.ipa">cinejoy-ios.ipa</a></td>
+    <td align="center" width="20%"><b>Fire TV</b><br><sub>Fire Stick &amp; Fire TV</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-firestick.apk">cinejoy-firestick.apk</a></td>
+    <td align="center" width="20%"><b>Android</b><br><sub>Phone &amp; tablet</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-android.apk">cinejoy-android.apk</a></td>
+    <td align="center" width="20%"><b>iOS</b><br><sub>iPhone &amp; iPad</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-ios.ipa">cinejoy-ios.ipa</a></td>
     <td align="center" width="20%"><b>macOS</b><br><sub>Apple Silicon</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-macos-arm64.dmg">cinejoy-macos-arm64.dmg</a></td>
     <td align="center" width="20%"><b>Windows</b><br><sub>64-bit</sub><br><br><a href="https://github.com/jewguard/cinejoy/releases/latest/download/cinejoy-windows.exe">cinejoy-windows.exe</a></td>
   </tr>
 </table>
 
-Checksums are on the [release page](https://github.com/jewguard/cinejoy/releases/latest).
+SHA-256 checksums for every binary are published on the [latest release page](https://github.com/jewguard/cinejoy/releases/latest).
 
-## Install
+## Installation
 
 <details>
 <summary><b>Fire TV</b></summary>
 <br>
 
-1. Allow unknown apps for your downloader app.
-2. Download the APK and install it.
-3. Use the remote D-pad to browse. Back closes dialogs and leaves playback.
+1. Enable installing unknown apps for your downloader app in Fire OS settings.
+2. Download and install `cinejoy-firestick.apk`.
+3. Browse with the remote D-pad. Press Back to close menus or exit playback.
 
 </details>
 
@@ -48,8 +49,8 @@ Checksums are on the [release page](https://github.com/jewguard/cinejoy/releases
 <summary><b>Android</b></summary>
 <br>
 
-1. Open the APK and allow installs when asked.
-2. If an older CineJoy is installed, uninstall it first.
+1. Open `cinejoy-android.apk` and allow app installs when prompted.
+2. If you have an older build signed differently, uninstall it before installing the update.
 
 </details>
 
@@ -57,17 +58,19 @@ Checksums are on the [release page](https://github.com/jewguard/cinejoy/releases
 <summary><b>iPhone and iPad</b></summary>
 <br>
 
-1. The IPA is unsigned. Install it with AltStore or Sideloadly.
-2. A free Apple ID signature lasts 7 days and needs refreshing.
+1. `cinejoy-ios.ipa` is unsigned. Sideload it with AltStore, SideStore, or Sideloadly.
+2. Free Apple ID signatures expire every 7 days and need periodic refreshing.
 
 </details>
 
 <details>
-<summary><b>Mac</b></summary>
+<summary><b>macOS</b></summary>
 <br>
 
-1. Open the DMG and drag CineJoy to Applications.
-2. On first launch, right-click the app and choose Open.
+1. Open `cinejoy-macos-arm64.dmg` and drag **CineJoy** into **Applications**.
+2. Try opening **CineJoy** once. If macOS blocks it because the app is not notarized, click **Done** or **OK**.
+3. Open **System Settings > Privacy & Security**, scroll down to the **Security** section, and click **Open Anyway** next to CineJoy.
+4. Confirm with your Mac password or Touch ID, then click **Open**.
 
 </details>
 
@@ -75,14 +78,14 @@ Checksums are on the [release page](https://github.com/jewguard/cinejoy/releases
 <summary><b>Windows</b></summary>
 <br>
 
-1. Run the exe.
-2. If SmartScreen warns, choose More info, then Run anyway.
+1. Run `cinejoy-windows.exe`.
+2. If Windows SmartScreen prompts, click **More info** and then **Run anyway**.
 
 </details>
 
-## Build it yourself
+## Building from Source
 
-Clone the repo first:
+Clone the repository:
 
 ```bash
 git clone https://github.com/jewguard/cinejoy.git
@@ -93,28 +96,28 @@ cd cinejoy
 <summary><b>Android and Fire TV</b></summary>
 <br>
 
-You need JDK 21 and the Android SDK.
+Requires JDK 21 and the Android SDK.
 
 ```bash
 ./gradlew assembleAndroidRelease assembleFirestickRelease
 ```
 
-Your APKs will be in `app/build/outputs/apk/android/release/` and `app/build/outputs/apk/firestick/release/`.
+APKs are output to `app/build/outputs/apk/android/release/` and `app/build/outputs/apk/firestick/release/`.
 
 </details>
 
 <details>
-<summary><b>Mac (Apple Silicon)</b></summary>
+<summary><b>macOS (Apple Silicon)</b></summary>
 <br>
 
-You need Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Requires Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```bash
 xcodegen generate --spec macos/project.yml --project macos
 xcodebuild build -project macos/CineJoy.xcodeproj -scheme CineJoy -configuration Release -destination "platform=macOS,arch=arm64" -derivedDataPath macos/DerivedData ARCHS=arm64 EXCLUDED_ARCHS=x86_64
 ```
 
-The built app is at `macos/DerivedData/Build/Products/Release/CineJoy.app`.
+The built app bundle is output to `macos/DerivedData/Build/Products/Release/CineJoy.app`.
 
 </details>
 
@@ -122,14 +125,14 @@ The built app is at `macos/DerivedData/Build/Products/Release/CineJoy.app`.
 <summary><b>iPhone and iPad</b></summary>
 <br>
 
-You need Xcode and XcodeGen (`brew install xcodegen`).
+Requires Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```bash
 xcodegen generate --spec ios/project.yml --project ios
 open ios/CineJoy.xcodeproj
 ```
 
-Pick your signing team and device in Xcode and hit Run. If you just want an unsigned build from the terminal:
+Select your signing team and target device in Xcode, then build and run. For an unsigned release build from the command line:
 
 ```bash
 xcodebuild build -project ios/CineJoy.xcodeproj -scheme CineJoy -sdk iphoneos -configuration Release -destination "generic/platform=iOS" -derivedDataPath ios/DerivedData CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
@@ -141,7 +144,7 @@ xcodebuild build -project ios/CineJoy.xcodeproj -scheme CineJoy -sdk iphoneos -c
 <summary><b>Windows</b></summary>
 <br>
 
-You need Visual Studio with the C++ desktop workload, CMake, and NuGet. Run these in PowerShell:
+Requires Visual Studio (Desktop development with C++), CMake, and NuGet. From PowerShell:
 
 ```powershell
 nuget install Microsoft.Web.WebView2 -Version 1.0.4370.26 -OutputDirectory packages -NonInteractive
@@ -149,20 +152,32 @@ cmake -S windows -B win-build -A x64 "-DWEBVIEW2_DIR=$PWD\packages\Microsoft.Web
 cmake --build win-build --config Release --target cinejoy-windows
 ```
 
-The built exe is at `win-build\Release\cinejoy-windows.exe`.
+The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 
 </details>
 
-## Highlights
+## Features
 
-- Hardware-accelerated playback on every platform
-- Picture-in-Picture and AirPlay on iOS
-- Full D-pad navigation on Fire TV
-- Controls hide automatically after 3 seconds
-- Automatic retry on slow or unstable connections
-- Automatic GitHub updater that checks for new releases
+- Hardware-accelerated video playback across all platforms
+- Picture-in-Picture and AirPlay support on iOS
+- Full remote D-pad navigation on Fire TV
+- Auto-hiding playback controls after 3 seconds of inactivity
+- Automatic reconnection on dropped or unstable networks
+- Built-in GitHub Releases updater with an Auto Update toggle in Settings
+
+## License
+
+Released under the [GNU General Public License v3.0](LICENSE).
+
+## Disclaimer
+
+This is an unofficial, independent open-source project and is not affiliated with, endorsed by, or connected to CineJoy (`cinejoy.pk`).
+
+This client is a native WebView wrapper around a public website. It does not host, store, index, or distribute any media files or copyrighted content. As stated on CineJoy itself: *"Cinejoy does not host, store, or distribute any media files. All content is sourced from third-party providers."*
+
+All trademarks, product names, and logos belong to their respective owners. Any copyright or DMCA inquiries should be directed to the third-party providers hosting the underlying content.
 
 <div align="center">
 <br>
-<sub>Every build is published on <a href="https://github.com/jewguard/cinejoy/releases">GitHub Releases</a>.</sub>
+<sub>All releases and checksums are published on <a href="https://github.com/jewguard/cinejoy/releases">GitHub Releases</a>.</sub>
 </div>
