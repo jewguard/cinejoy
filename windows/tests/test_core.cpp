@@ -36,6 +36,9 @@ int main() {
     expect(isCineJoyHttpsUrl("https://cinejoy.pk/"), "https cinejoy valid");
     expect(!isCineJoyHttpsUrl("http://cinejoy.pk/"), "http cinejoy rejected");
     expect(!isCineJoyHttpsUrl("https://user@cinejoy.pk/"), "userinfo rejected");
+    expect(!isCineJoyHttpsUrl("https://@cinejoy.pk/"), "empty userinfo rejected");
+    expect(!isCineJoyHttpsUrl("https://cinejoy.pk:8443/"), "non-443 cinejoy port rejected");
+    expect(isCineJoyHttpsUrl("https://cinejoy.pk:443/"), "explicit 443 cinejoy port allowed");
 
     expect(isAllowedNavigationUrl("about:blank", true), "about:blank nav allowed");
     expect(!isAllowedNavigationUrl("about:srcdoc", true), "about:srcdoc main frame rejected");
@@ -115,7 +118,11 @@ int main() {
     expect(!isAllowedReleasePageUrl("https://user@github.com/jewguard/cinejoy/releases/latest"), "userinfo release URL rejected");
     expect(!isAllowedReleasePageUrl("https://github.com:8443/jewguard/cinejoy/releases/latest"), "non-443 release URL rejected");
     expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/../evil"), "dotdot release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/%2e./evil"), "mixed encoded dotdot release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/.%2e/evil"), "trailing encoded dotdot release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/latest%5cevil"), "encoded backslash release URL rejected");
     expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/latest\\x"), "backslash release URL rejected");
+    expect(!isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/latest%0a"), "percent control char release URL rejected");
     expect(!isAllowedReleasePageUrl(std::string("https://github.com/jewguard/cinejoy/releases/latest") + '\n'), "control char release URL rejected");
 
     {
@@ -251,12 +258,20 @@ int main() {
     expect(xssBanner.find("\\u2028") != std::string::npos && xssBanner.find("\\u2029") != std::string::npos, "banner json escapes U+2028 and U+2029");
     expect(xssBanner.find('<') == std::string::npos && xssBanner.find('>') == std::string::npos && xssBanner.find('&') == std::string::npos, "banner json has no raw < > &");
 
+    auto checkResAvail = buildUpdateCheckResultJson(UpdateCheckStatus::Available, "Update <ready> & staged", xssBanner);
+    expect(checkResAvail.find("\"status\":\"available\"") != std::string::npos, "manual check available status serialized");
+    expect(checkResAvail.find("\\u003cready\\u003e") != std::string::npos, "manual check message escapes < and >");
+    expect(checkResAvail.find('<') == std::string::npos && checkResAvail.find('>') == std::string::npos && checkResAvail.find('&') == std::string::npos, "manual check result JSON has no raw < > &");
+    auto checkResLimited = buildUpdateCheckResultJson(UpdateCheckStatus::RateLimited, "Please wait", {}, 8u);
+    expect(checkResLimited.find("\"status\":\"rate_limited\"") != std::string::npos, "rate_limited status serialized");
+    expect(checkResLimited.find("\"retryAfterSeconds\":8") != std::string::npos, "retryAfterSeconds serialized");
+
     expect(!cinejoy::scripts::kDocumentStartScriptChunks.empty(), "script chunks non-empty");
     for (const wchar_t* chunk : cinejoy::scripts::kDocumentStartScriptChunks) {
         size_t wlen = std::wcslen(chunk);
         expect(wlen > 0, "script chunk non-empty");
-        expect(wlen < 6000, "script chunk strictly under 6000 wchar_t");
-        expect(wlen * 2 < 12000, "script chunk strictly under 12000 UTF-16 bytes for MSVC C2026");
+        expect(wlen < 5500, "script chunk strictly under 5500 wchar_t");
+        expect(wlen * 2 < 11000, "script chunk strictly under 11000 UTF-16 bytes for MSVC C2026");
     }
 
     std::wstring scriptView = cinejoy::scripts::buildDocumentStartScript();
@@ -289,6 +304,22 @@ int main() {
     expect(scriptView.find(L"location.pathname.indexOf(\"/settings\")") == std::wstring::npos, "settings prefix match removed");
     expect(scriptView.find(L"ev.key === \"cinejoy_auto_update\"") != std::wstring::npos, "auto update storage listener present");
     expect(scriptView.find(L"location.pathname !== \"/\"") == std::wstring::npos, "update banner not restricted to home route");
+    expect(scriptView.find(L"data-cinejoy-update-styles") != std::wstring::npos, "Part A update styles marker present");
+    expect(scriptView.find(L"data-theme") != std::wstring::npos, "Part A light/dark theme hook present");
+    expect(scriptView.find(L"data-flat-ui") != std::wstring::npos, "Part A flat-ui theme hook present");
+    expect(scriptView.find(L"Update now?") != std::wstring::npos, "Part A in-video pill copy present");
+    expect(scriptView.find(L"Hide") != std::wstring::npos, "Part A in-video Hide button present");
+    expect(scriptView.find(L"cinejoy_update_video_popups") != std::wstring::npos, "Part A video popups setting key present");
+    expect(scriptView.find(L"Show Popups in Video") != std::wstring::npos, "Part A video popups settings label present");
+    expect(scriptView.find(L"checkForUpdatesNow") != std::wstring::npos, "manual update check bridge message present");
+    expect(scriptView.find(L"__cinejoyUpdateCheckResult") != std::wstring::npos, "manual update check callback present");
+    expect(scriptView.find(L"Show fixes") != std::wstring::npos && scriptView.find(L"Hide fixes") != std::wstring::npos, "Part A collapsible fixes controls present");
+    expect(scriptView.find(L"syncApplyingButtonsLive") != std::wstring::npos, "L11 live DOM apply button sync present");
+    expect(scriptView.find(L"clickedTab.classList.add(\"is-active\")") != std::wstring::npos, "L13 active settings tab restore present");
+    expect(scriptView.find(L"20000") != std::wstring::npos, "20s manual check watchdog present");
+    expect(scriptView.find(L"z-index:25") != std::wstring::npos, "watch compact pill z-index present");
+    expect(scriptView.find(L"var(--theme-global-accentA") != std::wstring::npos, "accent theme hook present");
+    expect(scriptView.find(L"retryAfterSeconds") != std::wstring::npos, "retryAfterSeconds UI handling present");
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;

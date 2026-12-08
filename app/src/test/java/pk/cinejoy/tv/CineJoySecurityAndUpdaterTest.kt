@@ -55,10 +55,43 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("about:srcdoc", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://user@cinejoy.pk/", isMainFrame = true))
         assertFalse(AdBlockerFilter.isCineJoyHttpsUrl("https://user@cinejoy.pk/"))
+        assertFalse(AdBlockerFilter.isCineJoyHttpsUrl("https://@cinejoy.pk/"))
+        assertFalse(AdBlockerFilter.isCineJoyHttpsUrl("https://cinejoy.pk:8443/"))
+        assertTrue(AdBlockerFilter.isCineJoyHttpsUrl("https://cinejoy.pk:443/"))
 
         assertTrue(AdBlockerFilter.isAllowedMediaUrl("https://cdn.example.net/video/index.m3u8"))
         assertFalse(AdBlockerFilter.isAllowedMediaUrl("http://cdn.example.net/video/index.m3u8"))
         assertFalse(AdBlockerFilter.isAllowedMediaUrl("file:///etc/passwd"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://localhost/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://127.0.0.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://10.0.0.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://172.16.0.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://192.168.1.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://192.0.2.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://198.51.100.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://203.0.113.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://169.254.169.254/latest/meta-data"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://100.64.0.1/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://2130706433/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://[::1]/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://[fd00::1]/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://[fe80::1]/video.mp4"))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://[::ffff:127.0.0.1]/video.mp4"))
+
+        val cleanHeaders = AdBlockerFilter.sanitizeMediaHeaders(
+            mapOf(
+                "Referer" to "https://cinejoy.pk/",
+                "Origin" to "https://cinejoy.pk",
+                "Authorization" to "Bearer secret",
+                "Accept" to "bad\r\nheader",
+                "X-Blank" to "   "
+            )
+        )
+        assertEquals("https://cinejoy.pk/", cleanHeaders["Referer"])
+        assertEquals("https://cinejoy.pk", cleanHeaders["Origin"])
+        assertNull(cleanHeaders["Authorization"])
+        assertNull(cleanHeaders["Accept"])
+        assertNull(cleanHeaders["X-Blank"])
     }
 
     @Test
@@ -95,6 +128,7 @@ class CineJoySecurityAndUpdaterTest {
         assertEquals(1200, GitHubUpdater.UPDATE_CHECK_INTERVAL_SECONDS)
         assertEquals(1_200_000L, GitHubUpdater.UPDATE_CHECK_INTERVAL_MS)
         assertEquals(1_500L, GitHubUpdater.UPDATE_INITIAL_CHECK_DELAY_MS)
+        assertEquals(12_000L, GitHubUpdater.MANUAL_CHECK_COOLDOWN_MS)
     }
 
     @Test
@@ -195,6 +229,25 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(xssJson.contains("\\u2028") && xssJson.contains("\\u2029"))
         assertFalse(xssJson.contains("<") || xssJson.contains(">") || xssJson.contains("&"))
         assertFalse(xssJson.contains("\u2028") || xssJson.contains("\u2029"))
+
+        val checkAvailJson = UpdateCheckResult(
+            status = UpdateCheckStatus.AVAILABLE,
+            staged = xssStaged,
+            message = "Update <ready> & staged"
+        ).toResultJson()
+        assertTrue(checkAvailJson.contains("\"status\":\"available\""))
+        assertTrue(checkAvailJson.contains("\\u003cready\\u003e"))
+        assertFalse(checkAvailJson.contains("<") || checkAvailJson.contains(">") || checkAvailJson.contains("&"))
+        assertFalse(checkAvailJson.contains("\u2028") || checkAvailJson.contains("\u2029"))
+
+        val rateJson = UpdateCheckResult(
+            status = UpdateCheckStatus.RATE_LIMITED,
+            staged = null,
+            message = "Please wait before checking again.",
+            retryAfterSeconds = 7
+        ).toResultJson()
+        assertTrue(rateJson.contains("\"status\":\"rate_limited\""))
+        assertTrue(rateJson.contains("\"retryAfterSeconds\":7"))
     }
 
     @Test
@@ -347,6 +400,23 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(script.contains("location.pathname.indexOf(\"/settings\")"))
         assertTrue(script.contains("ev.key === \"cinejoy_auto_update\""))
         assertFalse(script.contains("location.pathname !== \"/\""))
+        assertTrue(script.contains("data-cinejoy-update-styles"))
+        assertTrue(script.contains("data-theme"))
+        assertTrue(script.contains("data-flat-ui"))
+        assertTrue(script.contains("data-pos"))
+        assertTrue(script.contains("Update now?"))
+        assertTrue(script.contains("Hide"))
+        assertTrue(script.contains("cinejoy_update_video_popups"))
+        assertTrue(script.contains("Show Popups in Video"))
+        assertTrue(script.contains("checkForUpdatesNow"))
+        assertTrue(script.contains("__cinejoyUpdateCheckResult"))
+        assertTrue(script.contains("Show fixes") && script.contains("Hide fixes"))
+        assertTrue(script.contains("syncApplyingButtonsLive"))
+        assertTrue(script.contains("clickedTab.classList.add(\"is-active\")"))
+        assertTrue(script.contains("20000"))
+        assertTrue(script.contains("z-index:25"))
+        assertTrue(script.contains("var(--theme-global-accentA"))
+        assertTrue(script.contains("retryAfterSeconds"))
     }
 
     private fun createInMemoryPrefs(): SharedPreferences {

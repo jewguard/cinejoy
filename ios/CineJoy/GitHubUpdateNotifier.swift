@@ -1,5 +1,43 @@
 import Foundation
 
+enum IOSUpdateCheckStatus: String {
+    case available
+    case upToDate = "up_to_date"
+    case rateLimited = "rate_limited"
+    case error
+}
+
+struct IOSUpdateCheckResult {
+    let status: IOSUpdateCheckStatus
+    let notice: IOSUpdateNotice?
+    let message: String
+    let retryAfterSeconds: TimeInterval?
+
+    func toResultJSON() -> String? {
+        var obj: [String: Any] = [
+            "status": status.rawValue,
+            "message": message
+        ]
+        if let retry = retryAfterSeconds, retry > 0 {
+            obj["retryAfterSeconds"] = Int(ceil(retry))
+        }
+        if let notice = notice {
+            obj["banner"] = [
+                "version": notice.version,
+                "mode": "download",
+                "added": notice.added,
+                "fixed": notice.fixed,
+                "removed": notice.removed
+            ] as [String: Any]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+              let raw = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return GitHubUpdateNotifier.escapeJSONForJS(raw)
+    }
+}
+
 struct IOSUpdateNotice {
     let version: String
     let releaseURL: URL
@@ -25,16 +63,30 @@ struct IOSUpdateNotice {
 
 private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
     private let maxBytes: Int
+    private let stateLock = NSLock()
     private var buffer = Data()
     private var statusCode = 0
     private var responseEtag: String?
     private var failed = false
+    private var completed = false
     private let onComplete: (Int, Data?, String?) -> Void
 
     init(maxBytes: Int, onComplete: @escaping (Int, Data?, String?) -> Void) {
         self.maxBytes = maxBytes
         self.onComplete = onComplete
         super.init()
+    }
+
+    private func finishOnce(session: URLSession, status: Int, data: Data?, etag: String?) {
+        stateLock.lock()
+        if completed {
+            stateLock.unlock()
+            return
+        }
+        completed = true
+        stateLock.unlock()
+        session.finishTasksAndInvalidate()
+        onComplete(status, data, etag)
     }
 
     func urlSession(
@@ -47,7 +99,9 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
         if let url = request.url, GitHubUpdateNotifier.isAllowedAPIURL(url) {
             completionHandler(request)
         } else {
+            stateLock.lock()
             failed = true
+            stateLock.unlock()
             completionHandler(nil)
         }
     }
@@ -61,19 +115,26 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
         guard let http = response as? HTTPURLResponse,
               let url = http.url,
               GitHubUpdateNotifier.isAllowedAPIURL(url) else {
+            stateLock.lock()
             failed = true
+            stateLock.unlock()
             completionHandler(.cancel)
             return
         }
+        let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        stateLock.lock()
         statusCode = http.statusCode
-        responseEtag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if http.statusCode == 304 {
+        responseEtag = etag
+        stateLock.unlock()
+        if http.statusCode == 304 || http.statusCode == 403 || http.statusCode == 429 {
             completionHandler(.allow)
             return
         }
         guard http.statusCode == 200,
               response.expectedContentLength <= Int64(maxBytes) else {
+            stateLock.lock()
             failed = true
+            stateLock.unlock()
             completionHandler(.cancel)
             return
         }
@@ -81,24 +142,32 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        stateLock.lock()
         if buffer.count + data.count > maxBytes {
             failed = true
+            stateLock.unlock()
             dataTask.cancel()
             return
         }
         buffer.append(data)
+        stateLock.unlock()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        defer { session.finishTasksAndInvalidate() }
-        if error != nil || failed {
-            onComplete(0, nil, nil)
-        } else if statusCode == 304 {
-            onComplete(304, nil, responseEtag)
-        } else if statusCode == 200 && !buffer.isEmpty {
-            onComplete(200, buffer, responseEtag)
+        stateLock.lock()
+        let isFailed = failed
+        let code = statusCode
+        let etag = responseEtag
+        let payload = buffer
+        stateLock.unlock()
+        if error != nil || isFailed {
+            finishOnce(session: session, status: code == 403 || code == 429 ? code : 0, data: nil, etag: nil)
+        } else if code == 304 || code == 403 || code == 429 {
+            finishOnce(session: session, status: code, data: nil, etag: etag)
+        } else if code == 200 && !payload.isEmpty {
+            finishOnce(session: session, status: 200, data: payload, etag: etag)
         } else {
-            onComplete(0, nil, nil)
+            finishOnce(session: session, status: 0, data: nil, etag: nil)
         }
     }
 }
@@ -109,6 +178,7 @@ final class GitHubUpdateNotifier {
     static let maxMetadataBytes = 1024 * 1024
     static let initialCheckDelaySeconds: TimeInterval = 4.5
     static let periodicCheckIntervalSeconds: TimeInterval = 20.0 * 60.0
+    static let manualCheckCooldownSeconds: TimeInterval = 12.0
     private static let dismissedKey = "cinejoy_ios_dismissed_update_version"
     private static let etagVersionKey = "cinejoy_ios_release_etag_version"
     private static let etagValueKey = "cinejoy_ios_release_etag_value"
@@ -121,6 +191,8 @@ final class GitHubUpdateNotifier {
     private var activeTask: URLSessionDataTask?
     private var activeSession: URLSession?
     private var sessionEtag: String?
+    private var lastManualCheckAt: TimeInterval = 0
+    private var pendingCompletions: [(Bool, (IOSUpdateCheckResult) -> Void)] = []
     private(set) var latestNotice: IOSUpdateNotice?
 
     init(
@@ -140,10 +212,42 @@ final class GitHubUpdateNotifier {
             .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 
+    private static func containsDisallowedPercentEncoding(_ raw: String) -> Bool {
+        let utf8 = Array(raw.utf8)
+        var i = 0
+        while i + 2 < utf8.count {
+            if utf8[i] == 0x25 {
+                let h1 = utf8[i + 1]
+                let h2 = utf8[i + 2]
+                if let b1 = hexDigitValue(h1), let b2 = hexDigitValue(h2) {
+                    let byte = (b1 << 4) | b2
+                    if byte <= 0x20 || byte == 0x7F || byte == 0x5C {
+                        return true
+                    }
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func hexDigitValue(_ ch: UInt8) -> UInt8? {
+        if ch >= 0x30 && ch <= 0x39 { return ch - 0x30 }
+        if ch >= 0x41 && ch <= 0x46 { return ch - 0x41 + 10 }
+        if ch >= 0x61 && ch <= 0x66 { return ch - 0x61 + 10 }
+        return nil
+    }
+
     static func isAllowedReleasePageURL(_ url: URL) -> Bool {
         let abs = url.absoluteString
+        let lowerAbs = abs.lowercased()
         guard abs.hasPrefix("https://github.com/jewguard/cinejoy/releases/"),
               !abs.contains(".."),
+              !lowerAbs.contains("%2e%2e"),
+              !lowerAbs.contains("%2e."),
+              !lowerAbs.contains(".%2e"),
+              !containsDisallowedPercentEncoding(abs),
+              !AdBlockerRules.hasRawUserInfo(url),
               url.user == nil,
               url.password == nil,
               url.scheme?.lowercased() == "https",
@@ -166,12 +270,14 @@ final class GitHubUpdateNotifier {
         let lowerPath = url.path.lowercased()
         let stdPath = url.standardized.path.lowercased()
         return !lowerPath.contains("..") &&
+            !containsDisallowedPercentEncoding(url.path) &&
             lowerPath.hasPrefix("/jewguard/cinejoy/releases/") &&
             stdPath.hasPrefix("/jewguard/cinejoy/releases/")
     }
 
     static func isAllowedAPIURL(_ url: URL) -> Bool {
-        guard url.user == nil,
+        guard !AdBlockerRules.hasRawUserInfo(url),
+              url.user == nil,
               url.password == nil,
               url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else {
@@ -306,27 +412,69 @@ final class GitHubUpdateNotifier {
         isChecking = false
         let task = activeTask
         let sess = activeSession
+        let queued = pendingCompletions
         activeTask = nil
         activeSession = nil
+        pendingCompletions = []
         lock.unlock()
         task?.cancel()
         sess?.invalidateAndCancel()
+        if !queued.isEmpty {
+            let res = IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil)
+            DispatchQueue.main.async {
+                for (_, cb) in queued {
+                    cb(res)
+                }
+            }
+        }
     }
 
     func checkForUpdate(completion: @escaping (IOSUpdateNotice?) -> Void) {
+        checkForUpdateDetailed(manual: false) { result in
+            if result.status == .available, let notice = result.notice {
+                completion(notice)
+            }
+        }
+    }
+
+    func checkForUpdateDetailed(manual: Bool, completion: @escaping (IOSUpdateCheckResult) -> Void) {
+        let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
-        if isCancelled || isChecking {
+        if isCancelled {
+            lock.unlock()
+            let cancelledRes = IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check unavailable.", retryAfterSeconds: nil)
+            DispatchQueue.main.async { completion(cancelledRes) }
+            return
+        }
+        if isChecking {
+            pendingCompletions.append((manual, completion))
             lock.unlock()
             return
         }
+        if manual && lastManualCheckAt > 0 && (now - lastManualCheckAt) < Self.manualCheckCooldownSeconds {
+            let remaining = Self.manualCheckCooldownSeconds - (now - lastManualCheckAt)
+            lock.unlock()
+            let limitedRes = IOSUpdateCheckResult(
+                status: .rateLimited,
+                notice: nil,
+                message: "Please wait before checking again.",
+                retryAfterSeconds: remaining
+            )
+            DispatchQueue.main.async { completion(limitedRes) }
+            return
+        }
         isChecking = true
+        if manual {
+            lastManualCheckAt = now
+        }
+        pendingCompletions.append((manual, completion))
         lock.unlock()
 
         var request = URLRequest(url: Self.latestReleaseAPIURL)
         request.timeoutInterval = 12
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        if let etag = activeEtagForRequest() {
+        if !manual, let etag = activeEtagForRequest() {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
 
@@ -340,38 +488,70 @@ final class GitHubUpdateNotifier {
             guard let self = self else { return }
             self.lock.lock()
             let cancelled = self.isCancelled
+            let existingNotice = self.latestNotice
+            let completions = self.pendingCompletions
             self.isChecking = false
             self.activeTask = nil
             self.activeSession = nil
+            self.pendingCompletions = []
             self.lock.unlock()
-            if cancelled || statusCode == 304 {
+
+            let dispatchAll: ([(IOSUpdateCheckResult) -> Void], IOSUpdateCheckResult) -> Void = { list, result in
+                DispatchQueue.main.async {
+                    for cb in list {
+                        cb(result)
+                    }
+                }
+            }
+
+            if cancelled {
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil))
+                return
+            }
+            if statusCode == 304 {
+                if let cached = existingNotice {
+                    dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", retryAfterSeconds: nil))
+                } else {
+                    dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
+                }
+                return
+            }
+            if statusCode == 403 || statusCode == 429 {
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .rateLimited, notice: nil, message: "Update server rate limit reached. Try again later.", retryAfterSeconds: nil))
                 return
             }
             guard statusCode == 200,
                   let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Unable to check for updates right now.", retryAfterSeconds: nil))
                 return
             }
             if (json["draft"] as? Bool) == true || (json["prerelease"] as? Bool) == true {
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
                 return
             }
             guard let tag = json["tag_name"] as? String else {
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Unable to read update information.", retryAfterSeconds: nil))
                 return
             }
             if !Self.isNewer(tag: tag, than: self.currentVersion) {
                 self.saveEtag(responseEtag)
                 self.setSessionEtag(responseEtag)
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
                 return
             }
             let version = String(tag.dropFirst())
-            if self.defaults.string(forKey: Self.dismissedKey) == version {
+            let wasDismissed = (self.defaults.string(forKey: Self.dismissedKey) == version)
+            let anyManual = completions.contains(where: { $0.0 })
+            if wasDismissed && !anyManual {
                 self.saveEtag(responseEtag)
                 self.setSessionEtag(responseEtag)
+                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
                 return
             }
             self.setSessionEtag(responseEtag)
-            let pinnedTagURL = URL(string: "https://github.com/jewguard/cinejoy/releases/tag/\(tag)")
-                ?? Self.fallbackReleasesPageURL
+            let candidateURL = URL(string: "https://github.com/jewguard/cinejoy/releases/tag/\(tag)")
+            let pinnedTagURL = (candidateURL.flatMap { Self.isAllowedReleasePageURL($0) ? $0 : nil }) ?? Self.fallbackReleasesPageURL
             let body = (json["body"] as? String) ?? ""
             let (added, fixed, removed) = Self.parseShortChangelog(body)
             let notice = IOSUpdateNotice(
@@ -381,6 +561,9 @@ final class GitHubUpdateNotifier {
                 fixed: fixed,
                 removed: removed
             )
+            if anyManual && wasDismissed {
+                self.defaults.removeObject(forKey: Self.dismissedKey)
+            }
             DispatchQueue.main.async {
                 self.lock.lock()
                 let isNowCancelled = self.isCancelled
@@ -388,8 +571,19 @@ final class GitHubUpdateNotifier {
                     self.latestNotice = notice
                 }
                 self.lock.unlock()
-                if !isNowCancelled {
-                    completion(notice)
+                if isNowCancelled {
+                    let cRes = IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil)
+                    for (_, cb) in completions {
+                        cb(cRes)
+                    }
+                    return
+                }
+                for (reqManual, cb) in completions {
+                    if wasDismissed && !reqManual {
+                        cb(IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
+                    } else {
+                        cb(IOSUpdateCheckResult(status: .available, notice: notice, message: "Update available.", retryAfterSeconds: nil))
+                    }
                 }
             }
         }
@@ -397,8 +591,17 @@ final class GitHubUpdateNotifier {
         let task = session.dataTask(with: request)
         lock.lock()
         if isCancelled {
+            let queued = pendingCompletions
+            pendingCompletions = []
+            isChecking = false
             lock.unlock()
             session.invalidateAndCancel()
+            let res = IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil)
+            DispatchQueue.main.async {
+                for (_, cb) in queued {
+                    cb(res)
+                }
+            }
             return
         }
         activeSession = session

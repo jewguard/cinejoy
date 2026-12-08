@@ -25,6 +25,8 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import java.io.IOException
+import java.net.URI
 import kotlin.math.min
 
 @OptIn(UnstableApi::class)
@@ -161,9 +163,10 @@ class CineJoyExoPlayerController(
         if (!AdBlockerFilter.isAllowedMediaUrl(url)) {
             return
         }
+        val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(headers)
         cancelPendingRetry()
         activeUrl = url
-        activeHeaders = headers
+        activeHeaders = safeHeaders
         savedPositionMs = startPositionMs.coerceAtLeast(0L)
         retryCount = 0
         resumeAfterForeground = true
@@ -173,7 +176,7 @@ class CineJoyExoPlayerController(
         fitToggleButton?.visibility = View.VISIBLE
         playerView.requestFocus()
         playerView.showController()
-        prepareAndPlay(url, headers, savedPositionMs)
+        prepareAndPlay(url, safeHeaders, savedPositionMs)
         onStateChanged(true)
     }
 
@@ -316,9 +319,41 @@ class CineJoyExoPlayerController(
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        val httpFactory = OkHttpDataSource.Factory(ResilientNetworkClient.okHttpClient)
-        if (headers.isNotEmpty()) {
-            httpFactory.setDefaultRequestProperties(headers)
+        val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(headers)
+        val initialUri = try {
+            URI(url)
+        } catch (_: Throwable) {
+            null
+        }
+        val initialPort = if (initialUri != null && initialUri.port > 0) initialUri.port else 443
+        val mediaClient = ResilientNetworkClient.okHttpClient.newBuilder()
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                val reqUrlStr = req.url.toString()
+                if (!AdBlockerFilter.isAllowedMediaUrl(reqUrlStr)) {
+                    throw IOException("Blocked media URL")
+                }
+                val sameOrigin = initialUri != null &&
+                    req.url.scheme.equals(initialUri.scheme, ignoreCase = true) &&
+                    req.url.host.equals(initialUri.host, ignoreCase = true) &&
+                    req.url.port == initialPort
+                val finalReq = if (sameOrigin) {
+                    req
+                } else {
+                    val b = req.newBuilder()
+                        .removeHeader("Authorization")
+                        .removeHeader("Cookie")
+                    for (hdrKey in safeHeaders.keys) {
+                        b.removeHeader(hdrKey)
+                    }
+                    b.build()
+                }
+                chain.proceed(finalReq)
+            }
+            .build()
+        val httpFactory = OkHttpDataSource.Factory(mediaClient)
+        if (safeHeaders.isNotEmpty()) {
+            httpFactory.setDefaultRequestProperties(safeHeaders)
         }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)

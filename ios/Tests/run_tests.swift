@@ -22,6 +22,29 @@ enum IOSTestRunner {
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: false), "about:srcdoc subframe allowed")
         assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/")), "cinejoy https valid")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://user@cinejoy.pk/")), "userinfo rejected")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://@cinejoy.pk/")), "empty userinfo rejected")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk:8443/")), "non-443 cinejoy port rejected")
+        assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk:443/")), "explicit 443 cinejoy port allowed")
+
+        assertTrue(AdBlockerRules.isAllowedMediaURL("https://cdn.example.com/stream.m3u8"), "public HTTPS media URL allowed")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("http://127.0.0.1/stream.m3u8"), "http loopback media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://127.0.0.1/stream.m3u8"), "loopback IPv4 media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://10.0.0.5/stream.m3u8"), "private IPv4 media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://169.254.169.254/latest/meta-data"), "metadata IMDS IPv4 rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://localhost/stream.m3u8"), "localhost media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[::1]/stream.m3u8"), "IPv6 loopback media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fc00::1]/stream.m3u8"), "IPv6 ULA media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fe80::1]/stream.m3u8"), "IPv6 link-local media URL rejected")
+        let cleanHeaders = AdBlockerRules.sanitizeMediaHeaders([
+            "Referer": "https://cinejoy.pk/",
+            "Origin": "https://cinejoy.pk",
+            "Authorization": "Bearer secret",
+            "X-Injected": "bad\r\nvalue",
+            "X-Blank": "   "
+        ])
+        assertEqual(cleanHeaders["Referer"], "https://cinejoy.pk/", "allowlisted Referer header preserved")
+        assertTrue(cleanHeaders["Authorization"] == nil, "disallowed Authorization header stripped")
+        assertTrue(cleanHeaders["X-Injected"] == nil, "CRLF header stripped")
 
         assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!), "api.github.com allowed")
         assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!), "github.com allowed")
@@ -37,6 +60,9 @@ enum IOSTestRunner {
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://user@github.com/jewguard/cinejoy/releases/latest")!), "userinfo release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com:8443/jewguard/cinejoy/releases/latest")!), "non-443 release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/../evil")!), "dotdot release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/%2e./evil")!), "mixed encoded dotdot release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/.%2e/evil")!), "trailing encoded dotdot release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/tag%5cevil")!), "encoded backslash release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest%0a")!), "control char release page rejected")
 
         assertTrue(GitHubUpdateNotifier.isNewer(tag: "v1.0.8", than: "1.0.7"), "v1.0.8 > 1.0.7")
@@ -86,12 +112,72 @@ enum IOSTestRunner {
         assertTrue(!xssJson.contains("<") && !xssJson.contains(">") && !xssJson.contains("&"), "iOS banner JSON contains no raw < > &")
         assertTrue(!xssJson.contains("\u{2028}") && !xssJson.contains("\u{2029}"), "iOS banner JSON contains no raw line/paragraph separators")
 
+        let checkRes = IOSUpdateCheckResult(
+            status: .available,
+            notice: xssNotice,
+            message: "Update <available> & ready",
+            retryAfterSeconds: nil
+        )
+        let checkResJson = checkRes.toResultJSON() ?? ""
+        assertTrue(checkResJson.contains("\"status\":\"available\""), "iOS check result status serialized")
+        assertTrue(checkResJson.contains("\\u003cavailable\\u003e"), "iOS check result message escapes < and >")
+        assertTrue(!checkResJson.contains("<") && !checkResJson.contains(">") && !checkResJson.contains("&"), "iOS check result JSON contains no raw < > &")
+
+        let rateRes = IOSUpdateCheckResult(
+            status: .rateLimited,
+            notice: nil,
+            message: "Please wait before checking again.",
+            retryAfterSeconds: 9.2
+        )
+        let rateResJson = rateRes.toResultJSON() ?? ""
+        assertTrue(rateResJson.contains("\"status\":\"rate_limited\""), "iOS rate_limited status serialized")
+        assertTrue(rateResJson.contains("\"retryAfterSeconds\":10"), "iOS rate_limited retryAfterSeconds ceiled")
+
         let origHTTPS = URL(string: "https://cdn.example.com/hls/master.m3u8?token=abc")!
         let wrappedHTTPS = ResilientMediaLoader.resilientURL(from: origHTTPS)
         assertTrue(wrappedHTTPS.scheme == ResilientMediaLoader.resilientHTTPS, "https scheme rewritten")
         assertEqual(ResilientMediaLoader.originalURL(from: wrappedHTTPS), origHTTPS, "https scheme roundtrip")
         let origHTTP = URL(string: "http://cdn.example.com/seg.ts")!
         assertEqual(ResilientMediaLoader.resilientURL(from: origHTTP).scheme, "http", "plain http not rewritten to custom scheme")
+
+        let crossOriginReq: URLRequest = {
+            var r = URLRequest(url: URL(string: "https://mirror.othercdn.net/seg.ts")!)
+            r.setValue("https://cinejoy.pk/", forHTTPHeaderField: "Referer")
+            r.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+            r.setValue("sid=abc", forHTTPHeaderField: "Cookie")
+            return r
+        }()
+        let strippedRedirect = ResilientMediaLoader.sanitizedRedirectRequest(
+            from: origHTTPS,
+            to: crossOriginReq,
+            customHeaderKeys: ["Referer"]
+        )
+        assertTrue(strippedRedirect != nil, "cross-origin public HTTPS redirect permitted with header stripping")
+        assertTrue(strippedRedirect?.value(forHTTPHeaderField: "Referer") == nil, "cross-origin redirect strips custom header")
+        assertTrue(strippedRedirect?.value(forHTTPHeaderField: "Authorization") == nil, "cross-origin redirect strips Authorization")
+        assertTrue(strippedRedirect?.value(forHTTPHeaderField: "Cookie") == nil, "cross-origin redirect strips Cookie")
+
+        let sameOriginReq: URLRequest = {
+            var r = URLRequest(url: URL(string: "https://cdn.example.com/hls/seg0.ts")!)
+            r.setValue("https://cinejoy.pk/", forHTTPHeaderField: "Referer")
+            return r
+        }()
+        let preservedRedirect = ResilientMediaLoader.sanitizedRedirectRequest(
+            from: origHTTPS,
+            to: sameOriginReq,
+            customHeaderKeys: ["Referer"]
+        )
+        assertEqual(preservedRedirect?.value(forHTTPHeaderField: "Referer"), "https://cinejoy.pk/", "same-origin redirect preserves custom header")
+
+        let ssrfRedirectReq = URLRequest(url: URL(string: "https://127.0.0.1/seg.ts")!)
+        assertTrue(
+            ResilientMediaLoader.sanitizedRedirectRequest(
+                from: origHTTPS,
+                to: ssrfRedirectReq,
+                customHeaderKeys: ["Referer"]
+            ) == nil,
+            "SSRF loopback redirect blocked"
+        )
 
         let iosDocStart = CineJoyWebScripts.documentStartSource
         let iosDocEnd = CineJoyWebScripts.documentEndSource
@@ -117,9 +203,26 @@ enum IOSTestRunner {
         assertTrue(iosDocEnd.contains("data-cj-nav-bound"), "iOS settings nav delegation guard present")
         assertTrue(iosDocEnd.contains("is-active"), "iOS settings tab active class handling present")
         assertTrue(iosDocEnd.contains("location.pathname === \"/settings\""), "iOS exact settings route match present")
-        assertTrue(!iosDocEnd.contains("location.pathname.indexOf(\"/settings\")"), "iOS settings prefix match removed")
         assertTrue(iosDocEnd.contains("ev.key === \"cinejoy_auto_update\""), "iOS auto update storage listener present")
+        assertTrue(!iosDocEnd.contains("location.pathname.indexOf(\"/settings\")"), "iOS settings prefix match removed")
         assertTrue(!iosDocEnd.contains("location.pathname !== \"/\""), "iOS update banner not restricted to home route")
+        assertTrue(iosDocEnd.contains("data-cinejoy-update-styles"), "iOS Part A update styles marker present")
+        assertTrue(iosDocEnd.contains("data-theme"), "iOS Part A light/dark theme hook present")
+        assertTrue(iosDocEnd.contains("data-flat-ui"), "iOS Part A flat-ui theme hook present")
+        assertTrue(iosDocEnd.contains("data-pos"), "iOS Part A bottom-center banner positioning present")
+        assertTrue(iosDocEnd.contains("Update now?"), "iOS Part A in-video pill copy present")
+        assertTrue(iosDocEnd.contains("Hide"), "iOS Part A in-video Hide button present")
+        assertTrue(iosDocEnd.contains("cinejoy_update_video_popups"), "iOS Part A video popups setting key present")
+        assertTrue(iosDocEnd.contains("Show Popups in Video"), "iOS Part A video popups settings label present")
+        assertTrue(iosDocEnd.contains("checkForUpdatesNow"), "iOS manual update check bridge message present")
+        assertTrue(iosDocEnd.contains("__cinejoyUpdateCheckResult"), "iOS manual update check callback present")
+        assertTrue(iosDocEnd.contains("Show fixes") && iosDocEnd.contains("Hide fixes"), "iOS Part A collapsible fixes controls present")
+        assertTrue(iosDocEnd.contains("syncApplyingButtonsLive"), "iOS L11 live DOM apply button sync present")
+        assertTrue(iosDocEnd.contains("clickedTab.classList.add(\"is-active\")"), "iOS L13 active settings tab restore present")
+        assertTrue(iosDocEnd.contains("20000"), "iOS 20s manual check watchdog present")
+        assertTrue(iosDocEnd.contains("z-index:25"), "iOS watch compact pill z-index present")
+        assertTrue(iosDocEnd.contains("var(--theme-global-accentA"), "iOS accent theme hook present")
+        assertTrue(iosDocEnd.contains("retryAfterSeconds"), "iOS retryAfterSeconds UI handling present")
 
         assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")
         assertTrue(!ResilientMediaLoader.looksLikeM3U8Playlist(Data([0x47, 0x40, 0x11, 0x10, 0x00, 0x47, 0x00, 0x00])), "ignores TS packet")

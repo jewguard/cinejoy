@@ -186,13 +186,6 @@ inline std::wstring getLocalAppDataCineJoyDir() {
     return dir.wstring();
 }
 
-inline std::filesystem::path getUpdatesRootDir() {
-    std::filesystem::path dir = std::filesystem::path(getLocalAppDataCineJoyDir()) / L"Updates";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    return dir;
-}
-
 inline constexpr bool isBenignCloudReparseTag(uint32_t tag) {
     return (tag & ~0x0000F000u) == 0x9000001Au;
 }
@@ -215,6 +208,23 @@ inline bool isReparsePoint(const std::filesystem::path& p) {
     return !isBenignCloudReparseTag(static_cast<uint32_t>(fd.dwReserved0));
 }
 
+inline std::filesystem::path getUpdatesRootDir() {
+    std::filesystem::path baseDir(getLocalAppDataCineJoyDir());
+    if (baseDir.empty() || isReparsePoint(baseDir)) {
+        return {};
+    }
+    std::filesystem::path dir = baseDir / L"Updates";
+    if (isReparsePoint(dir)) {
+        return {};
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec || isReparsePoint(dir)) {
+        return {};
+    }
+    return dir;
+}
+
 inline bool isRegularFileNoReparse(const std::filesystem::path& p) {
     DWORD attrs = GetFileAttributesW(p.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
@@ -227,11 +237,26 @@ inline bool isRegularFileNoReparse(const std::filesystem::path& p) {
 }
 
 inline bool isDirectoryWritable(const std::filesystem::path& dir) {
-    if (isReparsePoint(dir)) {
+    if (dir.empty() || isReparsePoint(dir)) {
         return false;
     }
     std::filesystem::path probe = dir / (L".cinejoy-write-test-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
-    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (isReparsePoint(probe)) {
+        return false;
+    }
+    DeleteFileW(probe.c_str());
+    if (isReparsePoint(probe)) {
+        return false;
+    }
+    HANDLE h = CreateFileW(
+        probe.c_str(),
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr
+    );
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }
@@ -366,6 +391,9 @@ inline std::optional<uint64_t> parseUnsignedDecimalWide(const wchar_t* s) {
 }
 
 inline std::pair<std::string, std::string> readStoredReleaseEtag(const std::filesystem::path& updatesDir) {
+    if (updatesDir.empty() || isReparsePoint(updatesDir)) {
+        return {};
+    }
     std::filesystem::path etagFile = updatesDir / L"release.etag";
     if (!isRegularFileNoReparse(etagFile)) {
         return {};
@@ -386,10 +414,13 @@ inline void writeStoredReleaseEtag(
     const std::string& version,
     const std::string& etag
 ) {
-    if (version.empty() || etag.empty() || isReparsePoint(updatesDir)) {
+    if (updatesDir.empty() || version.empty() || etag.empty() || isReparsePoint(updatesDir)) {
         return;
     }
     std::filesystem::path etagFile = updatesDir / L"release.etag";
+    if (isReparsePoint(etagFile)) {
+        return;
+    }
     std::ofstream out(etagFile, std::ios::out | std::ios::trunc | std::ios::binary);
     if (out.is_open()) {
         out << version << "\n" << etag << "\n";
@@ -397,6 +428,9 @@ inline void writeStoredReleaseEtag(
 }
 
 inline std::string readDismissedDownloadVersion(const std::filesystem::path& updatesDir) {
+    if (updatesDir.empty() || isReparsePoint(updatesDir)) {
+        return {};
+    }
     std::filesystem::path dismissedFile = updatesDir / L"dismissed_download.ver";
     if (!isRegularFileNoReparse(dismissedFile)) {
         return {};
@@ -414,7 +448,7 @@ inline void writeDismissedDownloadVersion(
     const std::filesystem::path& updatesDir,
     const std::string& version
 ) {
-    if (version.empty() || isReparsePoint(updatesDir)) {
+    if (updatesDir.empty() || version.empty() || isReparsePoint(updatesDir)) {
         return;
     }
     std::filesystem::path dismissedFile = updatesDir / L"dismissed_download.ver";
@@ -428,12 +462,12 @@ inline void writeDismissedDownloadVersion(
 }
 
 inline bool readAutoUpdateEnabled(const std::filesystem::path& updatesRoot) {
-    if (updatesRoot.empty()) {
+    if (updatesRoot.empty() || isReparsePoint(updatesRoot)) {
         return true;
     }
     std::error_code ec;
     std::filesystem::path prefPath = updatesRoot / L"auto_update.pref";
-    if (std::filesystem::is_symlink(prefPath, ec) || !std::filesystem::is_regular_file(prefPath, ec)) {
+    if (isReparsePoint(prefPath) || std::filesystem::is_symlink(prefPath, ec) || !std::filesystem::is_regular_file(prefPath, ec)) {
         return true;
     }
     std::ifstream in(prefPath, std::ios::binary);
@@ -449,16 +483,16 @@ inline bool readAutoUpdateEnabled(const std::filesystem::path& updatesRoot) {
 }
 
 inline void writeAutoUpdateEnabled(const std::filesystem::path& updatesRoot, bool enabled) {
-    if (updatesRoot.empty()) {
+    if (updatesRoot.empty() || isReparsePoint(updatesRoot)) {
         return;
     }
     std::error_code ec;
     std::filesystem::create_directories(updatesRoot, ec);
-    if (ec) {
+    if (ec || isReparsePoint(updatesRoot)) {
         return;
     }
     std::filesystem::path prefPath = updatesRoot / L"auto_update.pref";
-    if (std::filesystem::is_symlink(prefPath, ec)) {
+    if (isReparsePoint(prefPath) || std::filesystem::is_symlink(prefPath, ec)) {
         return;
     }
     std::ofstream out(prefPath, std::ios::binary | std::ios::trunc);
@@ -473,16 +507,25 @@ inline void pruneLeftoverUpdateArtifacts(const std::string& currentVersion) {
     DWORD selfLen = GetModuleFileNameW(nullptr, selfBuf, MAX_PATH);
     if (selfLen > 0 && selfLen < MAX_PATH) {
         std::wstring selfW(selfBuf, selfLen);
-        std::filesystem::remove(std::filesystem::path(selfW + L".old"), ec);
-        std::filesystem::remove(std::filesystem::path(selfW + L".new"), ec);
+        std::filesystem::path oldP(selfW + L".old");
+        std::filesystem::path newP(selfW + L".new");
+        if (!isReparsePoint(oldP)) {
+            std::filesystem::remove(oldP, ec);
+        }
+        if (!isReparsePoint(newP)) {
+            std::filesystem::remove(newP, ec);
+        }
     }
 
     std::filesystem::path updatesDir = getUpdatesRootDir();
-    if (isReparsePoint(updatesDir)) {
+    if (updatesDir.empty() || isReparsePoint(updatesDir)) {
         return;
     }
     for (const auto& entry : std::filesystem::directory_iterator(updatesDir, ec)) {
         if (ec) break;
+        if (isReparsePoint(entry.path())) {
+            continue;
+        }
         std::wstring fname = entry.path().filename().wstring();
         std::string utf8Name = wideToUtf8(fname);
         if (utf8Name == "release.etag" || utf8Name == "dismissed_download.ver" || utf8Name == "auto_update.pref") {
@@ -514,13 +557,17 @@ inline bool winHttpFetchWithValidatedRedirects(
     const std::wstring* outFilePath,
     std::string* outSha256Hex,
     bool* outNotModified = nullptr,
-    std::string* outEtag = nullptr
+    std::string* outEtag = nullptr,
+    DWORD* outStatusCode = nullptr
 ) {
     if (outNotModified != nullptr) {
         *outNotModified = false;
     }
     if (outEtag != nullptr) {
         outEtag->clear();
+    }
+    if (outStatusCode != nullptr) {
+        *outStatusCode = 0;
     }
     if (!cancelCtx || cancelCtx->shuttingDown.load()) {
         return false;
@@ -622,6 +669,9 @@ inline bool winHttpFetchWithValidatedRedirects(
             &statusSize,
             WINHTTP_NO_HEADER_INDEX
         );
+        if (outStatusCode != nullptr) {
+            *outStatusCode = statusCode;
+        }
 
         if (outEtag != nullptr) {
             wchar_t etagBuf[256] = {};
@@ -704,7 +754,29 @@ inline bool winHttpFetchWithValidatedRedirects(
 
         HANDLE hOutFile = INVALID_HANDLE_VALUE;
         if (outFilePath != nullptr) {
-            hOutFile = CreateFileW(outFilePath->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            std::filesystem::path outObj(*outFilePath);
+            if (isReparsePoint(outObj) || (outObj.has_parent_path() && isReparsePoint(outObj.parent_path()))) {
+                if (hHash != nullptr) BCryptDestroyHash(hHash);
+                if (hAlg != nullptr) BCryptCloseAlgorithmProvider(hAlg, 0);
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
+            }
+            DeleteFileW(outFilePath->c_str());
+            if (isReparsePoint(outObj)) {
+                if (hHash != nullptr) BCryptDestroyHash(hHash);
+                if (hAlg != nullptr) BCryptCloseAlgorithmProvider(hAlg, 0);
+                cancelCtx->closeConnectAndRequest(hConnect, hRequest);
+                return false;
+            }
+            hOutFile = CreateFileW(
+                outFilePath->c_str(),
+                GENERIC_WRITE,
+                0,
+                nullptr,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                nullptr
+            );
             if (hOutFile == INVALID_HANDLE_VALUE) {
                 if (hHash != nullptr) BCryptDestroyHash(hHash);
                 if (hAlg != nullptr) BCryptCloseAlgorithmProvider(hAlg, 0);
@@ -788,23 +860,33 @@ inline bool winHttpFetchWithValidatedRedirects(
     return false;
 }
 
-inline std::optional<StagedUpdate> checkAndStageLatest(
+struct UpdateCheckOutcome {
+    updater::UpdateCheckStatus status = updater::UpdateCheckStatus::Error;
+    std::optional<StagedUpdate> staged;
+    std::string message;
+};
+
+inline UpdateCheckOutcome checkAndStageLatestDetailed(
     const std::string& currentVersion,
     const std::string& alreadyStagedVersion,
-    UpdateCancelContext* cancelCtx
+    UpdateCancelContext* cancelCtx,
+    bool manual = false
 ) {
     const std::wstring ua = utf8ToWide("CineJoy-Windows/" + currentVersion);
     std::filesystem::path updatesDir = getUpdatesRootDir();
-    auto storedEtag = readStoredReleaseEtag(updatesDir);
     std::string activeEtag = cancelCtx ? cancelCtx->getSessionEtag() : "";
-    if (activeEtag.empty() && storedEtag.first == currentVersion && !storedEtag.second.empty()) {
-        activeEtag = storedEtag.second;
+    if (!manual && activeEtag.empty() && !updatesDir.empty()) {
+        auto storedEtag = readStoredReleaseEtag(updatesDir);
+        if (storedEtag.first == currentVersion && !storedEtag.second.empty()) {
+            activeEtag = storedEtag.second;
+        }
     }
-    std::wstring ifNoneMatchW = activeEtag.empty() ? L"" : utf8ToWide(activeEtag);
+    std::wstring ifNoneMatchW = (!manual && !activeEtag.empty()) ? utf8ToWide(activeEtag) : L"";
 
     std::string releaseBody;
     bool notModified = false;
     std::string responseEtag;
+    DWORD statusCode = 0;
     if (!winHttpFetchWithValidatedRedirects(
             "https://api.github.com/repos/jewguard/cinejoy/releases/latest",
             true,
@@ -817,21 +899,25 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
             nullptr,
             nullptr,
             &notModified,
-            &responseEtag)) {
-        return std::nullopt;
+            &responseEtag,
+            &statusCode)) {
+        if (statusCode == 403 || statusCode == 429) {
+            return {updater::UpdateCheckStatus::RateLimited, std::nullopt, "Update server rate limit reached. Try again later."};
+        }
+        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to check for updates right now."};
     }
     if (notModified) {
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
     }
 
     auto isDraft = updater::extractJsonBoolField(releaseBody, "draft");
     auto isPre = updater::extractJsonBoolField(releaseBody, "prerelease");
     if (isDraft.value_or(true) || isPre.value_or(true)) {
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
     }
     auto tagName = updater::extractJsonStringField(releaseBody, "tag_name");
     if (!tagName) {
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to read update information."};
     }
     if (!updater::isNewerVersion(*tagName, currentVersion)) {
         if (!responseEtag.empty()) {
@@ -840,24 +926,30 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
                 cancelCtx->setSessionEtag(responseEtag);
             }
         }
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
     }
     if (!updater::shouldStageUpdate(*tagName, currentVersion, alreadyStagedVersion)) {
         if (!responseEtag.empty() && cancelCtx) {
             cancelCtx->setSessionEtag(responseEtag);
         }
-        return std::nullopt;
+        if (manual && !alreadyStagedVersion.empty()) {
+            return {updater::UpdateCheckStatus::Available, std::nullopt, "Update available."};
+        }
+        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
     }
 
     const std::string cleanVersion = tagName->substr(1);
-    const std::wstring releaseUrl = utf8ToWide("https://github.com/jewguard/cinejoy/releases/tag/" + *tagName);
+    const std::string releaseUrlUtf8 = "https://github.com/jewguard/cinejoy/releases/tag/" + *tagName;
+    const std::wstring releaseUrl = updater::isAllowedReleasePageUrl(releaseUrlUtf8)
+        ? utf8ToWide(releaseUrlUtf8)
+        : std::wstring(L"https://github.com/jewguard/cinejoy/releases/latest");
     auto notes = updater::extractJsonStringField(releaseBody, "body").value_or("");
     auto changelog = updater::parseShortChangelog(notes);
 
     wchar_t selfBuf[MAX_PATH] = {};
     DWORD selfLen = GetModuleFileNameW(nullptr, selfBuf, MAX_PATH);
     bool writable = false;
-    if (selfLen > 0 && selfLen < MAX_PATH) {
+    if (selfLen > 0 && selfLen < MAX_PATH && !updatesDir.empty() && !isReparsePoint(updatesDir)) {
         std::filesystem::path selfPath(selfBuf);
         writable = isRegularFileNoReparse(selfPath) && isDirectoryWritable(selfPath.parent_path());
     }
@@ -865,19 +957,23 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         if (!responseEtag.empty() && cancelCtx) {
             cancelCtx->setSessionEtag(responseEtag);
         }
-        return StagedUpdate{
-            cleanVersion,
-            false,
-            releaseUrl,
-            L"",
-            updater::buildBannerJson(cleanVersion, changelog, false),
-            ""
+        return {
+            updater::UpdateCheckStatus::Available,
+            StagedUpdate{
+                cleanVersion,
+                false,
+                releaseUrl,
+                L"",
+                updater::buildBannerJson(cleanVersion, changelog, false),
+                ""
+            },
+            "Update available."
         };
     }
 
     auto assets = updater::extractReleaseAssetUrls(releaseBody, "cinejoy-windows.exe", "SHA256SUMS.txt");
     if (assets.binaryUrl.empty() || assets.checksumsUrl.empty()) {
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to locate update assets."};
     }
 
     std::string sumsBody;
@@ -892,13 +988,13 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
             &sumsBody,
             nullptr,
             nullptr)) {
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to verify update checksums."};
     }
 
     auto sumsMap = updater::parseSha256Sums(sumsBody);
     auto it = sumsMap.find("cinejoy-windows.exe");
     if (it == sumsMap.end()) {
-        return std::nullopt;
+        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to verify update checksums."};
     }
     const std::string expectedSha = it->second;
 
@@ -906,6 +1002,9 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
     std::wstring destFileName = utf8ToWide("cinejoy-v" + cleanVersion + ".exe");
     std::filesystem::path destPath = updatesDir / destFileName;
     std::filesystem::path tempPath = updatesDir / utf8ToWide("cinejoy-v" + cleanVersion + ".tmp");
+    if (isReparsePoint(updatesDir) || isReparsePoint(destPath) || isReparsePoint(tempPath)) {
+        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to prepare update directory."};
+    }
 
     std::string existingSha;
     bool alreadyVerified = isRegularFileNoReparse(destPath) &&
@@ -927,23 +1026,35 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
                 nullptr,
                 &tempW,
                 &computedSha)) {
-            std::filesystem::remove(tempPath, ec);
-            return std::nullopt;
+            if (!isReparsePoint(tempPath)) {
+                std::filesystem::remove(tempPath, ec);
+            }
+            return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to download update package."};
         }
         if (!updater::constantTimeEquals(computedSha, expectedSha)) {
-            std::filesystem::remove(tempPath, ec);
-            return std::nullopt;
+            if (!isReparsePoint(tempPath)) {
+                std::filesystem::remove(tempPath, ec);
+            }
+            return {updater::UpdateCheckStatus::Error, std::nullopt, "Update checksum verification failed."};
+        }
+        if (isReparsePoint(tempPath) || isReparsePoint(destPath) || isReparsePoint(updatesDir)) {
+            return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to prepare update file."};
         }
         std::filesystem::remove(destPath, ec);
         std::filesystem::rename(tempPath, destPath, ec);
-        if (ec) {
-            std::filesystem::remove(tempPath, ec);
-            return std::nullopt;
+        if (ec || !isRegularFileNoReparse(destPath)) {
+            if (!isReparsePoint(tempPath)) {
+                std::filesystem::remove(tempPath, ec);
+            }
+            return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to stage update binary."};
         }
     }
 
     for (const auto& entry : std::filesystem::directory_iterator(updatesDir, ec)) {
         if (ec) break;
+        if (isReparsePoint(entry.path())) {
+            continue;
+        }
         std::wstring name = entry.path().filename().wstring();
         if (name != destFileName && name != L"release.etag" && name != L"dismissed_download.ver" && name != L"auto_update.pref") {
             std::filesystem::remove_all(entry.path(), ec);
@@ -954,14 +1065,26 @@ inline std::optional<StagedUpdate> checkAndStageLatest(
         cancelCtx->setSessionEtag(responseEtag);
     }
 
-    return StagedUpdate{
-        cleanVersion,
-        true,
-        releaseUrl,
-        destPath.wstring(),
-        updater::buildBannerJson(cleanVersion, changelog, true),
-        expectedSha
+    return {
+        updater::UpdateCheckStatus::Available,
+        StagedUpdate{
+            cleanVersion,
+            true,
+            releaseUrl,
+            destPath.wstring(),
+            updater::buildBannerJson(cleanVersion, changelog, true),
+            expectedSha
+        },
+        "Update available."
     };
+}
+
+inline std::optional<StagedUpdate> checkAndStageLatest(
+    const std::string& currentVersion,
+    const std::string& alreadyStagedVersion,
+    UpdateCancelContext* cancelCtx
+) {
+    return checkAndStageLatestDetailed(currentVersion, alreadyStagedVersion, cancelCtx, false).staged;
 }
 
 inline bool launchStagedUpdater(
@@ -1050,7 +1173,11 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; i++) {
         std::wstring arg = argv[i];
         if (arg == L"--wait-pid" && i + 1 < argc) {
-            waitPid = static_cast<DWORD>(_wtoi(argv[++i]));
+            auto parsedPid = parseUnsignedDecimalWide(argv[++i]);
+            if (!parsedPid || *parsedPid == 0ULL || *parsedPid > 0xFFFFFFFFULL) {
+                return 1;
+            }
+            waitPid = static_cast<DWORD>(*parsedPid);
         } else if (arg == L"--target" && i + 1 < argc) {
             targetPath = argv[++i];
         } else if (arg == L"--relaunch") {
@@ -1121,8 +1248,8 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     }
 
     bool replaced = false;
-    for (int attempt = 0; attempt < 40; attempt++) {
-        DWORD retryDelay = attempt < 10 ? 20 : (attempt < 25 ? 50 : 120);
+    for (int attempt = 0; attempt < 65; attempt++) {
+        DWORD retryDelay = attempt < 15 ? 25 : (attempt < 35 ? 75 : 225);
         if (isReparsePoint(oldPathObj) || isReparsePoint(newPathObj) || isReparsePoint(verifiedDst)) {
             DeleteFileW(targetNew.c_str());
             return 2;

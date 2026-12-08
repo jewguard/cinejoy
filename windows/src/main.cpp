@@ -33,6 +33,7 @@ namespace {
 
 constexpr UINT WM_APP_UPDATE_READY = WM_APP + 1;
 constexpr UINT WM_APP_APPLY_UPDATE_RESTART = WM_APP + 2;
+constexpr UINT WM_APP_MANUAL_CHECK_DONE = WM_APP + 3;
 constexpr UINT_PTR kErrorRetryTimerId = 101;
 constexpr UINT_PTR kUpdateInitialTimerId = 102;
 constexpr UINT_PTR kUpdatePeriodicTimerId = 103;
@@ -225,9 +226,11 @@ struct AppState {
     bool launchedUpdater = false;
     bool autoUpdateEnabled = true;
     bool isRestartingForUpdate = false;
+    bool updateWorkerRunning = false;
+    bool manualCheckPending = false;
+    uint64_t lastManualUpdateCheckMs = 0;
     std::vector<HWND> openPopups;
     cinejoy::win_updater::UpdateCancelContext updateCancel;
-    std::atomic<bool> updateCheckInFlight{false};
     std::thread updateThread;
     int failedNavAttempts = 0;
     int crashRecoveryCount = 0;
@@ -241,6 +244,7 @@ std::shared_ptr<AppState> gState;
 void initWebView2(HWND hwnd);
 void teardownMainWebView();
 void triggerBackgroundUpdateCheck(HWND hwnd);
+void triggerManualUpdateCheck(HWND hwnd);
 
 void updateUiFontsForDpi(HWND hwnd) {
     if (!gState) return;
@@ -609,6 +613,29 @@ void syncNativeAutoUpdateStateToWeb() {
     );
 }
 
+bool isCurrentWebViewCineJoyOrigin() {
+    if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
+        return false;
+    }
+    LPWSTR rawSrc = nullptr;
+    if (FAILED(gState->webview->get_Source(&rawSrc)) || rawSrc == nullptr) {
+        return false;
+    }
+    std::string srcUtf8 = cinejoy::win_updater::wideToUtf8(rawSrc);
+    CoTaskMemFree(rawSrc);
+    return cinejoy::adblock::isCineJoyHttpsUrl(srcUtf8);
+}
+
+void pushManualUpdateCheckResult(const std::string& resultJson) {
+    if (resultJson.empty() || !isCurrentWebViewCineJoyOrigin()) {
+        return;
+    }
+    std::wstring script = L"if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(";
+    script += cinejoy::win_updater::utf8ToWide(resultJson);
+    script += L"); }";
+    gState->webview->ExecuteScript(script.c_str(), nullptr);
+}
+
 void pushUpdateBannerIfReady() {
     if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
         return;
@@ -651,11 +678,19 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
         return;
     }
+    if (rawJson.size() > 8192u) {
+        return;
+    }
     if (!cinejoy::adblock::isCineJoyHttpsUrl(senderUrlUtf8)) {
         return;
     }
 
-    auto msgType = cinejoy::updater::extractJsonStringField(rawJson, "type");
+    auto parsedOpt = cinejoy::updater::parseJson(rawJson);
+    if (!parsedOpt || !parsedOpt->isObject()) {
+        return;
+    }
+    const auto* typeField = parsedOpt->getField("type");
+    auto msgType = typeField ? typeField->asString() : std::nullopt;
     if (!msgType) {
         return;
     }
@@ -665,6 +700,8 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         pushUpdateBannerIfReady();
     } else if (*msgType == "routeChanged") {
         pushUpdateBannerIfReady();
+    } else if (*msgType == "checkForUpdatesNow") {
+        triggerManualUpdateCheck(gState->hwnd);
     } else if (*msgType == "applyUpdateNow") {
         bool postRestart = false;
         bool isDownloadMode = false;
@@ -714,7 +751,8 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         }
         updateWindowTitle();
     } else if (*msgType == "setAutoUpdateEnabled") {
-        auto enabledVal = cinejoy::updater::extractJsonBoolField(rawJson, "enabled");
+        const auto* enabledField = parsedOpt->getField("enabled");
+        auto enabledVal = enabledField ? enabledField->asBool() : std::nullopt;
         if (enabledVal.has_value()) {
             bool enabled = *enabledVal;
             {
@@ -980,6 +1018,9 @@ void attachAdblockAndNavPolicies(
                 if (args) {
                     if (SUCCEEDED(args->get_PermissionKind(&kind))) {
                         switch (kind) {
+                            case COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY:
+                                args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                                break;
                             case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE:
                             case COREWEBVIEW2_PERMISSION_KIND_CAMERA:
                             case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION:
@@ -1433,53 +1474,160 @@ LRESULT CALLBACK errorOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread, std::string&& alreadyStagedVersion) {
+    if (prevThread.joinable()) {
+        prevThread.join();
+    }
+    auto stateRef = gState;
+    gState->updateThread = std::thread([stateRef, hwnd, manualMode, alreadyStagedVersion = std::move(alreadyStagedVersion)]() {
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+
+        auto outcome = cinejoy::win_updater::checkAndStageLatestDetailed(
+            CINEJOY_VERSION,
+            alreadyStagedVersion,
+            &stateRef->updateCancel,
+            manualMode
+        );
+
+        bool postReady = false;
+        bool wantManual = manualMode;
+        std::string manualResultJson;
+        {
+            std::lock_guard<std::mutex> lock(stateRef->updateMutex);
+            wantManual = wantManual || stateRef->manualCheckPending;
+            stateRef->manualCheckPending = false;
+            stateRef->updateWorkerRunning = false;
+
+            if (!stateRef->updateCancel.shuttingDown.load()) {
+                if (outcome.status == cinejoy::updater::UpdateCheckStatus::Available) {
+                    if (outcome.staged.has_value()) {
+                        stateRef->stagedUpdate = std::move(*outcome.staged);
+                    }
+                    if (stateRef->stagedUpdate.has_value()) {
+                        postReady = true;
+                        if (wantManual) {
+                            if (stateRef->dismissedBannerVersion == stateRef->stagedUpdate->version) {
+                                stateRef->dismissedBannerVersion.clear();
+                            }
+                            if (stateRef->persistedDismissedDownloadVersion == stateRef->stagedUpdate->version) {
+                                stateRef->persistedDismissedDownloadVersion.clear();
+                            }
+                            manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
+                                cinejoy::updater::UpdateCheckStatus::Available,
+                                outcome.message.empty() ? "Update available." : outcome.message,
+                                stateRef->stagedUpdate->bannerJson
+                            );
+                        }
+                    } else if (wantManual) {
+                        manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
+                            cinejoy::updater::UpdateCheckStatus::Error,
+                            "Unable to read update information."
+                        );
+                    }
+                } else if (wantManual) {
+                    if (outcome.status == cinejoy::updater::UpdateCheckStatus::UpToDate && stateRef->stagedUpdate.has_value()) {
+                        if (stateRef->dismissedBannerVersion == stateRef->stagedUpdate->version) {
+                            stateRef->dismissedBannerVersion.clear();
+                        }
+                        if (stateRef->persistedDismissedDownloadVersion == stateRef->stagedUpdate->version) {
+                            stateRef->persistedDismissedDownloadVersion.clear();
+                        }
+                        postReady = true;
+                        manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
+                            cinejoy::updater::UpdateCheckStatus::Available,
+                            "Update available.",
+                            stateRef->stagedUpdate->bannerJson
+                        );
+                    } else {
+                        manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
+                            outcome.status,
+                            outcome.message
+                        );
+                    }
+                }
+            }
+        }
+
+        if (!stateRef->updateCancel.shuttingDown.load() && IsWindow(hwnd)) {
+            if (postReady) {
+                PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
+            }
+            if (wantManual && !manualResultJson.empty()) {
+                auto* heapJson = new std::string(std::move(manualResultJson));
+                if (!PostMessageW(hwnd, WM_APP_MANUAL_CHECK_DONE, 0, reinterpret_cast<LPARAM>(heapJson))) {
+                    delete heapJson;
+                }
+            }
+        }
+    });
+}
+
 void triggerBackgroundUpdateCheck(HWND hwnd) {
     if (!gState || gState->updateCancel.shuttingDown.load()) {
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(gState->updateMutex);
-        if (!gState->autoUpdateEnabled || gState->isRestartingForUpdate || gState->launchedUpdater) {
-            return;
-        }
-    }
-    bool expected = false;
-    if (!gState->updateCheckInFlight.compare_exchange_strong(expected, true)) {
-        return;
-    }
-    if (gState->updateThread.joinable()) {
-        gState->updateThread.join();
-    }
+    std::thread prevThread;
     std::string alreadyStagedVersion;
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
+        if (!gState->autoUpdateEnabled || gState->isRestartingForUpdate || gState->launchedUpdater ||
+            gState->updateWorkerRunning || gState->updateCancel.shuttingDown.load()) {
+            return;
+        }
+        gState->updateWorkerRunning = true;
+        prevThread = std::move(gState->updateThread);
         if (gState->stagedUpdate.has_value()) {
             alreadyStagedVersion = gState->stagedUpdate->version;
         }
     }
-    auto stateRef = gState;
-    gState->updateThread = std::thread([stateRef, hwnd, alreadyStagedVersion]() {
-        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-        struct InFlightGuard {
-            std::atomic<bool>& flag;
-            ~InFlightGuard() { flag.store(false); }
-        } guard{stateRef->updateCheckInFlight};
+    spawnUpdateCheckWorker(hwnd, false, std::move(prevThread), std::move(alreadyStagedVersion));
+}
 
-        auto staged = cinejoy::win_updater::checkAndStageLatest(
-            CINEJOY_VERSION,
-            alreadyStagedVersion,
-            &stateRef->updateCancel
-        );
-        if (staged.has_value() && !stateRef->updateCancel.shuttingDown.load()) {
-            {
-                std::lock_guard<std::mutex> lock(stateRef->updateMutex);
-                stateRef->stagedUpdate = std::move(*staged);
-            }
-            if (!stateRef->updateCancel.shuttingDown.load() && IsWindow(hwnd)) {
-                PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
+void triggerManualUpdateCheck(HWND hwnd) {
+    if (!gState || gState->updateCancel.shuttingDown.load()) {
+        return;
+    }
+    uint64_t nowMs = GetTickCount64();
+    std::thread prevThread;
+    std::string alreadyStagedVersion;
+    std::string immediateResultJson;
+    {
+        std::lock_guard<std::mutex> lock(gState->updateMutex);
+        if (gState->isRestartingForUpdate || gState->launchedUpdater) {
+            immediateResultJson = cinejoy::updater::buildUpdateCheckResultJson(
+                cinejoy::updater::UpdateCheckStatus::Error,
+                "Update is already restarting."
+            );
+        } else if (gState->lastManualUpdateCheckMs > 0 &&
+                   nowMs >= gState->lastManualUpdateCheckMs &&
+                   (nowMs - gState->lastManualUpdateCheckMs) < cinejoy::updater::kManualUpdateCheckCooldownMs) {
+            uint64_t remMs = cinejoy::updater::kManualUpdateCheckCooldownMs - (nowMs - gState->lastManualUpdateCheckMs);
+            uint32_t retrySec = static_cast<uint32_t>((remMs + 999ULL) / 1000ULL);
+            immediateResultJson = cinejoy::updater::buildUpdateCheckResultJson(
+                cinejoy::updater::UpdateCheckStatus::RateLimited,
+                "Please wait before checking again.",
+                {},
+                retrySec
+            );
+        } else if (gState->updateWorkerRunning) {
+            gState->lastManualUpdateCheckMs = nowMs;
+            gState->manualCheckPending = true;
+            return;
+        } else {
+            gState->lastManualUpdateCheckMs = nowMs;
+            gState->updateWorkerRunning = true;
+            gState->manualCheckPending = true;
+            prevThread = std::move(gState->updateThread);
+            if (gState->stagedUpdate.has_value()) {
+                alreadyStagedVersion = gState->stagedUpdate->version;
             }
         }
-    });
+    }
+    if (!immediateResultJson.empty()) {
+        pushManualUpdateCheckResult(immediateResultJson);
+        return;
+    }
+    spawnUpdateCheckWorker(hwnd, true, std::move(prevThread), std::move(alreadyStagedVersion));
 }
 
 void handleMinimizeTrim() {
@@ -1662,6 +1810,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_UPDATE_READY:
             pushUpdateBannerIfReady();
             return 0;
+        case WM_APP_MANUAL_CHECK_DONE: {
+            std::unique_ptr<std::string> jsonPtr(reinterpret_cast<std::string*>(lParam));
+            if (jsonPtr) {
+                pushManualUpdateCheckResult(*jsonPtr);
+            }
+            return 0;
+        }
         case WM_APP_APPLY_UPDATE_RESTART: {
             if (!gState) return 0;
             bool shouldLaunch = false;
@@ -1685,6 +1840,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
             if (shouldLaunch) {
+                stopUpdateThreadSafely();
                 if (cinejoy::win_updater::launchStagedUpdater(stagedPath, expectedSha256, true)) {
                     {
                         std::lock_guard<std::mutex> lock(gState->updateMutex);
@@ -1696,6 +1852,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 {
                     std::lock_guard<std::mutex> lock(gState->updateMutex);
+                    gState->updateCancel.shuttingDown.store(false);
                     gState->launchedUpdater = false;
                     gState->isRestartingForUpdate = false;
                 }

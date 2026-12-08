@@ -36,6 +36,44 @@ data class ChangelogSummary(
     val removed: List<String>
 )
 
+enum class UpdateCheckStatus(val wireValue: String) {
+    AVAILABLE("available"),
+    UP_TO_DATE("up_to_date"),
+    RATE_LIMITED("rate_limited"),
+    ERROR("error")
+}
+
+data class UpdateCheckResult(
+    val status: UpdateCheckStatus,
+    val staged: StagedUpdateInfo?,
+    val message: String,
+    val retryAfterSeconds: Int? = null
+) {
+    fun toResultJson(): String {
+        val obj = JSONObject()
+        obj.put("status", status.wireValue)
+        obj.put("message", message)
+        if (retryAfterSeconds != null && retryAfterSeconds > 0) {
+            obj.put("retryAfterSeconds", retryAfterSeconds)
+        }
+        if (staged != null) {
+            val bannerObj = JSONObject()
+            bannerObj.put("version", staged.version)
+            bannerObj.put("mode", "apply")
+            bannerObj.put("added", JSONArray(staged.changelog.added))
+            bannerObj.put("fixed", JSONArray(staged.changelog.fixed))
+            bannerObj.put("removed", JSONArray(staged.changelog.removed))
+            obj.put("banner", bannerObj)
+        }
+        return obj.toString()
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
+}
+
 data class StagedUpdateInfo(
     val version: String,
     val apkPath: String,
@@ -69,6 +107,7 @@ class GitHubUpdater(
         const val UPDATE_INITIAL_CHECK_DELAY_MS = 1_500L
         const val UPDATE_CHECK_INTERVAL_SECONDS = 20 * 60
         const val UPDATE_CHECK_INTERVAL_MS = UPDATE_CHECK_INTERVAL_SECONDS * 1000L
+        const val MANUAL_CHECK_COOLDOWN_MS = 12_000L
         private const val SHA256SUMS_NAME = "SHA256SUMS.txt"
         private const val MAX_METADATA_BYTES = 1024L * 1024L
         private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
@@ -263,6 +302,10 @@ class GitHubUpdater(
     private val isShutdown = AtomicBoolean(false)
     private val isChecking = AtomicBoolean(false)
     private val isApplying = AtomicBoolean(false)
+    private val checkLock = Any()
+    private var checkRunning = false
+    private var lastManualCheckMs = 0L
+    private val pendingCheckCallbacks = mutableListOf<Pair<Boolean, (UpdateCheckResult) -> Unit>>()
     private val httpClient: OkHttpClient = ResilientNetworkClient.okHttpClient.newBuilder()
         .dispatcher(Dispatcher())
         .callTimeout(180, TimeUnit.SECONDS)
@@ -299,6 +342,21 @@ class GitHubUpdater(
 
     fun shutdown() {
         if (isShutdown.compareAndSet(false, true)) {
+            val pending: List<Pair<Boolean, (UpdateCheckResult) -> Unit>>
+            synchronized(checkLock) {
+                pending = pendingCheckCallbacks.toList()
+                pendingCheckCallbacks.clear()
+                checkRunning = false
+                isChecking.set(false)
+            }
+            if (pending.isNotEmpty()) {
+                val cancelled = UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Update check cancelled.")
+                mainHandler.post {
+                    for ((_, cb) in pending) {
+                        cb(cancelled)
+                    }
+                }
+            }
             try {
                 httpClient.dispatcher.cancelAll()
                 httpClient.dispatcher.executorService.shutdown()
@@ -380,33 +438,121 @@ class GitHubUpdater(
     }
 
     fun checkForUpdateAsync(onReady: (StagedUpdateInfo) -> Unit) {
-        if (!isAutoUpdateEnabled() || isShutdown.get() || !isChecking.compareAndSet(false, true)) {
+        checkForUpdateDetailedAsync(manual = false) { result ->
+            if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
+                onReady(result.staged)
+            }
+        }
+    }
+
+    fun checkForUpdateDetailedAsync(manual: Boolean, onResult: (UpdateCheckResult) -> Unit) {
+        val nowMs = System.nanoTime() / 1_000_000L
+        var immediateResult: UpdateCheckResult? = null
+        var shouldStart = false
+        synchronized(checkLock) {
+            if (isShutdown.get()) {
+                immediateResult = UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Update check unavailable.")
+            } else if (!manual && !isAutoUpdateEnabled()) {
+                immediateResult = UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "Auto update disabled.")
+            } else if (checkRunning) {
+                pendingCheckCallbacks.add(manual to onResult)
+                return
+            } else if (manual && lastManualCheckMs > 0L && (nowMs - lastManualCheckMs) in 0L until MANUAL_CHECK_COOLDOWN_MS) {
+                val remainingMs = MANUAL_CHECK_COOLDOWN_MS - (nowMs - lastManualCheckMs)
+                val retrySec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                immediateResult = UpdateCheckResult(
+                    UpdateCheckStatus.RATE_LIMITED,
+                    null,
+                    "Please wait before checking again.",
+                    retrySec
+                )
+            } else {
+                checkRunning = true
+                isChecking.set(true)
+                if (manual) {
+                    lastManualCheckMs = nowMs
+                }
+                pendingCheckCallbacks.add(manual to onResult)
+                shouldStart = true
+            }
+        }
+        val imm = immediateResult
+        if (imm != null) {
+            mainHandler.post {
+                if (!isShutdown.get()) {
+                    onResult(imm)
+                }
+            }
+            return
+        }
+        if (!shouldStart) {
             return
         }
         try {
             checkExecutor.execute {
+                var result = UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to check for updates right now.")
+                var anyManualWaiter = manual
                 try {
-                    val info = fetchAndStageLatest() ?: return@execute
-                    latestStaged = info
-                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    val dismissed = prefs.getString(KEY_DISMISSED_VERSION, null)
-                    val applyOnNextOpen = prefs.getBoolean(KEY_APPLY_ON_NEXT_OPEN, false)
-                    val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                        appContext.packageManager.canRequestPackageInstalls()
-                    if (!shouldSuppressUpdateBanner(info.version, dismissed, applyOnNextOpen, canInstall) && !isShutdown.get()) {
-                        mainHandler.post {
-                            if (!isShutdown.get()) {
-                                onReady(info)
-                            }
-                        }
+                    synchronized(checkLock) {
+                        anyManualWaiter = anyManualWaiter || pendingCheckCallbacks.any { it.first }
+                    }
+                    result = fetchAndStageLatestDetailed(manual || anyManualWaiter)
+                    if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
+                        latestStaged = result.staged
                     }
                 } catch (_: Throwable) {
                 } finally {
-                    isChecking.set(false)
+                    val callbacks: List<Pair<Boolean, (UpdateCheckResult) -> Unit>>
+                    synchronized(checkLock) {
+                        callbacks = pendingCheckCallbacks.toList()
+                        pendingCheckCallbacks.clear()
+                        checkRunning = false
+                        isChecking.set(false)
+                    }
+                    if (!isShutdown.get() && callbacks.isNotEmpty()) {
+                        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        val dismissed = prefs.getString(KEY_DISMISSED_VERSION, null)
+                        val applyOnNextOpen = prefs.getBoolean(KEY_APPLY_ON_NEXT_OPEN, false)
+                        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                            appContext.packageManager.canRequestPackageInstalls()
+                        val staged = result.staged
+                        val clearDismissedIfNeeded = result.status == UpdateCheckStatus.AVAILABLE &&
+                            staged != null &&
+                            callbacks.any { it.first } &&
+                            dismissed == staged.version
+                        if (clearDismissedIfNeeded) {
+                            prefs.edit().remove(KEY_DISMISSED_VERSION).apply()
+                        }
+                        mainHandler.post {
+                            if (!isShutdown.get()) {
+                                for ((reqManual, cb) in callbacks) {
+                                    if (!reqManual && result.status == UpdateCheckStatus.AVAILABLE && staged != null &&
+                                        shouldSuppressUpdateBanner(staged.version, dismissed, applyOnNextOpen, canInstall)
+                                    ) {
+                                        cb(UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date."))
+                                    } else {
+                                        cb(result)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {
-            isChecking.set(false)
+            val callbacks: List<Pair<Boolean, (UpdateCheckResult) -> Unit>>
+            synchronized(checkLock) {
+                callbacks = pendingCheckCallbacks.toList()
+                pendingCheckCallbacks.clear()
+                checkRunning = false
+                isChecking.set(false)
+            }
+            val err = UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to check for updates right now.")
+            mainHandler.post {
+                for ((_, cb) in callbacks) {
+                    cb(err)
+                }
+            }
         }
     }
 
@@ -465,14 +611,14 @@ class GitHubUpdater(
         }
     }
 
-    private fun fetchAndStageLatest(): StagedUpdateInfo? {
+    private fun fetchAndStageLatestDetailed(manual: Boolean): UpdateCheckResult {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val persistedEtag = if (prefs.getString(KEY_ETAG_VERSION, null) == currentVersion) {
             prefs.getString(KEY_ETAG_VALUE, null)
         } else {
             null
         }
-        val activeEtag = sessionEtag ?: persistedEtag
+        val activeEtag = if (manual) null else (sessionEtag ?: persistedEtag)
         val reqBuilder = Request.Builder()
             .url(LATEST_RELEASE_URL)
             .header("Accept", "application/vnd.github+json")
@@ -483,28 +629,45 @@ class GitHubUpdater(
         var responseEtag: String? = null
         val releaseJson = httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code == 304) {
-                return null
+                val cached = latestStaged
+                return if (cached != null) {
+                    UpdateCheckResult(UpdateCheckStatus.AVAILABLE, cached, "Update available.")
+                } else {
+                    UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
+                }
             }
-            if (!resp.isSuccessful) return null
+            if (resp.code == 403 || resp.code == 429) {
+                return UpdateCheckResult(UpdateCheckStatus.RATE_LIMITED, null, "Update server rate limit reached. Try again later.")
+            }
+            if (!resp.isSuccessful) {
+                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to check for updates right now.")
+            }
             responseEtag = resp.header("ETag")
-            val body = resp.body ?: return null
-            if (body.contentLength() > MAX_METADATA_BYTES) return null
-            val rawBytes = readStreamBounded(body.byteStream(), MAX_METADATA_BYTES) ?: return null
+            val body = resp.body ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
+            if (body.contentLength() > MAX_METADATA_BYTES) {
+                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
+            }
+            val rawBytes = readStreamBounded(body.byteStream(), MAX_METADATA_BYTES)
+                ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
             JSONObject(String(rawBytes, Charsets.UTF_8))
         }
         if (releaseJson.optBoolean("draft", true) || releaseJson.optBoolean("prerelease", true)) {
-            return null
+            return UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
         }
         val tagName = releaseJson.optString("tag_name", "")
+        if (tagName.isBlank()) {
+            return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
+        }
         if (!isNewerVersion(tagName, currentVersion)) {
             if (!responseEtag.isNullOrBlank()) {
                 prefs.edit()
                     .putString(KEY_ETAG_VERSION, currentVersion)
                     .putString(KEY_ETAG_VALUE, responseEtag)
                     .apply()
+                sessionEtag = responseEtag
             }
             pruneStaleUpdates(null)
-            return null
+            return UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
         }
         val cleanVersion = tagName.removePrefix("v")
         val existing = latestStaged
@@ -514,9 +677,10 @@ class GitHubUpdater(
             if (!responseEtag.isNullOrBlank()) {
                 sessionEtag = responseEtag
             }
-            return existing
+            return UpdateCheckResult(UpdateCheckStatus.AVAILABLE, existing, "Update available.")
         }
-        val assets = releaseJson.optJSONArray("assets") ?: return null
+        val assets = releaseJson.optJSONArray("assets")
+            ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to locate update assets.")
         var apkDownloadUrl: String? = null
         var sumsDownloadUrl: String? = null
         for (i in 0 until assets.length()) {
@@ -530,12 +694,14 @@ class GitHubUpdater(
             }
         }
         if (apkDownloadUrl == null || sumsDownloadUrl == null) {
-            return null
+            return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to locate update assets.")
         }
 
-        val sumsText = downloadSmallText(sumsDownloadUrl) ?: return null
+        val sumsText = downloadSmallText(sumsDownloadUrl)
+            ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to verify update checksums.")
         val sumsMap = parseSha256Sums(sumsText)
-        val expectedSha = sumsMap[assetName] ?: return null
+        val expectedSha = sumsMap[assetName]
+            ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to verify update checksums.")
 
         val updatesDir = updatesDirectory()
         if (!updatesDir.exists()) {
@@ -550,22 +716,22 @@ class GitHubUpdater(
             }
             val computedSha = downloadAndHash(apkDownloadUrl, tempFile) ?: run {
                 tempFile.delete()
-                return null
+                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to download update package.")
             }
             if (!constantTimeEquals(computedSha, expectedSha) || !verifyApkSigningMatchesInstalled(tempFile)) {
                 tempFile.delete()
-                return null
+                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Update verification failed.")
             }
             if (destFile.exists()) {
                 destFile.delete()
             }
             if (!tempFile.renameTo(destFile)) {
                 tempFile.delete()
-                return null
+                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to stage update package.")
             }
             if (!isContainedRegularFile(destFile, updatesDir)) {
                 destFile.delete()
-                return null
+                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to stage update package.")
             }
             pruneStaleUpdates(destFile.name)
         }
@@ -582,12 +748,13 @@ class GitHubUpdater(
             .putString(KEY_STAGED_SHA, expectedSha)
             .apply()
 
-        return StagedUpdateInfo(
+        val staged = StagedUpdateInfo(
             version = cleanVersion,
             apkPath = destFile.canonicalPath,
             sha256 = expectedSha,
             changelog = changelog
         )
+        return UpdateCheckResult(UpdateCheckStatus.AVAILABLE, staged, "Update available.")
     }
 
     private fun openValidatedStream(initialUrl: String): okhttp3.Response? {

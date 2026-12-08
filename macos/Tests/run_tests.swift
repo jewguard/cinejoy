@@ -53,6 +53,31 @@ enum MacTestRunner {
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "http://cinejoy.pk/")), "cinejoy http rejected")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://evil.cinejoy.pk.attacker.com/")), "spoof host rejected")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://user@cinejoy.pk/")), "userinfo rejected")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://@cinejoy.pk/")), "empty userinfo rejected")
+        assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk:8443/")), "non-443 port rejected")
+        assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk:443/watch/1")), "explicit 443 allowed")
+
+        assertTrue(AdBlockerRules.isAllowedMediaURL("https://cdn.example.com/hls/master.m3u8"), "public media URL allowed")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://localhost/video.mp4"), "localhost media rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://127.0.0.1/video.mp4"), "loopback IPv4 rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://10.0.0.1/video.mp4"), "RFC1918 10/8 rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://172.16.5.4/video.mp4"), "RFC1918 172.16/12 rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://192.168.1.1/video.mp4"), "RFC1918 192.168/16 rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://169.254.169.254/latest/meta-data"), "link-local metadata rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[::1]/video.mp4"), "IPv6 loopback rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fe80::1]/video.mp4"), "IPv6 link-local rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fd00::1]/video.mp4"), "IPv6 ULA rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://2130706433/video.mp4"), "decimal loopback rejected")
+        let cleanHdrs = AdBlockerRules.sanitizeMediaHeaders([
+            "referer": "https://cinejoy.pk/",
+            "User-Agent": "CineJoy",
+            "X-Evil-Header": "bad",
+            "Authorization": "Bearer secret",
+            "Accept": "foo\r\nInjected: bar"
+        ])
+        assertEqual(cleanHdrs["Referer"] ?? "", "https://cinejoy.pk/", "Referer allowlisted")
+        assertEqual(cleanHdrs["User-Agent"] ?? "", "CineJoy", "User-Agent allowlisted")
+        assertTrue(cleanHdrs["X-Evil-Header"] == nil && cleanHdrs["Authorization"] == nil && cleanHdrs["Accept"] == nil, "disallowed and CRLF headers dropped")
 
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:blank"), isMainFrame: true), "about:blank allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: true), "about:srcdoc main frame rejected")
@@ -97,6 +122,8 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com:8443/jewguard/cinejoy/releases/latest")!), "non-443 release page rejected")
         assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/../evil")!), "dotdot release page rejected")
         assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest%0a")!), "control char release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/%2e./evil")!), "mixed dotdot release page rejected")
+        assertTrue(!GitHubUpdater.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest%5cevil")!), "encoded backslash release page rejected")
 
         let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cinejoy-mac-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
@@ -221,6 +248,17 @@ enum MacTestRunner {
         assertTrue(docEnd.contains("location.pathname === \"/settings\""), "macOS exact settings route match present")
         assertTrue(!docEnd.contains("location.pathname.indexOf(\"/settings\")"), "macOS settings prefix match removed")
         assertTrue(docEnd.contains("ev.key === \"cinejoy_auto_update\""), "macOS auto update storage listener present")
+        assertTrue(docEnd.contains("Update now?"), "macOS compact update label present")
+        assertTrue(docEnd.contains("Hide"), "macOS compact Hide button present")
+        assertTrue(docEnd.contains("Show Popups in Video"), "macOS video popup setting row present")
+        assertTrue(docEnd.contains("Check for Updates"), "macOS manual update check button present")
+        assertTrue(docEnd.contains("Restart?"), "macOS settings restart button present")
+        assertTrue(docEnd.contains("Show fixes"), "macOS collapsible fixes toggle present")
+        assertTrue(docEnd.contains("cinejoy_update_video_popups"), "macOS video popups storage key present")
+        assertTrue(docEnd.contains("checkForUpdatesNow"), "macOS manual update check bridge message present")
+        assertTrue(docEnd.contains("__cinejoyUpdateCheckResult"), "macOS update check result handler present")
+        assertTrue(docEnd.contains("retryAfterSeconds"), "macOS retryAfterSeconds UI handling present")
+        assertTrue(docEnd.contains("data-cinejoy-update-styles"), "macOS update stylesheet marker present")
         assertTrue(!docEnd.contains("location.pathname !== \"/\""), "macOS update banner not restricted to home route")
 
         let tmpFile = tmpRoot.appendingPathComponent("payload.bin")
@@ -253,6 +291,29 @@ enum MacTestRunner {
         assertTrue(xssJson.contains("\\u2028") && xssJson.contains("\\u2029"), "macOS banner JSON escapes U+2028 and U+2029")
         assertTrue(!xssJson.contains("<") && !xssJson.contains(">") && !xssJson.contains("&"), "macOS banner JSON contains no raw < > &")
         assertTrue(!xssJson.contains("\u{2028}") && !xssJson.contains("\u{2029}"), "macOS banner JSON contains no raw line/paragraph separators")
+        let manualRes = MacUpdateCheckResult(
+            status: .error,
+            currentVersion: "1.0.9",
+            staged: nil,
+            message: "<img src=x>&\u{2028}err"
+        )
+        let resJson = manualRes.toResultJSON() ?? ""
+        assertTrue(resJson.contains("\\u003cimg") && resJson.contains("\\u0026") && resJson.contains("\\u2028"), "macOS update result JSON escaped")
+        assertTrue(!resJson.contains("<") && !resJson.contains(">") && !resJson.contains("&"), "macOS update result JSON contains no raw < > &")
+        assertEqual(GitHubUpdater.classifyHTTPMetadataStatus(403), .rateLimited, "403 HTTP status classifies as rateLimited")
+        assertEqual(GitHubUpdater.classifyHTTPMetadataStatus(429), .rateLimited, "429 HTTP status classifies as rateLimited")
+        assertEqual(GitHubUpdater.classifyHTTPMetadataStatus(304), .upToDate, "304 HTTP status classifies as upToDate")
+        assertTrue(GitHubUpdater.classifyHTTPMetadataStatus(200) == nil, "200 HTTP status continues metadata parsing")
+        let limitedRes = MacUpdateCheckResult(
+            status: .rateLimited,
+            currentVersion: "1.0.9",
+            staged: nil,
+            message: "Please wait before checking again.",
+            retryAfterSeconds: 8.2
+        )
+        let limitedJson = limitedRes.toResultJSON() ?? ""
+        assertTrue(limitedJson.contains("\"status\":\"rate_limited\""), "macOS rate_limited status serialized")
+        assertTrue(limitedJson.contains("\"retryAfterSeconds\":9"), "macOS rate_limited retryAfterSeconds ceiled")
 
         let cl = GitHubUpdater.parseShortChangelog("### Added\n- Native macOS arm64 app\n### Fixed\n- Turnstile signup\n### Removed\n- Fullscreen toggle\n")
         assertEqual(cl.added, ["Native macOS arm64 app"], "changelog added")

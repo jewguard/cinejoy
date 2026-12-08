@@ -21,6 +21,25 @@ namespace cinejoy::updater {
 inline constexpr uint32_t kUpdateInitialCheckDelayMs = 4500u;
 inline constexpr uint32_t kUpdateCheckIntervalSeconds = 20u * 60u;
 inline constexpr uint32_t kUpdateCheckIntervalMs = kUpdateCheckIntervalSeconds * 1000u;
+inline constexpr uint32_t kManualUpdateCheckCooldownMs = 12000u;
+
+enum class UpdateCheckStatus {
+    Available,
+    UpToDate,
+    RateLimited,
+    Error
+};
+
+inline const char* updateCheckStatusToString(UpdateCheckStatus st) {
+    switch (st) {
+        case UpdateCheckStatus::Available: return "available";
+        case UpdateCheckStatus::UpToDate: return "up_to_date";
+        case UpdateCheckStatus::RateLimited: return "rate_limited";
+        case UpdateCheckStatus::Error:
+        default:
+            return "error";
+    }
+}
 
 struct SemVer {
     int major = 0;
@@ -192,6 +211,29 @@ inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
         parts.host == "release-assets.githubusercontent.com";
 }
 
+inline int hexDigitValue(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    return -1;
+}
+
+inline bool containsDisallowedPercentEncoding(std::string_view raw) {
+    for (size_t i = 0; i + 2 < raw.size(); i++) {
+        if (raw[i] == '%') {
+            int hi = hexDigitValue(raw[i + 1]);
+            int lo = hexDigitValue(raw[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                int byte = (hi << 4) | lo;
+                if (byte <= 0x20 || byte == 0x7F || byte == 0x5C) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 inline bool isAllowedReleasePageUrl(std::string_view rawUrl) {
     if (rawUrl.empty()) {
         return false;
@@ -206,7 +248,10 @@ inline bool isAllowedReleasePageUrl(std::string_view rawUrl) {
     }
     std::string lowerRaw = adblock::toLowerAscii(rawUrl);
     if (lowerRaw.find("%2e%2e") != std::string::npos ||
-        lowerRaw.find("%5c") != std::string::npos) {
+        lowerRaw.find("%2e.") != std::string::npos ||
+        lowerRaw.find(".%2e") != std::string::npos ||
+        lowerRaw.find("%5c") != std::string::npos ||
+        containsDisallowedPercentEncoding(rawUrl)) {
         return false;
     }
     if (rawUrl.rfind("https://github.com/jewguard/cinejoy/releases/", 0) != 0) {
@@ -415,6 +460,29 @@ inline std::string escapeJsonString(std::string_view input) {
                 break;
         }
     }
+    return out;
+}
+
+inline std::string buildUpdateCheckResultJson(
+    UpdateCheckStatus status,
+    std::string_view message,
+    std::string_view bannerJson = {},
+    uint32_t retryAfterSeconds = 0u
+) {
+    std::string out = "{\"status\":\"";
+    out += updateCheckStatusToString(status);
+    out += "\",\"message\":\"";
+    out += escapeJsonString(message);
+    out += "\"";
+    if (retryAfterSeconds > 0u) {
+        out += ",\"retryAfterSeconds\":";
+        out += std::to_string(retryAfterSeconds);
+    }
+    if (!bannerJson.empty()) {
+        out += ",\"banner\":";
+        out += bannerJson;
+    }
+    out += "}";
     return out;
 }
 

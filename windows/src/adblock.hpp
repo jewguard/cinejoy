@@ -128,6 +128,9 @@ inline bool isCineJoyHttpsUrl(std::string_view rawUrl) {
     if (!parseUrlParts(rawUrl, parts) || parts.hasUserInfo) {
         return false;
     }
+    if (parts.port != -1 && parts.port != 443) {
+        return false;
+    }
     return parts.scheme == "https" && isCineJoyHost(parts.host);
 }
 

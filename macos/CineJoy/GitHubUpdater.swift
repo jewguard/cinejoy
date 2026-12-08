@@ -35,6 +35,62 @@ struct MacStagedUpdate {
     }
 }
 
+enum MacUpdateCheckStatus: String {
+    case available = "available"
+    case upToDate = "up_to_date"
+    case rateLimited = "rate_limited"
+    case error = "error"
+}
+
+struct MacUpdateCheckResult {
+    let status: MacUpdateCheckStatus
+    let currentVersion: String
+    let staged: MacStagedUpdate?
+    let message: String?
+    let retryAfterSeconds: TimeInterval?
+
+    init(
+        status: MacUpdateCheckStatus,
+        currentVersion: String,
+        staged: MacStagedUpdate?,
+        message: String?,
+        retryAfterSeconds: TimeInterval? = nil
+    ) {
+        self.status = status
+        self.currentVersion = currentVersion
+        self.staged = staged
+        self.message = message
+        self.retryAfterSeconds = retryAfterSeconds
+    }
+
+    func toResultJSON() -> String? {
+        var obj: [String: Any] = [
+            "status": status.rawValue,
+            "currentVersion": currentVersion
+        ]
+        if let message = message, !message.isEmpty {
+            obj["message"] = message
+        }
+        if let retry = retryAfterSeconds, retry > 0 {
+            obj["retryAfterSeconds"] = Int(ceil(retry))
+        }
+        if let staged = staged {
+            obj["payload"] = [
+                "version": staged.version,
+                "mode": staged.canApplyInPlace ? "apply" : "download",
+                "added": staged.changelog.added,
+                "fixed": staged.changelog.fixed,
+                "removed": staged.changelog.removed
+            ] as [String: Any]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+              let raw = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return GitHubUpdater.escapeJSONForJS(raw)
+    }
+}
+
 private struct MacFetchResult {
     let statusCode: Int
     let data: Data?
@@ -53,10 +109,13 @@ private protocol UpdaterTaskHandler: AnyObject {
 private final class MacDataTaskHandler: UpdaterTaskHandler {
     private let maxBytes: Int
     private let allowAPIHost: Bool
+    private let stateLock = NSLock()
     private var buffer = Data()
     private var statusCode = 0
     private var responseEtag: String?
     private var failed = false
+    private var cancelledForTerminalStatus = false
+    private var completed = false
     private let sem = DispatchSemaphore(value: 0)
 
     init(maxBytes: Int, allowAPIHost: Bool) {
@@ -66,11 +125,13 @@ private final class MacDataTaskHandler: UpdaterTaskHandler {
 
     func waitForResult() -> MacFetchResult? {
         sem.wait()
+        stateLock.lock()
+        defer { stateLock.unlock() }
         if failed {
             return nil
         }
-        if statusCode == 304 {
-            return MacFetchResult(statusCode: 304, data: nil, etag: responseEtag)
+        if statusCode == 304 || statusCode == 403 || statusCode == 429 {
+            return MacFetchResult(statusCode: statusCode, data: nil, etag: responseEtag)
         }
         if statusCode != 200 || buffer.isEmpty {
             return nil
@@ -82,26 +143,18 @@ private final class MacDataTaskHandler: UpdaterTaskHandler {
         if let url = newRequest.url, GitHubUpdater.isAllowedDownloadURL(url) {
             completion(newRequest)
         } else {
+            stateLock.lock()
             failed = true
+            stateLock.unlock()
             completion(nil)
         }
     }
 
     func handleResponse(_ response: URLResponse, completion: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse else {
+            stateLock.lock()
             failed = true
-            completion(.cancel)
-            return
-        }
-        statusCode = http.statusCode
-        responseEtag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if http.statusCode == 304 {
-            completion(.allow)
-            return
-        }
-        guard http.statusCode == 200,
-              response.expectedContentLength <= Int64(maxBytes) else {
-            failed = true
+            stateLock.unlock()
             completion(.cancel)
             return
         }
@@ -111,30 +164,74 @@ private final class MacDataTaskHandler: UpdaterTaskHandler {
                 (allowAPIHost && url.user == nil && url.password == nil && portOk &&
                  url.scheme?.lowercased() == "https" && url.host?.lowercased() == "api.github.com")
             if !validHost {
+                stateLock.lock()
                 failed = true
+                stateLock.unlock()
                 completion(.cancel)
                 return
             }
         }
+        let code = http.statusCode
+        let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code == 304 {
+            stateLock.lock()
+            statusCode = code
+            responseEtag = etag
+            stateLock.unlock()
+            completion(.allow)
+            return
+        }
+        if code == 403 || code == 429 {
+            stateLock.lock()
+            statusCode = code
+            responseEtag = etag
+            cancelledForTerminalStatus = true
+            stateLock.unlock()
+            completion(.cancel)
+            return
+        }
+        guard code == 200,
+              response.expectedContentLength <= Int64(maxBytes) else {
+            stateLock.lock()
+            statusCode = code
+            failed = true
+            stateLock.unlock()
+            completion(.cancel)
+            return
+        }
+        stateLock.lock()
+        statusCode = code
+        responseEtag = etag
+        stateLock.unlock()
         completion(.allow)
     }
 
     func handleData(_ data: Data, task: URLSessionDataTask) {
+        stateLock.lock()
         if buffer.count + data.count > maxBytes {
             failed = true
+            stateLock.unlock()
             task.cancel()
             return
         }
         buffer.append(data)
+        stateLock.unlock()
     }
 
     func handleDownloadWrite(totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64, task: URLSessionDownloadTask) {}
     func handleDownloadFinish(location: URL, response: URLResponse?) {}
 
     func handleComplete(error: Error?) {
-        if error != nil {
+        stateLock.lock()
+        if completed {
+            stateLock.unlock()
+            return
+        }
+        completed = true
+        if error != nil && !cancelledForTerminalStatus {
             failed = true
         }
+        stateLock.unlock()
         sem.signal()
     }
 }
@@ -142,7 +239,9 @@ private final class MacDataTaskHandler: UpdaterTaskHandler {
 private final class MacDownloadTaskHandler: UpdaterTaskHandler {
     private let maxBytes: Int64
     private let destination: URL
+    private let stateLock = NSLock()
     private var succeeded = false
+    private var completed = false
     private let sem = DispatchSemaphore(value: 0)
 
     init(maxBytes: Int64, destination: URL) {
@@ -152,6 +251,8 @@ private final class MacDownloadTaskHandler: UpdaterTaskHandler {
 
     func waitForSuccess() -> Bool {
         sem.wait()
+        stateLock.lock()
+        defer { stateLock.unlock() }
         return succeeded
     }
 
@@ -188,15 +289,24 @@ private final class MacDownloadTaskHandler: UpdaterTaskHandler {
            sizeNum.int64Value <= maxBytes {
             try? FileManager.default.removeItem(at: destination)
             if (try? FileManager.default.moveItem(at: location, to: destination)) != nil {
+                stateLock.lock()
                 succeeded = true
+                stateLock.unlock()
             }
         }
     }
 
     func handleComplete(error: Error?) {
+        stateLock.lock()
+        if completed {
+            stateLock.unlock()
+            return
+        }
+        completed = true
         if error != nil {
             succeeded = false
         }
+        stateLock.unlock()
         sem.signal()
     }
 }
@@ -223,11 +333,11 @@ private final class UpdaterSessionCoordinator: NSObject, URLSessionDataDelegate,
         handlers.removeAll()
         let shouldInvalidateSession = sessionInitialized
         lock.unlock()
-        for handler in activeHandlers {
-            handler.handleComplete(error: URLError(.cancelled))
-        }
         if shouldInvalidateSession {
             session.invalidateAndCancel()
+        }
+        for handler in activeHandlers {
+            handler.handleComplete(error: URLError(.cancelled))
         }
     }
 
@@ -336,6 +446,7 @@ final class GitHubUpdater {
     static let checksumsAssetName = "SHA256SUMS.txt"
     static let initialCheckDelaySeconds: TimeInterval = 4.5
     static let periodicCheckIntervalSeconds: TimeInterval = 20.0 * 60.0
+    static let manualCheckCooldownSeconds: TimeInterval = 12.0
     static let maxMetadataBytes = 1024 * 1024
     static let maxDownloadBytes: Int64 = 200 * 1024 * 1024
     static let allowedDownloadHosts: Set<String> = [
@@ -351,6 +462,8 @@ final class GitHubUpdater {
     private let sessionCoordinator = UpdaterSessionCoordinator()
     private let checkLock = NSLock()
     private var isChecking = false
+    private var lastLiveManualCheckTime: TimeInterval = 0
+    private var pendingCompletions: [(Bool, (MacUpdateCheckResult) -> Void)] = []
     private var _stagedUpdate: MacStagedUpdate?
     private var sessionEtag: String?
     private var _isDeferredApplyArmed = false
@@ -574,8 +687,13 @@ final class GitHubUpdater {
 
     static func isAllowedReleasePageURL(_ url: URL) -> Bool {
         let abs = url.absoluteString
+        let lowerAbs = abs.lowercased()
         guard abs.hasPrefix("https://github.com/jewguard/cinejoy/releases/"),
               !abs.contains(".."),
+              !lowerAbs.contains("%2e%2e"),
+              !lowerAbs.contains("%2e."),
+              !lowerAbs.contains(".%2e"),
+              !lowerAbs.contains("%5c"),
               url.user == nil,
               url.password == nil,
               url.scheme?.lowercased() == "https",
@@ -584,6 +702,29 @@ final class GitHubUpdater {
         }
         if let port = url.port, port != 443 {
             return false
+        }
+        let absBytes = Array(lowerAbs.utf8)
+        var bi = 0
+        while bi + 2 < absBytes.count {
+            if absBytes[bi] == 0x25 {
+                let h1 = absBytes[bi + 1]
+                let h2 = absBytes[bi + 2]
+                let val: Int?
+                func hexVal(_ c: UInt8) -> Int? {
+                    if c >= 48 && c <= 57 { return Int(c - 48) }
+                    if c >= 97 && c <= 102 { return Int(c - 87) }
+                    return nil
+                }
+                if let n1 = hexVal(h1), let n2 = hexVal(h2) {
+                    val = (n1 << 4) | n2
+                } else {
+                    val = nil
+                }
+                if let byteVal = val, (byteVal <= 0x20 || byteVal == 0x7F) {
+                    return false
+                }
+            }
+            bi += 1
         }
         for scalar in abs.unicodeScalars {
             if scalar.value <= 0x20 || scalar.value == 0x7F || scalar == "\\" {
@@ -726,30 +867,109 @@ final class GitHubUpdater {
         checkLock.unlock()
     }
 
+    static func classifyHTTPMetadataStatus(_ statusCode: Int) -> MacUpdateCheckStatus? {
+        switch statusCode {
+        case 304:
+            return .upToDate
+        case 403, 429:
+            return .rateLimited
+        case 200:
+            return nil
+        default:
+            return .error
+        }
+    }
+
     func checkForUpdate(completion: @escaping (MacStagedUpdate?) -> Void) {
+        checkForUpdateDetailed(manual: false) { result in
+            completion(result.status == .available ? result.staged : nil)
+        }
+    }
+
+    func checkForUpdateDetailed(manual: Bool, completion: @escaping (MacUpdateCheckResult) -> Void) {
         checkLock.lock()
-        if isChecking || hasLaunchedUpdater {
+        if hasLaunchedUpdater {
+            checkLock.unlock()
+            let res = MacUpdateCheckResult(
+                status: .error,
+                currentVersion: currentVersion,
+                staged: nil,
+                message: "CineJoy is restarting to install an update."
+            )
+            DispatchQueue.main.async {
+                completion(res)
+            }
+            return
+        }
+        if isChecking {
+            pendingCompletions.append((manual, completion))
             checkLock.unlock()
             return
         }
+        let now = Date().timeIntervalSinceReferenceDate
+        if manual && lastLiveManualCheckTime > 0 && (now - lastLiveManualCheckTime) < Self.manualCheckCooldownSeconds {
+            let remaining = Self.manualCheckCooldownSeconds - (now - lastLiveManualCheckTime)
+            let cached = _stagedUpdate
+            checkLock.unlock()
+            let res: MacUpdateCheckResult
+            if let cached = cached, Self.isNewerVersion(tag: "v" + cached.version, currentVersion: currentVersion) {
+                res = MacUpdateCheckResult(
+                    status: .available,
+                    currentVersion: currentVersion,
+                    staged: cached,
+                    message: nil
+                )
+            } else {
+                res = MacUpdateCheckResult(
+                    status: .rateLimited,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Please wait a moment before checking again.",
+                    retryAfterSeconds: remaining
+                )
+            }
+            DispatchQueue.main.async {
+                completion(res)
+            }
+            return
+        }
+        if manual {
+            lastLiveManualCheckTime = now
+        }
         isChecking = true
-        let alreadyStagedVersion = _stagedUpdate?.version
+        let alreadyStaged = _stagedUpdate
+        pendingCompletions.append((manual, completion))
         checkLock.unlock()
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
-            let result = self.fetchAndStageLatest(alreadyStagedVersion: alreadyStagedVersion)
+            let fetchOutcome = self.fetchAndStageLatestDetailed(alreadyStaged: alreadyStaged, manual: manual)
+            let detailed = fetchOutcome.result
             self.checkLock.lock()
             self.isChecking = false
-            if let newStaged = result {
+            if detailed.status == .available, let newStaged = detailed.staged {
                 self._stagedUpdate = newStaged
                 if !newStaged.canApplyInPlace {
                     self._isDeferredApplyArmed = false
                 }
             }
+            let finalStaged = self._stagedUpdate
+            let callbacks = self.pendingCompletions
+            self.pendingCompletions.removeAll()
             self.checkLock.unlock()
             DispatchQueue.main.async {
-                completion(result)
+                for (reqManual, cb) in callbacks {
+                    if fetchOutcome.wasNotModified && reqManual,
+                       let cached = finalStaged,
+                       Self.isNewerVersion(tag: "v" + cached.version, currentVersion: self.currentVersion) {
+                        cb(MacUpdateCheckResult(status: .available, currentVersion: self.currentVersion, staged: cached, message: nil))
+                    } else if detailed.status == .available && detailed.staged == nil,
+                              let cached = finalStaged {
+                        cb(MacUpdateCheckResult(status: .available, currentVersion: self.currentVersion, staged: cached, message: detailed.message))
+                    } else {
+                        cb(detailed)
+                    }
+                }
             }
         }
     }
@@ -857,7 +1077,10 @@ final class GitHubUpdater {
         checkLock.unlock()
     }
 
-    private func fetchAndStageLatest(alreadyStagedVersion: String?) -> MacStagedUpdate? {
+    private func fetchAndStageLatestDetailed(
+        alreadyStaged: MacStagedUpdate?,
+        manual: Bool
+    ) -> (result: MacUpdateCheckResult, wasNotModified: Bool) {
         let updatesRoot = updatesRootOverride ?? Self.updatesRootURL()
         var req = URLRequest(url: Self.latestReleaseAPIURL)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -865,7 +1088,7 @@ final class GitHubUpdater {
         checkLock.lock()
         let memEtag = sessionEtag
         checkLock.unlock()
-        if let activeEtag = memEtag ?? Self.readStoredEtag(updatesRoot: updatesRoot, currentVersion: currentVersion) {
+        if !manual, let activeEtag = memEtag ?? Self.readStoredEtag(updatesRoot: updatesRoot, currentVersion: currentVersion) {
             req.setValue(activeEtag, forHTTPHeaderField: "If-None-Match")
         }
 
@@ -874,32 +1097,114 @@ final class GitHubUpdater {
             maxBytes: Self.maxMetadataBytes,
             allowAPIHost: true
         ) else {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Could not reach GitHub releases. Check your connection."
+                ),
+                false
+            )
         }
-        if metaResult.statusCode == 304 {
-            return nil
+        if let classified = Self.classifyHTTPMetadataStatus(metaResult.statusCode) {
+            if classified == .rateLimited {
+                return (
+                    MacUpdateCheckResult(
+                        status: .rateLimited,
+                        currentVersion: currentVersion,
+                        staged: nil,
+                        message: "Update server rate limit reached. Try again later."
+                    ),
+                    false
+                )
+            }
+            if classified == .upToDate {
+                if manual, let cached = alreadyStaged, Self.isNewerVersion(tag: "v" + cached.version, currentVersion: currentVersion) {
+                    return (MacUpdateCheckResult(status: .available, currentVersion: currentVersion, staged: cached, message: nil), true)
+                }
+                return (MacUpdateCheckResult(status: .upToDate, currentVersion: currentVersion, staged: nil, message: nil), true)
+            }
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Could not reach GitHub releases. Check your connection."
+                ),
+                false
+            )
         }
         guard let data = metaResult.data,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Unable to read release information."
+                ),
+                false
+            )
         }
         if (json["draft"] as? Bool) == true || (json["prerelease"] as? Bool) == true {
-            return nil
+            return (MacUpdateCheckResult(status: .upToDate, currentVersion: currentVersion, staged: nil, message: nil), false)
         }
         guard let tagName = json["tag_name"] as? String else {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Release version tag is missing."
+                ),
+                false
+            )
         }
         if !Self.isNewerVersion(tag: tagName, currentVersion: currentVersion) {
             Self.writeStoredEtag(updatesRoot: updatesRoot, currentVersion: currentVersion, etag: metaResult.etag)
             setSessionEtag(metaResult.etag)
-            return nil
-        }
-        guard Self.shouldStageUpdate(tag: tagName, currentVersion: currentVersion, alreadyStagedVersion: alreadyStagedVersion),
-              let assets = json["assets"] as? [[String: Any]] else {
-            setSessionEtag(metaResult.etag)
-            return nil
+            return (MacUpdateCheckResult(status: .upToDate, currentVersion: currentVersion, staged: nil, message: nil), false)
         }
         let cleanVersion = String(tagName.dropFirst())
+        if let existing = alreadyStaged, existing.version == cleanVersion {
+            setSessionEtag(metaResult.etag)
+            if !existing.canApplyInPlace {
+                return (
+                    MacUpdateCheckResult(
+                        status: .available,
+                        currentVersion: currentVersion,
+                        staged: existing,
+                        message: nil
+                    ),
+                    false
+                )
+            }
+            if let root = updatesRoot,
+               let stagedApp = existing.stagedAppURL,
+               let stagedBinary = existing.stagedBinaryURL,
+               let expectedSha = existing.stagedBinarySha256,
+               !Self.isSymbolicLink(at: stagedApp),
+               !Self.isSymbolicLink(at: stagedBinary),
+               Self.isPathStrictlyInside(stagedApp, rootURL: root),
+               let liveSha = Self.sha256Hex(fileURL: stagedBinary),
+               Self.constantTimeEquals(liveSha, expectedSha) {
+                return (
+                    MacUpdateCheckResult(
+                        status: .available,
+                        currentVersion: currentVersion,
+                        staged: existing,
+                        message: nil
+                    ),
+                    false
+                )
+            }
+        }
+        guard Self.shouldStageUpdate(tag: tagName, currentVersion: currentVersion, alreadyStagedVersion: manual ? nil : alreadyStaged?.version),
+              let assets = json["assets"] as? [[String: Any]] else {
+            setSessionEtag(metaResult.etag)
+            return (MacUpdateCheckResult(status: .upToDate, currentVersion: currentVersion, staged: nil, message: nil), false)
+        }
         let releaseURL = URL(string: "https://github.com/jewguard/cinejoy/releases/tag/\(tagName)")
             ?? Self.fallbackReleasesPageURL
         let changelog = Self.parseShortChangelog((json["body"] as? String) ?? "")
@@ -907,7 +1212,7 @@ final class GitHubUpdater {
         let currentBundle = (targetBundleOverride ?? Bundle.main.bundleURL).standardizedFileURL
         if !Self.isTargetBundleWritable(currentBundle) {
             setSessionEtag(metaResult.etag)
-            return MacStagedUpdate(
+            let dlStaged = MacStagedUpdate(
                 version: cleanVersion,
                 canApplyInPlace: false,
                 releaseURL: releaseURL,
@@ -917,6 +1222,7 @@ final class GitHubUpdater {
                 stagedBinarySha256: nil,
                 changelog: changelog
             )
+            return (MacUpdateCheckResult(status: .available, currentVersion: currentVersion, staged: dlStaged, message: nil), false)
         }
 
         var zipURL: URL?
@@ -935,7 +1241,15 @@ final class GitHubUpdater {
             }
         }
         guard let assetDownloadURL = zipURL, let checksumsDownloadURL = sumsURL else {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Release assets are incomplete."
+                ),
+                false
+            )
         }
 
         var sumsReq = URLRequest(url: checksumsDownloadURL)
@@ -948,11 +1262,27 @@ final class GitHubUpdater {
               let sumsData = sumsResult.data,
               let sumsText = String(data: sumsData, encoding: .utf8),
               let expectedSha = Self.parseSha256Sums(sumsText)[Self.assetName] else {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Unable to verify release checksums."
+                ),
+                false
+            )
         }
 
         guard let resolvedUpdatesRoot = updatesRoot else {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Updates directory unavailable."
+                ),
+                false
+            )
         }
         let stageRoot = resolvedUpdatesRoot.appendingPathComponent(cleanVersion, isDirectory: true)
         let zipDest = stageRoot.appendingPathComponent(Self.assetName)
@@ -979,12 +1309,28 @@ final class GitHubUpdater {
                 destination: zipDest
             ) else {
                 try? fm.removeItem(at: zipDest)
-                return nil
+                return (
+                    MacUpdateCheckResult(
+                        status: .error,
+                        currentVersion: currentVersion,
+                        staged: nil,
+                        message: "Failed to download the update package."
+                    ),
+                    false
+                )
             }
             guard let actualSha = Self.sha256Hex(fileURL: zipDest),
                   Self.constantTimeEquals(actualSha, expectedSha) else {
                 try? fm.removeItem(at: zipDest)
-                return nil
+                return (
+                    MacUpdateCheckResult(
+                        status: .error,
+                        currentVersion: currentVersion,
+                        staged: nil,
+                        message: "Update package verification failed."
+                    ),
+                    false
+                )
             }
         }
 
@@ -998,10 +1344,26 @@ final class GitHubUpdater {
             try ditto.run()
             ditto.waitUntilExit()
             guard ditto.terminationStatus == 0 else {
-                return nil
+                return (
+                    MacUpdateCheckResult(
+                        status: .error,
+                        currentVersion: currentVersion,
+                        staged: nil,
+                        message: "Failed to extract update package."
+                    ),
+                    false
+                )
             }
         } catch {
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Failed to extract update package."
+                ),
+                false
+            )
         }
 
         let stagedApp = extractDir.appendingPathComponent(Self.expectedAppName, isDirectory: true)
@@ -1017,14 +1379,22 @@ final class GitHubUpdater {
               fm.isExecutableFile(atPath: stagedBinary.path),
               let binarySha = Self.sha256Hex(fileURL: stagedBinary) else {
             try? fm.removeItem(at: extractDir)
-            return nil
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Update bundle validation failed."
+                ),
+                false
+            )
         }
 
         Self.clearQuarantineRecursively(at: stagedApp)
         Self.pruneStaleVersions(in: resolvedUpdatesRoot, keepVersion: cleanVersion)
         setSessionEtag(metaResult.etag)
 
-        return MacStagedUpdate(
+        let staged = MacStagedUpdate(
             version: cleanVersion,
             canApplyInPlace: true,
             releaseURL: releaseURL,
@@ -1034,6 +1404,7 @@ final class GitHubUpdater {
             stagedBinarySha256: binarySha,
             changelog: changelog
         )
+        return (MacUpdateCheckResult(status: .available, currentVersion: currentVersion, staged: staged, message: nil), false)
     }
 
     private static func relaunchBundleViaOpen(_ targetURL: URL) {
@@ -1142,10 +1513,17 @@ final class GitHubUpdater {
         var exitCode: Int32 = 0
 
         do {
+            guard !isSymbolicLink(at: stagingURL), !isSymbolicLink(at: backupURL) else {
+                return 2
+            }
             try? fm.removeItem(at: stagingURL)
             try? fm.removeItem(at: backupURL)
             try fm.copyItem(at: sourceURL, to: stagingURL)
-            _ = removexattr(stagingURL.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+            guard !isSymbolicLink(at: stagingURL) else {
+                try? fm.removeItem(at: stagingURL)
+                return 2
+            }
+            clearQuarantineRecursively(at: stagingURL)
 
             if fm.fileExists(atPath: targetURL.path) {
                 try fm.moveItem(at: targetURL, to: backupURL)

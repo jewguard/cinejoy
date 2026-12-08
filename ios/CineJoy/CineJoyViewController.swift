@@ -449,6 +449,22 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         case "dismissUpdateBanner":
             pendingUpdateBannerJSON = nil
             updateNotifier.dismissCurrentNotice()
+        case "checkForUpdatesNow":
+            updateNotifier.checkForUpdateDetailed(manual: true) { [weak self] result in
+                guard let self = self else { return }
+                if result.status == .available, let json = result.notice?.toBannerJSON() {
+                    self.pendingUpdateBannerJSON = json
+                    self.pushUpdateBannerIfReady()
+                }
+                guard AdBlockerRules.isCineJoyHttpsURL(self.webView?.url),
+                      let resultJSON = result.toResultJSON() else {
+                    return
+                }
+                self.webView.evaluateJavaScript(
+                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJSON)); }",
+                    completionHandler: nil
+                )
+            }
         case "setAutoUpdateEnabled":
             if let enabled = dict["enabled"] as? Bool {
                 UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
@@ -465,7 +481,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                   AdBlockerRules.isAllowedMediaURL(streamUrl) else {
                 return
             }
-            let headers = (dict["headers"] as? [String: String]) ?? [:]
+            let rawHeaders = (dict["headers"] as? [String: String]) ?? [:]
+            let headers = AdBlockerRules.sanitizeMediaHeaders(rawHeaders)
             let startPos = (dict["startPositionSeconds"] as? Double) ?? 0
             nativePlayerController.open(urlString: streamUrl, headers: headers, startPositionSeconds: startPos)
         default:

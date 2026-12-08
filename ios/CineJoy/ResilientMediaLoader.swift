@@ -83,7 +83,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     }
 
     init(customHeaders: [String: String] = [:]) {
-        self.customHeaders = customHeaders
+        self.customHeaders = AdBlockerRules.sanitizeMediaHeaders(customHeaders)
         let opQueue = OperationQueue()
         opQueue.maxConcurrentOperationCount = 1
         opQueue.underlyingQueue = workQueue
@@ -207,6 +207,39 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         task.resume()
     }
 
+    static func sanitizedRedirectRequest(
+        from originalURL: URL?,
+        to newRequest: URLRequest,
+        customHeaderKeys: [String]
+    ) -> URLRequest? {
+        guard let newURL = newRequest.url,
+              AdBlockerRules.isAllowedMediaURL(newURL.absoluteString) else {
+            return nil
+        }
+        let sameOrigin: Bool
+        if let orig = originalURL,
+           orig.scheme?.lowercased() == newURL.scheme?.lowercased(),
+           orig.host?.lowercased() == newURL.host?.lowercased(),
+           (orig.port ?? 443) == (newURL.port ?? 443) {
+            sameOrigin = true
+        } else {
+            sameOrigin = false
+        }
+        if sameOrigin {
+            return newRequest
+        }
+        var stripped = newRequest
+        let lowerBlocked = Set(customHeaderKeys.map { $0.lowercased() } + ["authorization", "cookie"])
+        if let fields = stripped.allHTTPHeaderFields {
+            for fieldKey in fields.keys {
+                if lowerBlocked.contains(fieldKey.lowercased()) {
+                    stripped.setValue(nil, forHTTPHeaderField: fieldKey)
+                }
+            }
+        }
+        return stripped
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -215,12 +248,15 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         guard !isInvalidated,
-              let url = request.url,
-              AdBlockerRules.isAllowedMediaURL(url.absoluteString) else {
+              let sanitized = Self.sanitizedRedirectRequest(
+                  from: response.url ?? task.originalRequest?.url,
+                  to: request,
+                  customHeaderKeys: Array(customHeaders.keys)
+              ) else {
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        completionHandler(sanitized)
     }
 
     func urlSession(

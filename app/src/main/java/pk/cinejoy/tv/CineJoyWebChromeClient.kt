@@ -6,11 +6,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.http.SslError
+import android.os.Build
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -138,6 +141,13 @@ class CineJoyWebChromeClient(
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            @Suppress("DEPRECATION")
+            settings.allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            settings.allowUniversalAccessFromFileURLs = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                settings.safeBrowsingEnabled = true
+            }
             settings.setSupportMultipleWindows(false)
             settings.javaScriptCanOpenWindowsAutomatically = false
         }
@@ -193,7 +203,9 @@ class CineJoyWebChromeClient(
                 error: SslError?
             ) {
                 handler?.cancel()
-                dismissPopup()
+                if (CineJoyWebViewClient.shouldReportSslErrorAsFatal(error?.url, popup?.url)) {
+                    dismissPopup()
+                }
             }
 
             override fun onRenderProcessGone(
@@ -213,6 +225,20 @@ class CineJoyWebChromeClient(
         popupWebView.webChromeClient = object : WebChromeClient() {
             override fun onCloseWindow(window: WebView?) {
                 dismissPopup()
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                try {
+                    request?.deny()
+                } catch (_: Throwable) {
+                }
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, false, false)
             }
         }
 
@@ -266,6 +292,32 @@ class CineJoyWebChromeClient(
             popup.destroy()
         } catch (_: Throwable) {
         }
+    }
+
+    override fun onPermissionRequest(request: PermissionRequest?) {
+        if (request == null) {
+            return
+        }
+        val originUrl = request.origin?.toString()
+        val wantsProtectedMedia = request.resources?.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID) == true
+        if (wantsProtectedMedia && AdBlockerFilter.isAllowedNavigationUrl(originUrl, isMainFrame = false)) {
+            try {
+                request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            request.deny()
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onGeolocationPermissionsShowPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?
+    ) {
+        callback?.invoke(origin, false, false)
     }
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {

@@ -198,6 +198,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun checkForUpdatesNow(token: String?) {
+            runIfTrustedOrigin(token) {
+                if (isWebViewDestroyed || !::updater.isInitialized) {
+                    return@runIfTrustedOrigin
+                }
+                updater.checkForUpdateDetailedAsync(manual = true) { result ->
+                    if (isWebViewDestroyed) {
+                        return@checkForUpdateDetailedAsync
+                    }
+                    if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
+                        pendingUpdateBannerJson = result.staged.toBannerJson()
+                        pushUpdateBannerIfReady()
+                    }
+                    if (!::cinejoyWebView.isInitialized) {
+                        return@checkForUpdateDetailedAsync
+                    }
+                    val currentUrl = cinejoyWebView.url ?: return@checkForUpdateDetailedAsync
+                    if (!AdBlockerFilter.isCineJoyHttpsUrl(currentUrl)) {
+                        return@checkForUpdateDetailedAsync
+                    }
+                    SpatialNavigationEngine.deliverUpdateCheckResult(cinejoyWebView, result.toResultJson())
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun openNativePlayer(token: String?, streamUrl: String?, headersJson: String?, startPositionMs: Long) {
             runIfTrustedOrigin(token) {
                 if (streamUrl.isNullOrBlank() || !AdBlockerFilter.isAllowedMediaUrl(streamUrl)) {
@@ -218,8 +244,9 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Throwable) {
                     }
                 }
+                val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(parsedHeaders)
                 if (::exoPlayerController.isInitialized) {
-                    exoPlayerController.openStream(streamUrl, parsedHeaders, startPositionMs)
+                    exoPlayerController.openStream(streamUrl, safeHeaders, startPositionMs)
                 }
             }
         }
@@ -809,6 +836,10 @@ class MainActivity : AppCompatActivity() {
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.allowContentAccess = false
         settings.allowFileAccess = false
+        @Suppress("DEPRECATION")
+        settings.allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        settings.allowUniversalAccessFromFileURLs = false
         settings.databaseEnabled = false
         @Suppress("DEPRECATION")
         settings.setGeolocationEnabled(false)
@@ -817,6 +848,7 @@ class MainActivity : AppCompatActivity() {
             settings.offscreenPreRaster = false
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.safeBrowsingEnabled = true
             targetWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
         }
 

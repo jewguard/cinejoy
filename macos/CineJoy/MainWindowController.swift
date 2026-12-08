@@ -521,6 +521,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                     runUpdateCheck()
                 }
             }
+        case "checkForUpdatesNow":
+            UserDefaults.standard.removeObject(forKey: Self.dismissedDownloadVersionKey)
+            dismissedBannerVersion = nil
+            updater.checkForUpdateDetailed(manual: true) { [weak self] result in
+                guard let self = self else { return }
+                if result.status == .available,
+                   let staged = result.staged,
+                   let bannerJson = staged.toBannerJSON() {
+                    self.pendingUpdateBannerVersion = staged.version
+                    self.pendingUpdateCanApplyInPlace = staged.canApplyInPlace
+                    self.pendingUpdateBannerJSON = bannerJson
+                    self.dismissedBannerVersion = nil
+                    if !self.isAutoUpdateEnabled() {
+                        self.updater.disarmDeferredApply()
+                    }
+                    self.updateWindowTitle()
+                    self.pushUpdateBannerIfReady()
+                }
+                guard let resultJson = result.toResultJSON(),
+                      AdBlockerRules.isCineJoyHttpsURL(self.webView?.url) else {
+                    return
+                }
+                self.webView.evaluateJavaScript(
+                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJson)); }",
+                    completionHandler: nil
+                )
+            }
         case "toggleFullscreen":
             toggleFullscreen()
         default:
