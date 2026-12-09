@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "README.md"
+      - "LICENSE"
+      - "*.md"
+      - "docs/**"
+      - ".github/dependabot.yml"
+      - ".github/workflows/codeql.yml"
   workflow_dispatch:
     inputs:
       publish_release:
