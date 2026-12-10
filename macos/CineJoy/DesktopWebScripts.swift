@@ -196,6 +196,7 @@ enum DesktopWebScripts {
             signal: callerSignal,
             timedOut: false,
             callerAborted: false,
+            settled: false,
             clear: function() {}
         };
         if (typeof AbortController === "undefined") {
@@ -204,6 +205,7 @@ enum DesktopWebScripts {
         var controller = new AbortController();
         var timer = null;
         var composed = null;
+        var listenerAttached = false;
         var onCallerAbort = function() {
             handle.callerAborted = true;
             try {
@@ -224,12 +226,16 @@ enum DesktopWebScripts {
                 } else {
                     try {
                         callerSignal.addEventListener("abort", onCallerAbort);
+                        listenerAttached = true;
                     } catch (e) {}
                 }
             }
         }
         if (timeoutMs > 0) {
             timer = setTimeout(function() {
+                if (handle.settled) {
+                    return;
+                }
                 handle.timedOut = true;
                 try {
                     controller.abort();
@@ -242,6 +248,12 @@ enum DesktopWebScripts {
                 clearTimeout(timer);
                 timer = null;
             }
+            if (listenerAttached && callerSignal) {
+                try {
+                    callerSignal.removeEventListener("abort", onCallerAbort);
+                } catch (e) {}
+                listenerAttached = false;
+            }
         };
         return handle;
     }
@@ -253,7 +265,7 @@ enum DesktopWebScripts {
             var origFetch = window.fetch.bind(window);
             window.fetch = function(input, init) {
                 var isReqObj = (typeof Request !== "undefined") && (input instanceof Request);
-                var url = (typeof input === "string") ? input : (input && input.url ? input.url : "");
+                var url = (typeof URL !== "undefined" && input instanceof URL) ? input.href : ((typeof input === "string") ? input : (input && input.url ? input.url : ""));
                 var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
                 var mediaRetry = isMediaRetryUrl(url) && (method === "GET" || method === "HEAD");
                 var authRetry = isAuthRetryUrl(url) && method === "POST";
@@ -314,15 +326,28 @@ enum DesktopWebScripts {
                             callInit = nextInit;
                         }
                     }
-                    return origFetch(callInput, callInit).then(function(response) {
-                        var timedOut = handle.timedOut;
+                    var fetchPromise = null;
+                    try {
+                        fetchPromise = origFetch(callInput, callInit);
+                    } catch (syncErr) {
+                        var syncTimedOut = handle.timedOut;
+                        var syncCallerAborted = handle.callerAborted;
+                        handle.settled = true;
+                        handle.clear();
+                        if (syncTimedOut || syncCallerAborted || (signal && signal.aborted)) {
+                            throw createAbortError();
+                        }
+                        throw syncErr;
+                    }
+                    return fetchPromise.then(function(response) {
                         var callerAborted = handle.callerAborted;
+                        handle.settled = true;
                         handle.clear();
                         if (callerAborted || (signal && signal.aborted)) {
                             throw createAbortError();
                         }
                         var transient = isTTFBRetryStatus(response.status);
-                        if ((timedOut || transient) && attempt < 1) {
+                        if (transient && attempt < 1) {
                             if (response && response.body && typeof response.body.cancel === "function") {
                                 try {
                                     response.body.cancel();
@@ -338,6 +363,7 @@ enum DesktopWebScripts {
                     }, function(err) {
                         var timedOut = handle.timedOut;
                         var callerAborted = handle.callerAborted;
+                        handle.settled = true;
                         handle.clear();
                         if (callerAborted || (signal && signal.aborted)) {
                             throw createAbortError();

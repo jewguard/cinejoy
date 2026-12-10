@@ -203,6 +203,7 @@ LR"CJJS1(
             signal: callerSignal,
             timedOut: false,
             callerAborted: false,
+            settled: false,
             clear: function() {}
         };
         if (typeof AbortController === "undefined") {
@@ -211,6 +212,7 @@ LR"CJJS1(
         var controller = new AbortController();
         var timer = null;
         var composed = null;
+        var listenerAttached = false;
         var onCallerAbort = function() {
             handle.callerAborted = true;
             try {
@@ -231,12 +233,16 @@ LR"CJJS1(
                 } else {
                     try {
                         callerSignal.addEventListener("abort", onCallerAbort);
+                        listenerAttached = true;
                     } catch (e) {}
                 }
             }
         }
         if (timeoutMs > 0) {
             timer = setTimeout(function() {
+                if (handle.settled) {
+                    return;
+                }
                 handle.timedOut = true;
                 try {
                     controller.abort();
@@ -248,6 +254,12 @@ LR"CJJS1(
             if (timer) {
                 clearTimeout(timer);
                 timer = null;
+            }
+            if (listenerAttached && callerSignal) {
+                try {
+                    callerSignal.removeEventListener("abort", onCallerAbort);
+                } catch (e) {}
+                listenerAttached = false;
             }
         };
         return handle;
@@ -262,7 +274,7 @@ LR"CJJS2(
             var origFetch = window.fetch.bind(window);
             window.fetch = function(input, init) {
                 var isReqObj = (typeof Request !== "undefined") && (input instanceof Request);
-                var url = (typeof input === "string") ? input : (input && input.url ? input.url : "");
+                var url = (typeof URL !== "undefined" && input instanceof URL) ? input.href : ((typeof input === "string") ? input : (input && input.url ? input.url : ""));
                 var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
                 var mediaRetry = isMediaRetryUrl(url) && (method === "GET" || method === "HEAD");
                 var authRetry = isAuthRetryUrl(url) && method === "POST";
@@ -324,15 +336,28 @@ LR"CJJS3(
                             callInit = nextInit;
                         }
                     }
-                    return origFetch(callInput, callInit).then(function(response) {
-                        var timedOut = handle.timedOut;
+                    var fetchPromise = null;
+                    try {
+                        fetchPromise = origFetch(callInput, callInit);
+                    } catch (syncErr) {
+                        var syncTimedOut = handle.timedOut;
+                        var syncCallerAborted = handle.callerAborted;
+                        handle.settled = true;
+                        handle.clear();
+                        if (syncTimedOut || syncCallerAborted || (signal && signal.aborted)) {
+                            throw createAbortError();
+                        }
+                        throw syncErr;
+                    }
+                    return fetchPromise.then(function(response) {
                         var callerAborted = handle.callerAborted;
+                        handle.settled = true;
                         handle.clear();
                         if (callerAborted || (signal && signal.aborted)) {
                             throw createAbortError();
                         }
                         var transient = isTTFBRetryStatus(response.status);
-                        if ((timedOut || transient) && attempt < 1) {
+                        if (transient && attempt < 1) {
                             if (response && response.body && typeof response.body.cancel === "function") {
                                 try {
                                     response.body.cancel();
@@ -348,6 +373,7 @@ LR"CJJS3(
                     }, function(err) {
                         var timedOut = handle.timedOut;
                         var callerAborted = handle.callerAborted;
+                        handle.settled = true;
                         handle.clear();
                         if (callerAborted || (signal && signal.aborted)) {
                             throw createAbortError();
