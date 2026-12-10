@@ -25,7 +25,10 @@ enum DesktopWebScripts {
                 "https://api2.wing.st",
                 "https://imdb2.wing.st",
                 "https://subs2.wing.st",
-                "https://recaps.wing.st"
+                "https://recaps.wing.st",
+                "https://trailers.wing.st",
+                "https://api.introdb.app",
+                "https://api.theintrodb.org"
             ];
             for (var i = 0; i < hosts.length; i++) {
                 var link = document.createElement("link");
@@ -52,6 +55,12 @@ enum DesktopWebScripts {
                 return true;
             }
         }
+        var cdn = ["ttcdn-us.com", "/obj/tos-", "lightspeed.st", "nebula.bright67.online", "erebus.cursed.st"];
+        for (var j = 0; j < cdn.length; j++) {
+            if (lower.indexOf(cdn[j]) !== -1) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -60,8 +69,7 @@ enum DesktopWebScripts {
             return false;
         }
         var lower = String(url).toLowerCase();
-        return lower.indexOf("https://server2.wing.st/api/auth/login") === 0 ||
-            lower.indexOf("https://server2.wing.st/api/auth/register") === 0;
+        return lower.indexOf("https://server2.wing.st/api/auth/login") === 0;
     }
 
     function isTransientRetryStatus(status) {
@@ -73,7 +81,7 @@ enum DesktopWebScripts {
     }
 
     function computeBackoffDelay(attempt) {
-        var base = Math.min(350 * Math.pow(2, attempt), 1400);
+        var base = Math.min(150 * Math.pow(2, attempt), 600);
         return base + Math.floor(Math.random() * 100);
     }
 
@@ -112,8 +120,135 @@ enum DesktopWebScripts {
         } catch (e) {}
     }
 
+    function headerHasRange(headers) {
+        if (!headers) {
+            return false;
+        }
+        try {
+            if (typeof headers.get === "function") {
+                var direct = headers.get("range");
+                return !!(direct && direct.length);
+            }
+            if (Object.prototype.toString.call(headers) === "[object Array]") {
+                for (var ai = 0; ai < headers.length; ai++) {
+                    var pair = headers[ai];
+                    if (pair && String(pair[0]).toLowerCase() === "range") {
+                        return !!(pair[1] && pair[1].length);
+                    }
+                }
+                return false;
+            }
+            if (typeof headers === "object") {
+                for (var key in headers) {
+                    if (Object.prototype.hasOwnProperty.call(headers, key) && String(key).toLowerCase() === "range") {
+                        return !!headers[key];
+                    }
+                }
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function requestHasRangeHeader(input, init) {
+        if (headerHasRange(init && init.headers)) {
+            return true;
+        }
+        if (typeof Request !== "undefined" && input instanceof Request && headerHasRange(input.headers)) {
+            return true;
+        }
+        return false;
+    }
+
+    function isFetchTimeoutEligible(url, method, hasRange) {
+        if (method !== "GET" && method !== "HEAD") {
+            return false;
+        }
+        if (hasRange) {
+            return false;
+        }
+        var parsed = null;
+        try {
+            parsed = new URL(String(url), location.href);
+        } catch (e) {
+            return false;
+        }
+        var host = String(parsed.hostname || "").toLowerCase();
+        var path = String(parsed.pathname || "").toLowerCase();
+        var allowed = ["api.themoviedb.org", "lists2.wing.st", "server2.wing.st", "api2.wing.st", "imdb2.wing.st", "subs2.wing.st", "recaps.wing.st", "trailers.wing.st", "api.introdb.app", "api.theintrodb.org"];
+        if (allowed.indexOf(host) === -1) {
+            return false;
+        }
+        if (host === "server2.wing.st" && (path.indexOf("/api/auth") === 0 || path === "/t/w" || path.indexOf("/t/w/") === 0)) {
+            return false;
+        }
+        if (host === "api2.wing.st" && path.indexOf("/g") === 0) {
+            return false;
+        }
+        return true;
+    }
+
+    function isTTFBRetryStatus(status) {
+        return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+    }
+
+    function createAttemptSignal(callerSignal, timeoutMs) {
+        var handle = {
+            signal: callerSignal,
+            timedOut: false,
+            callerAborted: false,
+            clear: function() {}
+        };
+        if (typeof AbortController === "undefined") {
+            return handle;
+        }
+        var controller = new AbortController();
+        var timer = null;
+        var composed = null;
+        var onCallerAbort = function() {
+            handle.callerAborted = true;
+            try {
+                controller.abort();
+            } catch (e) {}
+        };
+        if (callerSignal) {
+            if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+                try {
+                    composed = AbortSignal.any([callerSignal, controller.signal]);
+                } catch (eCompose) {
+                    composed = null;
+                }
+            }
+            if (!composed) {
+                if (callerSignal.aborted) {
+                    onCallerAbort();
+                } else {
+                    try {
+                        callerSignal.addEventListener("abort", onCallerAbort);
+                    } catch (e) {}
+                }
+            }
+        }
+        if (timeoutMs > 0) {
+            timer = setTimeout(function() {
+                handle.timedOut = true;
+                try {
+                    controller.abort();
+                } catch (e) {}
+            }, timeoutMs);
+        }
+        handle.signal = composed || controller.signal;
+        handle.clear = function() {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        };
+        return handle;
+    }
+
     if (!window.__cinejoyNetInstalled) {
         window.__cinejoyNetInstalled = true;
+
         if (typeof window.fetch === "function") {
             var origFetch = window.fetch.bind(window);
             window.fetch = function(input, init) {
@@ -122,11 +257,101 @@ enum DesktopWebScripts {
                 var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
                 var mediaRetry = isMediaRetryUrl(url) && (method === "GET" || method === "HEAD");
                 var authRetry = isAuthRetryUrl(url) && method === "POST";
-                if (!mediaRetry && !authRetry) {
+                var signal = (init && init.signal) ? init.signal : (input && input.signal ? input.signal : null);
+                var ttfbRetry = !mediaRetry && !authRetry && isFetchTimeoutEligible(url, method, requestHasRangeHeader(input, init));
+                if (!mediaRetry && !authRetry && !ttfbRetry) {
                     return origFetch(input, init);
                 }
-                var maxRetries = mediaRetry ? 3 : 2;
-                var signal = (init && init.signal) ? init.signal : (input && input.signal ? input.signal : null);
+                if (ttfbRetry) {
+                    return execTTFBAttempt(0);
+                }
+                var maxRetries = 2;
+
+                function execTTFBAttempt(attempt) {
+                    if (signal && signal.aborted) {
+                        return Promise.reject(createAbortError());
+                    }
+                    var reqInput = input;
+                    if (isReqObj && typeof input.clone === "function") {
+                        try {
+                            reqInput = input.clone();
+                        } catch (eClone) {
+                            reqInput = input;
+                        }
+                    }
+                    var handle = createAttemptSignal(signal, 8000);
+                    var callInput = reqInput;
+                    var callInit = init;
+                    if (handle.signal && handle.signal !== signal) {
+                        if (isReqObj && typeof Request !== "undefined") {
+                            try {
+                                var reqInit = {};
+                                if (init) {
+                                    for (var rk in init) {
+                                        if (Object.prototype.hasOwnProperty.call(init, rk)) {
+                                            reqInit[rk] = init[rk];
+                                        }
+                                    }
+                                }
+                                reqInit.signal = handle.signal;
+                                callInput = new Request(reqInput, reqInit);
+                                callInit = undefined;
+                            } catch (eRequest) {
+                                callInput = reqInput;
+                                callInit = init;
+                            }
+                        } else {
+                            var nextInit = {};
+                            if (init) {
+                                for (var key in init) {
+                                    if (Object.prototype.hasOwnProperty.call(init, key)) {
+                                        nextInit[key] = init[key];
+                                    }
+                                }
+                            }
+                            nextInit.signal = handle.signal;
+                            callInput = reqInput;
+                            callInit = nextInit;
+                        }
+                    }
+                    return origFetch(callInput, callInit).then(function(response) {
+                        var timedOut = handle.timedOut;
+                        var callerAborted = handle.callerAborted;
+                        handle.clear();
+                        if (callerAborted || (signal && signal.aborted)) {
+                            throw createAbortError();
+                        }
+                        var transient = isTTFBRetryStatus(response.status);
+                        if ((timedOut || transient) && attempt < 1) {
+                            if (response && response.body && typeof response.body.cancel === "function") {
+                                try {
+                                    response.body.cancel();
+                                } catch (eBody) {}
+                            }
+                            return new Promise(function(resolve, reject) {
+                                setTimeout(function() {
+                                    execTTFBAttempt(attempt + 1).then(resolve, reject);
+                                }, 200);
+                            });
+                        }
+                        return response;
+                    }, function(err) {
+                        var timedOut = handle.timedOut;
+                        var callerAborted = handle.callerAborted;
+                        handle.clear();
+                        if (callerAborted || (signal && signal.aborted)) {
+                            throw createAbortError();
+                        }
+                        if (attempt < 1) {
+                            return new Promise(function(resolve, reject) {
+                                setTimeout(function() {
+                                    execTTFBAttempt(attempt + 1).then(resolve, reject);
+                                }, 200);
+                            });
+                        }
+                        throw err;
+                    });
+                }
 
                 function execAttempt(attempt) {
                     if (signal && signal.aborted) {
@@ -154,7 +379,7 @@ enum DesktopWebScripts {
                                 } catch (eBody) {}
                             }
                             return new Promise(function(resolve, reject) {
-                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
+                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
                                 setTimeout(function() {
                                     execAttempt(attempt + 1).then(resolve, reject);
                                 }, delay);
@@ -170,7 +395,7 @@ enum DesktopWebScripts {
                         }
                         if (attempt < maxRetries) {
                             return new Promise(function(resolve, reject) {
-                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 800 : 1600);
+                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
                                 setTimeout(function() {
                                     execAttempt(attempt + 1).then(resolve, reject);
                                 }, delay);

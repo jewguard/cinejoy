@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
@@ -16,7 +17,7 @@ object ResilientNetworkClient {
 
     class ResilientLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
         override fun getMinimumLoadableRetryCount(dataType: Int): Int {
-            return 2
+            return 3
         }
 
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -31,18 +32,19 @@ object ResilientNetworkClient {
                 }
             }
             val exponent = min(maxOf(loadErrorInfo.errorCount - 1, 0), 3)
-            return min(800L * (1L shl exponent), 6400L)
+            return min(300L * (1L shl exponent), 2400L)
         }
     }
 
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(false)
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
             .build()
     }
 }

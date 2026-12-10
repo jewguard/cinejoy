@@ -94,7 +94,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         config.timeoutIntervalForRequest = 15.0
         config.timeoutIntervalForResource = 45.0
         config.waitsForConnectivity = true
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = 6
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: opQueue)
     }
@@ -432,7 +432,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         let canRetryTransport = (error != nil && !isCanceledErr) || state.shouldRetryInComplete || (error == nil && isRetryableHTTP)
 
         if canRetryTransport && !state.hasDeliveredBytes && state.attempt < maxRetries {
-            let baseDelay = min(0.35 * pow(2.0, Double(state.attempt)), 3.2)
+            let baseDelay = min(0.15 * pow(2.0, Double(state.attempt)), 1.2)
             let jitter = Double.random(in: 0.0...0.12)
             let item = DispatchWorkItem { [weak self] in
                 guard let self = self, !self.isInvalidated else { return }

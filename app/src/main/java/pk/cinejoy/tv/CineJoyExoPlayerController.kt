@@ -309,10 +309,10 @@ class CineJoyExoPlayerController(
         }
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (isTv) 10_000 else 12_000,
-                if (isTv) 20_000 else 25_000,
-                750,
-                1_500
+                if (isTv) 10_000 else 15_000,
+                if (isTv) 45_000 else 60_000,
+                if (isTv) 1_500 else 2_500,
+                if (isTv) 2_500 else 3_000
             )
             .setTargetBufferBytes(if (isTv) 16 * 1024 * 1024 else 24 * 1024 * 1024)
             .setBackBuffer(if (isTv) 0 else 3_000, false)
