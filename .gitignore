@@ -46,3 +46,16 @@ release-notes.md
 *.exe
 *.xcarchive
 xcuserdata/
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.hprof
+hs_err_pid*
+*.dSYM/
+windows/.vs/
+windows/out/
+*.vcxproj.user
+*.suo
+__pycache__/
