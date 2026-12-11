@@ -13,6 +13,9 @@ local.properties
 *.jks
 *.keystore
 *.pepk
+keystore-password.txt
+ANDROID_KEYSTORE_BASE64.txt
+cinejoy-signing/
 .env
 .env.*
 *.env
