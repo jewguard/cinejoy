@@ -53,6 +53,8 @@ class MainActivity : AppCompatActivity() {
         private const val SPLASH_FALLBACK_TIMEOUT_MS = 3500L
         private const val MAX_WEBVIEW_CRASH_RECOVERIES = 3
         private const val CRASH_WINDOW_MS = 30_000L
+        private const val BLANK_WATCHDOG_DELAY_MS = 12_000L
+        private const val BLANK_PAGE_JS = "(function(){try{if(!document.body)return \"ready\";var t=(document.body.innerText||document.body.textContent||\"\").replace(/^\\s+|\\s+$/g,\"\");if(t)return \"ready\";if(document.querySelector(\"video, iframe, canvas, img, svg\"))return \"ready\";return \"blank\";}catch(e){return \"ready\";}})()"
 
         fun deriveUserAgent(defaultUa: String, isTvPlatform: Boolean): String {
             var ua = defaultUa.replace("; wv", "")
@@ -91,6 +93,9 @@ class MainActivity : AppCompatActivity() {
     private var errorRetryRunnable: Runnable? = null
     private var crashRecoveryCount = 0
     private var crashWindowStartMs = 0L
+    private var blankWatchdogRunnable: Runnable? = null
+    private var blankWatchdogGeneration = 0L
+    private var blankReloadAttemptedUrl: String? = null
     private var pendingUpdateBannerJson: String? = null
     private var updatePeriodicRunnable: Runnable? = null
     private var updaterScheduled = false
@@ -156,6 +161,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onWebContentRendered(token: String?) {
             runIfTrustedOrigin(token) {
+                this@MainActivity.cancelBlankWatchdog()
+                this@MainActivity.blankReloadAttemptedUrl = null
                 this@MainActivity.markInitialContentReady()
                 syncNativeAutoUpdateStateToWeb()
                 pushUpdateBannerIfReady()
@@ -456,6 +463,10 @@ class MainActivity : AppCompatActivity() {
 
         targetWebView.webViewClient = CineJoyWebViewClient(
             onPageStart = { webView, url ->
+                cancelBlankWatchdog()
+                if (blankReloadAttemptedUrl != null && blankReloadAttemptedUrl != url) {
+                    blankReloadAttemptedUrl = null
+                }
                 hideErrorOverlay()
                 isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
@@ -492,8 +503,10 @@ class MainActivity : AppCompatActivity() {
                     pushUpdateBannerIfReady()
                 }
                 flushCookiesAsync()
+                scheduleBlankWatchdog(url)
             },
             onRouteChanged = { webView, url ->
+                cancelBlankWatchdog()
                 isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceTransparent(onWatch)
@@ -514,6 +527,91 @@ class MainActivity : AppCompatActivity() {
             }
         )
         targetWebView.webChromeClient = chromeClient
+    }
+
+    private fun cancelBlankWatchdog() {
+        blankWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        blankWatchdogRunnable = null
+        blankWatchdogGeneration++
+    }
+
+    private fun isNativePlayerVisibleForWatchdog(): Boolean {
+        return ::exoPlayerController.isInitialized && exoPlayerController.isVisible()
+    }
+
+    private fun isErrorOverlayVisibleForWatchdog(): Boolean {
+        return ::errorOverlay.isInitialized && errorOverlay.visibility == View.VISIBLE
+    }
+
+    private fun scheduleBlankWatchdog(url: String) {
+        cancelBlankWatchdog()
+        if (url.isBlank() || url == "about:blank" || url.contains("/watch/")) {
+            return
+        }
+        if (isFinishing || isDestroyed || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        if (isNativePlayerVisibleForWatchdog() || isErrorOverlayVisibleForWatchdog()) {
+            return
+        }
+        val generation = blankWatchdogGeneration
+        val task = Runnable {
+            if (generation != blankWatchdogGeneration) {
+                return@Runnable
+            }
+            blankWatchdogRunnable = null
+            checkBlankPage(url, generation)
+        }
+        blankWatchdogRunnable = task
+        mainHandler.postDelayed(task, BLANK_WATCHDOG_DELAY_MS)
+    }
+
+    private fun checkBlankPage(expectedUrl: String, generation: Long) {
+        if (isFinishing || isDestroyed || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        if (isNativePlayerVisibleForWatchdog() || isErrorOverlayVisibleForWatchdog()) {
+            return
+        }
+        val currentUrl = cinejoyWebView.url ?: return
+        if (currentUrl != expectedUrl || currentUrl == "about:blank" || currentUrl.contains("/watch/")) {
+            return
+        }
+        cinejoyWebView.evaluateJavascript(BLANK_PAGE_JS) { result ->
+            if (generation != blankWatchdogGeneration) {
+                return@evaluateJavascript
+            }
+            if (isFinishing || isDestroyed || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+                return@evaluateJavascript
+            }
+            if (result != "\"blank\"") {
+                if (blankReloadAttemptedUrl == expectedUrl) {
+                    blankReloadAttemptedUrl = null
+                }
+                return@evaluateJavascript
+            }
+            if (isNativePlayerVisibleForWatchdog() || isErrorOverlayVisibleForWatchdog()) {
+                return@evaluateJavascript
+            }
+            val latestUrl = cinejoyWebView.url ?: return@evaluateJavascript
+            if (latestUrl != expectedUrl || latestUrl.contains("/watch/")) {
+                return@evaluateJavascript
+            }
+            if (blankReloadAttemptedUrl == expectedUrl) {
+                showNativeErrorOverlay("This page did not finish loading.", expectedUrl, autoRetry = false)
+            } else {
+                blankReloadAttemptedUrl = expectedUrl
+                try {
+                    CookieManager.getInstance().flush()
+                } catch (_: Throwable) {
+                }
+                try {
+                    cinejoyWebView.clearCache(true)
+                } catch (_: Throwable) {
+                }
+                cinejoyWebView.loadUrl(expectedUrl)
+            }
+        }
     }
 
     private fun flushCookiesAsync() {
@@ -554,7 +652,7 @@ class MainActivity : AppCompatActivity() {
         SpatialNavigationEngine.showUpdateBanner(cinejoyWebView, json)
     }
 
-    private fun showNativeErrorOverlay(message: String, failedUrl: String) {
+    private fun showNativeErrorOverlay(message: String, failedUrl: String, autoRetry: Boolean = true) {
         runOnUiThread {
             if (isDestroyed || isFinishing || !::errorOverlay.isInitialized) {
                 return@runOnUiThread
@@ -566,7 +664,7 @@ class MainActivity : AppCompatActivity() {
             }
             errorMessageText.text = message.ifBlank { "Network unavailable" }
             cancelErrorRetryTimer()
-            if (needsWebViewRecreation) {
+            if (needsWebViewRecreation || !autoRetry) {
                 errorRetryStatusText.text = "Press Retry Now to reload"
                 errorOverlay.visibility = View.VISIBLE
                 errorRetryButton.requestFocus()
@@ -1138,6 +1236,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelBlankWatchdog()
         mainHandler.removeCallbacks(splashFallbackRunnable)
         updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
         updatePeriodicRunnable = null

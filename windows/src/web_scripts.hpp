@@ -6,7 +6,7 @@
 
 namespace cinejoy::scripts {
 
-inline constexpr std::array<const wchar_t*, 18> kDocumentStartScriptChunks = {
+inline constexpr std::array<const wchar_t*, 16> kDocumentStartScriptChunks = {
 LR"CJJS0(
 (function() {
     if (window !== window.top) {
@@ -15,6 +15,139 @@ LR"CJJS0(
     if (location.protocol !== "https:" || !/(^|\.)cinejoy\.pk$/i.test(location.hostname)) {
         return;
     }
+
+    (function() {
+        var moduleErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
+        function extractErrorMessage(event) {
+            try {
+                if (event && event.message) {
+                    return String(event.message);
+                }
+                if (event && event.reason && event.reason.message) {
+                    return String(event.reason.message);
+                }
+                if (event && event.reason) {
+                    return String(event.reason);
+                }
+                if (event && event.error && event.error.message) {
+                    return String(event.error.message);
+                }
+            } catch (e) {}
+            return "";
+        }
+        function reloadOnceGuarded(key, guardMs) {
+            var proceed = false;
+            try {
+                var now = Date.now();
+                var last = parseInt(window.sessionStorage.getItem(key) || "0", 10);
+                if (last && now - last < guardMs) {
+                    return;
+                }
+                window.sessionStorage.setItem(key, String(now));
+                proceed = true;
+            } catch (e) {}
+            if (!proceed) {
+                return;
+            }
+            if (key !== "cinejoy_module_reload_at") {
+                location.reload();
+                return;
+            }
+            var reloaded = false;
+            function reloadNow() {
+                if (!reloaded) {
+                    reloaded = true;
+                    location.reload();
+                }
+            }
+            try {
+                setTimeout(reloadNow, 1500);
+            } catch (e) {}
+            try {
+                if (typeof Promise === "undefined") {
+                    reloadNow();
+                    return;
+                }
+                var cleanup = Promise.resolve();
+                if (window.caches && window.caches.keys) {
+                    cleanup = cleanup.then(function() {
+                        return window.caches.keys();
+                    }).then(function(names) {
+                        var chain = Promise.resolve();
+                        for (var i = 0; i < names.length; i++) {
+                            (function(cacheName) {
+                                chain = chain.then(function() {
+                                    return window.caches.delete(cacheName);
+                                }, function() {});
+                            })(names[i]);
+                        }
+                        return chain;
+                    }, function() {});
+                }
+                if (navigator && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                    cleanup = cleanup.then(function() {
+                        return navigator.serviceWorker.getRegistrations();
+                    }).then(function(registrations) {
+                        var chain = Promise.resolve();
+                        for (var j = 0; j < registrations.length; j++) {
+                            (function(registration) {
+                                chain = chain.then(function() {
+                                    return registration.unregister();
+                                }, function() {});
+                            })(registrations[j]);
+                        }
+                        return chain;
+                    }, function() {});
+                }
+                cleanup.then(function() {
+                    reloadNow();
+                }, function() {
+                    reloadNow();
+                });
+            } catch (e) {
+                reloadNow();
+            }
+        }
+        function handleModuleError(event) {
+            var message = extractErrorMessage(event);
+            if (message && moduleErrorPattern.test(message)) {
+                reloadOnceGuarded("cinejoy_module_reload_at", 15000);
+            }
+        }
+        try {
+            window.addEventListener("error", handleModuleError, true);
+        } catch (e) {}
+        try {
+            window.addEventListener("unhandledrejection", handleModuleError);
+        } catch (e) {}
+        function checkBlankPage() {
+            try {
+                if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
+                    return;
+                }
+                if (!document.body) {
+                    return;
+                }
+                var text = (document.body.innerText || document.body.textContent || "").replace(/^\s+|\s+$/g, "");
+                if (text) {
+                    return;
+                }
+                if (document.querySelector("video, iframe, canvas, img, svg")) {
+                    return;
+                }
+                reloadOnceGuarded("cinejoy_blank_reload_at", 20000);
+            } catch (e) {}
+        }
+        try {
+)CJJS0",
+LR"CJJS1(            if (document.readyState === "loading") {
+                document.addEventListener("DOMContentLoaded", function() {
+                    setTimeout(checkBlankPage, 12000);
+                });
+            }
+            setTimeout(checkBlankPage, 12000);
+        } catch (e) {}
+    })();
 
     (function injectPreconnectHints() {
         try {
@@ -125,8 +258,7 @@ LR"CJJS0(
         } catch (e) {}
     }
 
-)CJJS0",
-LR"CJJS1(
+
     function headerHasRange(headers) {
         if (!headers) {
             return false;
@@ -143,7 +275,8 @@ LR"CJJS1(
                         return !!(pair[1] && pair[1].length);
                     }
                 }
-                return false;
+)CJJS1",
+LR"CJJS2(                return false;
             }
             if (typeof headers === "object") {
                 for (var key in headers) {
@@ -265,8 +398,7 @@ LR"CJJS1(
         return handle;
     }
 
-)CJJS1",
-LR"CJJS2(
+
     if (!window.__cinejoyNetInstalled) {
         window.__cinejoyNetInstalled = true;
 
@@ -278,7 +410,8 @@ LR"CJJS2(
                 var method = ((init && init.method) || (input && input.method) || "GET").toUpperCase();
                 var mediaRetry = isMediaRetryUrl(url) && (method === "GET" || method === "HEAD");
                 var authRetry = isAuthRetryUrl(url) && method === "POST";
-                var signal = (init && init.signal) ? init.signal : (input && input.signal ? input.signal : null);
+)CJJS2",
+LR"CJJS3(                var signal = (init && init.signal) ? init.signal : (input && input.signal ? input.signal : null);
                 var ttfbRetry = !mediaRetry && !authRetry && isFetchTimeoutEligible(url, method, requestHasRangeHeader(input, init));
                 if (!mediaRetry && !authRetry && !ttfbRetry) {
                     return origFetch(input, init);
@@ -287,8 +420,7 @@ LR"CJJS2(
                     return execTTFBAttempt(0);
                 }
                 var maxRetries = 2;
-)CJJS2",
-LR"CJJS3(
+
                 function execTTFBAttempt(attempt) {
                     if (signal && signal.aborted) {
                         return Promise.reject(createAbortError());
@@ -377,7 +509,8 @@ LR"CJJS3(
                         handle.clear();
                         if (callerAborted || (signal && signal.aborted)) {
                             throw createAbortError();
-                        }
+)CJJS3",
+LR"CJJS4(                        }
                         if (attempt < 1) {
                             return new Promise(function(resolve, reject) {
                                 setTimeout(function() {
@@ -389,8 +522,7 @@ LR"CJJS3(
                     });
                 }
 
-)CJJS3",
-LR"CJJS4(
+
                 function execAttempt(attempt) {
                     if (signal && signal.aborted) {
                         return Promise.reject(createAbortError());
@@ -450,8 +582,7 @@ LR"CJJS4(
             };
         }
     }
-)CJJS4",
-LR"CJJS5(
+
     var stylesInjected = false;
     var applyingVideoFit = false;
 
@@ -485,7 +616,8 @@ LR"CJJS5(
             ".player-root video.object-cover { object-fit: cover !important; }" +
             ".player-root video.object-fill { object-fit: fill !important; }" +
             ".player-root video.object-contain { object-fit: contain !important; }";
-        target.appendChild(style);
+)CJJS4",
+LR"CJJS5(        target.appendChild(style);
         stylesInjected = true;
     }
 
@@ -579,8 +711,7 @@ LR"CJJS5(
         }
         postNative({ type: "toggleFullscreen" });
     }, true);
-)CJJS5",
-LR"CJJS6(
+
     window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
         payload: null,
         dismissedVersion: null,
@@ -620,7 +751,8 @@ LR"CJJS6(
         st.setAttribute("data-cinejoy-update-styles", "true");
         st.type = "text/css";
         st.textContent =
-            "#cinejoy-update-card,#cinejoy-app-updates{--cj-up-bg:rgba(16,17,22,0.92);--cj-up-border:rgba(255,255,255,0.1);--cj-up-fg:rgb(255,255,255);--cj-up-muted:rgba(255,255,255,0.68);--cj-up-dim:rgba(255,255,255,0.46);--cj-up-soft:rgba(255,255,255,0.08);--cj-up-soft-border:rgba(255,255,255,0.12);--cj-up-primary-bg:rgb(255,255,255);--cj-up-primary-fg:rgb(5,5,5);--cj-up-accent:var(--theme-brand-accent,#95ff50);font-family:'Inter','Segoe UI',system-ui,sans-serif;box-sizing:border-box;color:var(--cj-up-fg);}" +
+)CJJS5",
+LR"CJJS6(            "#cinejoy-update-card,#cinejoy-app-updates{--cj-up-bg:rgba(16,17,22,0.92);--cj-up-border:rgba(255,255,255,0.1);--cj-up-fg:rgb(255,255,255);--cj-up-muted:rgba(255,255,255,0.68);--cj-up-dim:rgba(255,255,255,0.46);--cj-up-soft:rgba(255,255,255,0.08);--cj-up-soft-border:rgba(255,255,255,0.12);--cj-up-primary-bg:rgb(255,255,255);--cj-up-primary-fg:rgb(5,5,5);--cj-up-accent:var(--theme-brand-accent,#95ff50);font-family:'Inter','Segoe UI',system-ui,sans-serif;box-sizing:border-box;color:var(--cj-up-fg);}" +
             "html[data-theme]:not([data-theme='default']) #cinejoy-update-card,html[data-theme]:not([data-theme='default']) #cinejoy-app-updates{--cj-up-bg:color-mix(in srgb,var(--theme-global-accentA,#7a6bae) 12%,rgba(16,16,19,0.78));--cj-up-border:color-mix(in srgb,var(--theme-global-accentA,#7a6bae) 28%,rgba(255,255,255,0.12));--cj-up-primary-bg:var(--theme-global-accentA,#7a6bae);--cj-up-primary-fg:#fff;}" +
             "html[data-theme]:not([data-theme='default']) #cinejoy-update-card .cj-up-btn-primary:hover:not(:disabled),html[data-theme]:not([data-theme='default']) #cinejoy-update-card .cj-up-pill-act:hover:not(:disabled),html[data-theme]:not([data-theme='default']) #cinejoy-app-updates .cj-up-action-btn.is-primary:hover:not(:disabled){background:var(--theme-global-accentB,#9081c4);}" +
             "[data-theme='light'] #cinejoy-update-card,[data-theme='light'] #cinejoy-app-updates{--cj-up-bg:rgba(255,255,255,0.92);--cj-up-border:rgba(15,23,42,0.1);--cj-up-fg:rgb(15,23,42);--cj-up-muted:rgba(15,23,42,0.68);--cj-up-dim:rgba(15,23,42,0.48);--cj-up-soft:rgba(15,23,42,0.06);--cj-up-soft-border:rgba(15,23,42,0.12);--cj-up-primary-bg:rgb(15,23,42);--cj-up-primary-fg:rgb(255,255,255);--cj-up-accent:#3f8a1d;}" +
@@ -628,8 +760,7 @@ LR"CJJS6(
             "[data-theme='light'][data-theme-glass='off'] #cinejoy-update-card,[data-theme='light'][data-theme-glass='off'] #cinejoy-app-updates{--cj-up-bg:rgb(248,250,252);}" +
             "html[data-flat-ui='on'] #cinejoy-update-card,html[data-flat-ui='on'] #cinejoy-app-updates,[data-flat-ui='on'] #cinejoy-update-card,[data-flat-ui='on'] #cinejoy-app-updates{backdrop-filter:none !important;box-shadow:none !important;}" +
             "html[data-glass-refract='on'] #cinejoy-update-card,html[data-glass-refract='on'] #cinejoy-app-updates,html[data-theme-id='aero'] #cinejoy-update-card,html[data-theme-id='aero'] #cinejoy-app-updates,[data-glass-refract='on'] #cinejoy-update-card,[data-glass-refract='on'] #cinejoy-app-updates,[data-theme-id='aero'] #cinejoy-update-card,[data-theme-id='aero'] #cinejoy-app-updates{backdrop-filter:blur(26px) saturate(185%) !important;box-shadow:inset 0 1px 0 rgba(255,255,255,0.18),inset 0 -1px 0 rgba(255,255,255,0.06),0 20px 50px rgba(0,0,0,0.62);border-color:rgba(255,255,255,0.18);}" +
-)CJJS6",
-LR"CJJS7(
+
             "#cinejoy-update-card[data-layout='full']{position:fixed;right:20px;bottom:20px;z-index:95;max-width:348px;width:calc(100vw - 40px);background:var(--cj-up-bg);backdrop-filter:blur(22px) saturate(160%);border:1px solid var(--cj-up-border);border-radius:22px;box-shadow:0 24px 64px rgba(0,0,0,0.62);padding:18px 20px;}" +
             "#cinejoy-update-card[data-layout='compact']{position:fixed;top:calc(env(safe-area-inset-top,0px) + 88px);right:calc(env(safe-area-inset-right,0px) + 24px);bottom:auto;left:auto;z-index:25;display:inline-flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;background:var(--cj-up-bg);backdrop-filter:blur(24px) saturate(160%);border:1px solid var(--cj-up-border);border-radius:9999px;box-shadow:inset 0 1px rgba(255,255,255,0.08),0 12px 32px rgba(0,0,0,0.55);opacity:0.88;transition:opacity 160ms ease;}" +
             "#cinejoy-update-card[data-layout='compact']:hover,#cinejoy-update-card[data-layout='compact']:focus-within{opacity:1;}" +
@@ -640,7 +771,8 @@ LR"CJJS7(
             "#cinejoy-update-card .cj-up-notes{display:flex;flex-direction:column;gap:6px;margin-bottom:16px;max-height:132px;overflow-y:auto;}" +
             "#cinejoy-update-card .cj-up-note-row{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:var(--cj-up-muted);}" +
             "#cinejoy-update-card .cj-up-tag{flex-shrink:0;font-size:11px;font-weight:600;color:var(--cj-up-dim);min-width:52px;}" +
-            "#cinejoy-update-card .cj-up-actions{display:flex;align-items:center;gap:8px;}" +
+)CJJS6",
+LR"CJJS7(            "#cinejoy-update-card .cj-up-actions{display:flex;align-items:center;gap:8px;}" +
             "#cinejoy-update-card .cj-up-btn-primary{flex:1;height:40px;padding:0 16px;border:none;border-radius:9999px;background:var(--cj-up-primary-bg);color:var(--cj-up-primary-fg);font-size:13px;font-weight:600;cursor:pointer;}" +
             "#cinejoy-update-card .cj-up-btn-secondary{height:40px;padding:0 16px;border:1px solid var(--cj-up-soft-border);border-radius:9999px;background:var(--cj-up-soft);color:var(--cj-up-muted);font-size:13px;font-weight:500;cursor:pointer;}" +
             "#cinejoy-update-card .cj-up-pill-label{font-size:12px;font-weight:600;color:var(--cj-up-fg);white-space:nowrap;}" +
@@ -659,8 +791,7 @@ LR"CJJS7(
             "@media (max-width:640px){#cinejoy-update-card[data-layout='full']{right:12px;left:12px;bottom:12px;width:auto;max-width:none;padding:16px;}#cinejoy-update-card[data-layout='compact']{top:calc(env(safe-area-inset-top,0px) + 68px);left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 24px);}#cinejoy-app-updates .cj-up-row-actions{flex-wrap:wrap;justify-content:flex-start;}}";
         target.appendChild(st);
     }
-)CJJS7",
-LR"CJJS8(
+
     function getUpdatePayloadItems(payload) {
         var list = [];
         if (!payload) {
@@ -709,7 +840,8 @@ LR"CJJS8(
                 return;
             }
             st.applyingSince = Date.now();
-            syncApplyingButtonsLive();
+)CJJS7",
+LR"CJJS8(            syncApplyingButtonsLive();
             if (applyResetTimer) {
                 clearTimeout(applyResetTimer);
             }
@@ -745,8 +877,7 @@ LR"CJJS8(
     function isSettingsRoute() {
         return location.pathname === "/settings" || location.pathname === "/settings/";
     }
-)CJJS8",
-LR"CJJS9(
+
     function syncAppUpdatesUI() {
         var sec = document.getElementById("cinejoy-app-updates");
         if (!sec) {
@@ -818,7 +949,8 @@ LR"CJJS9(
                 } else {
                     for (var fi = 0; fi < items.length; fi++) {
                         var fRow = document.createElement("div");
-                        fRow.className = "cj-up-fixes-item";
+)CJJS8",
+LR"CJJS9(                        fRow.className = "cj-up-fixes-item";
                         var fTag = document.createElement("span");
                         fTag.className = "cj-up-fixes-tag";
                         fTag.textContent = items[fi].label;
@@ -833,8 +965,7 @@ LR"CJJS9(
             }
         }
     }
-)CJJS9",
-LR"CJJS10(
+
     window.__cinejoyUpdateCheckResult = function(res) {
         try {
             if (!res || typeof res !== "object") {
@@ -926,7 +1057,8 @@ LR"CJJS10(
             }
             var container = document.querySelector(".space-y-6");
             var febboxSec = document.getElementById("febbox");
-            var cards = container ? container.querySelectorAll("section.glass-card") : document.querySelectorAll("section.glass-card");
+)CJJS9",
+LR"CJJS10(            var cards = container ? container.querySelectorAll("section.glass-card") : document.querySelectorAll("section.glass-card");
             var anchor = febboxSec || (cards.length > 0 ? cards[cards.length - 1] : null);
             if (!anchor || !anchor.parentNode) {
                 return;
@@ -934,8 +1066,7 @@ LR"CJJS10(
             var m = (anchor.className || "").match(/\bsvelte-[a-z0-9]+\b/i);
             var hasScope = !!m;
             var sc = m ? (" " + m[0]) : " svelte-1i19ct2";
-)CJJS10",
-LR"CJJS11(
+
             var nav = document.querySelector(".settings-nav");
             if (nav && nav.getAttribute("data-cj-nav-bound") !== "1") {
                 nav.setAttribute("data-cj-nav-bound", "1");
@@ -1001,8 +1132,7 @@ LR"CJJS11(
                 });
                 nav.appendChild(tabBtn);
             }
-)CJJS11",
-LR"CJJS12(
+
             var sec = document.createElement("section");
             sec.id = "cinejoy-app-updates";
             sec.className = "glass-card" + sc;
@@ -1018,7 +1148,8 @@ LR"CJJS12(
             titleEl.className = "section-title" + sc;
             titleEl.textContent = "App Updates";
             var subEl = document.createElement("p");
-            subEl.className = "section-subtitle" + sc;
+)CJJS10",
+LR"CJJS11(            subEl.className = "section-subtitle" + sc;
             subEl.textContent = "Control updates, popups, and release checks for this CineJoy app.";
             if (!hasScope) {
                 header.style.cssText = "display:flex;align-items:center;gap:14px;margin:0 0 20px;";
@@ -1072,8 +1203,7 @@ LR"CJJS12(
             );
 
             var checkRow = document.createElement("div");
-)CJJS12",
-LR"CJJS13(
+
             checkRow.className = "setting-row cj-up-row" + sc;
             if (!hasScope) {
                 checkRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
@@ -1124,7 +1254,8 @@ LR"CJJS13(
             checkBtn.textContent = "Check for Updates";
             checkBtn.addEventListener("click", function() {
                 var st = window.__cinejoyUpdateBannerState;
-                if (checkBtn.getAttribute("data-cj-apply-btn") === "1" && st && st.payload) {
+)CJJS11",
+LR"CJJS12(                if (checkBtn.getAttribute("data-cj-apply-btn") === "1" && st && st.payload) {
                     triggerApplyUpdate();
                     return;
                 }
@@ -1173,8 +1304,7 @@ LR"CJJS13(
             syncAppUpdatesUI();
         } catch (e) {}
     }
-)CJJS13",
-LR"CJJS14(
+
     window.__cinejoyRenderUpdateBanner = function() {
         try {
             injectUpdateStyles();
@@ -1239,14 +1369,14 @@ LR"CJJS14(
                 card.appendChild(actBtn);
                 card.appendChild(hideBtn);
                 if (document.body) {
-                    document.body.appendChild(card);
+)CJJS12",
+LR"CJJS13(                    document.body.appendChild(card);
                 }
                 syncApplyingButtonsLive();
                 syncAppUpdatesUI();
                 return;
             }
-)CJJS14",
-LR"CJJS15(
+
             var header = document.createElement("div");
             header.className = "cj-up-head";
             var title = document.createElement("span");
@@ -1333,8 +1463,7 @@ LR"CJJS15(
         window.__cinejoyRenderUpdateBanner();
         syncAutoUpdateSettingsCard();
     };
-)CJJS15",
-LR"CJJS16(
+
     window.__cinejoySyncNativeAutoUpdate = function(enabled) {
         try {
             var next = !!enabled;
@@ -1365,7 +1494,8 @@ LR"CJJS16(
 
     function syncBodyObserver(onWatch) {
         var needsSettingsCard = isSettingsRoute() && !document.getElementById("cinejoy-app-updates");
-        var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && !boundVid);
+)CJJS13",
+LR"CJJS14(        var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && !boundVid);
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
             bodyMo = new MutationObserver(scheduleRefresh);
             bodyMo.observe(document.body, { childList: true, subtree: true });
@@ -1427,8 +1557,7 @@ LR"CJJS16(
             refresh();
         }, 220);
     }
-)CJJS16",
-LR"CJJS17(
+
     function attachDomHooks() {
         refresh();
     }
@@ -1495,7 +1624,8 @@ LR"CJJS17(
 
     try {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
-        if (localStorage.getItem("cinejoy_auto_update") === "false") {
+)CJJS14",
+LR"CJJS15(        if (localStorage.getItem("cinejoy_auto_update") === "false") {
             postNative({ type: "setAutoUpdateEnabled", enabled: false });
         }
     } catch (e) {}
@@ -1506,7 +1636,7 @@ LR"CJJS17(
         attachDomHooks();
     }
 })();
-)CJJS17"
+)CJJS15"
 };
 
 inline std::wstring buildDocumentStartScript() {
