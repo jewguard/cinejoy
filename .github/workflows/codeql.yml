@@ -130,7 +130,7 @@ jobs:
             -project macos/CineJoy.xcodeproj \
             -scheme CineJoy \
             -configuration Release \
-            -destination "platform=macOS,arch=arm64" \
+            -destination "generic/platform=macOS" \
             -derivedDataPath "${RUNNER_TEMP}/macos-derived-data" \
             ARCHS=arm64 \
             EXCLUDED_ARCHS=x86_64 \
