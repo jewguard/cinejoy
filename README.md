@@ -10,6 +10,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/jewguard/cinejoy?style=for-the-badge&label=latest&color=e50914)](https://github.com/jewguard/cinejoy/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jewguard/cinejoy/total?style=for-the-badge&color=1f1f1f)](https://github.com/jewguard/cinejoy/releases)
+[![Stars](https://img.shields.io/github/stars/jewguard/cinejoy?style=for-the-badge)](https://github.com/jewguard/cinejoy/stargazers)
 [![Website](https://img.shields.io/badge/cinejoy.pk-open-1f1f1f?style=for-the-badge)](https://cinejoy.pk)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1f1f1f?style=for-the-badge)](LICENSE)
 
@@ -164,6 +165,14 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 - Auto-hiding playback controls after 3 seconds of inactivity
 - Automatic reconnection on dropped or unstable networks
 - Built-in GitHub Releases updater with an Auto Update toggle in Settings
+
+## Contributing
+
+Pull requests are welcome. Fork the repo, make your change, send it over. Small, focused changes are the fastest to merge.
+
+Found a bug? Open an issue with your device, the app version, and what you did right before it broke. Specifics get bugs fixed.
+
+If CineJoy earns its place on your home screen, star the repo. It helps other people find the project.
 
 ## License
 
