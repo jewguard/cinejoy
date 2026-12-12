@@ -166,14 +166,6 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 - Automatic reconnection on dropped or unstable networks
 - Built-in GitHub Releases updater with an Auto Update toggle in Settings
 
-## Contributing
-
-Pull requests are welcome. Fork the repo, make your change, send it over. Small, focused changes are the fastest to merge.
-
-Found a bug? Open an issue with your device, the app version, and what you did right before it broke. Specifics get bugs fixed.
-
-If CineJoy earns its place on your home screen, star the repo. It helps other people find the project.
-
 ## License
 
 Released under the [GNU General Public License v3.0](LICENSE).
