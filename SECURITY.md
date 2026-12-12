@@ -2,13 +2,13 @@
 
 ## Supported Versions
 
-Security fixes are released for the latest version only. CineJoy checks
+Security fixes are released for the latest release only. CineJoy checks
 GitHub Releases for updates automatically (you can turn Auto Update on or
 off in Settings), so staying on the latest release is the safest option.
 
 | Version       | Supported          |
 | ------------- | ------------------ |
-| Latest 1.0.x  | :white_check_mark: |
+| Latest release | :white_check_mark: |
 | Older releases | :x:               |
 
 If you are reporting an issue found in an older release, please update
