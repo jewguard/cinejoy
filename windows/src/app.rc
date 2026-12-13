@@ -1,6 +1,47 @@
 #include <winres.h>
 #include "resource.h"
 
+#ifndef CINEJOY_VER_MAJOR
+#define CINEJOY_VER_MAJOR 1
+#endif
+#ifndef CINEJOY_VER_MINOR
+#define CINEJOY_VER_MINOR 0
+#endif
+#ifndef CINEJOY_VER_PATCH
+#define CINEJOY_VER_PATCH 9
+#endif
+#ifndef CINEJOY_VERSION
+#define CINEJOY_VERSION "1.0.9"
+#endif
+
 IDI_APP_ICON ICON "app.ico"
 IDR_SPLASH_LOGO RCDATA "splash_logo.png"
 1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION CINEJOY_VER_MAJOR,CINEJOY_VER_MINOR,CINEJOY_VER_PATCH,0
+ PRODUCTVERSION CINEJOY_VER_MAJOR,CINEJOY_VER_MINOR,CINEJOY_VER_PATCH,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "CineJoy"
+            VALUE "FileDescription", "CineJoy Desktop"
+            VALUE "FileVersion", CINEJOY_VERSION
+            VALUE "InternalName", "cinejoy-windows"
+            VALUE "OriginalFilename", "cinejoy-windows.exe"
+            VALUE "ProductName", "CineJoy"
+            VALUE "ProductVersion", CINEJOY_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

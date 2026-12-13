@@ -11,6 +11,16 @@ on:
       - "docs/**"
       - ".github/dependabot.yml"
       - ".github/workflows/codeql.yml"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+      - "LICENSE"
+      - "*.md"
+      - "docs/**"
+      - ".github/dependabot.yml"
+      - ".github/workflows/codeql.yml"
   workflow_dispatch:
     inputs:
       publish_release:
@@ -18,6 +28,10 @@ on:
         required: false
         default: false
         type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -29,9 +43,12 @@ env:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
@@ -60,6 +77,7 @@ jobs:
             fi
             KEYSTORE_FILE="${RUNNER_TEMP}/cinejoy-release.keystore"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            chmod 600 "${KEYSTORE_FILE}"
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; release APKs will use debug signing."
@@ -104,36 +122,30 @@ jobs:
               assert density in block, f"tv_banner missing {density} density in Firestick APK"
           PY
 
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/cinejoy-release.keystore"
+
       - name: Upload Android APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cinejoy-android-apks
           path: ${{ runner.temp }}/dist/*.apk
 
-  build-apple:
+  build-ios:
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install XcodeGen
         run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
-      - name: Generate iOS and macOS Xcode projects
-        run: |
-          xcodegen generate --spec ios/project.yml --project ios
-          xcodegen generate --spec macos/project.yml --project macos
-
-      - name: Run macOS Swift unit tests
-        run: |
-          swiftc -target arm64-apple-macosx14.0 \
-            -framework AppKit -framework WebKit -framework CryptoKit \
-            macos/Tests/run_tests.swift \
-            macos/CineJoy/GitHubUpdater.swift \
-            macos/CineJoy/DesktopWebScripts.swift \
-            ios/CineJoy/AdBlockerRules.swift \
-            -o "${RUNNER_TEMP}/cinejoy-macos-tests"
-          "${RUNNER_TEMP}/cinejoy-macos-tests"
+      - name: Generate iOS Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
 
       - name: Run iOS Swift unit tests
         run: |
@@ -183,6 +195,32 @@ jobs:
           name: cinejoy-ios-ipa
           path: ${{ runner.temp }}/dist/cinejoy-ios.ipa
 
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+
+      - name: Generate macOS Xcode project
+        run: xcodegen generate --spec macos/project.yml --project macos
+
+      - name: Run macOS Swift unit tests
+        run: |
+          swiftc -target arm64-apple-macosx14.0 \
+            -framework AppKit -framework WebKit -framework CryptoKit \
+            macos/Tests/run_tests.swift \
+            macos/CineJoy/GitHubUpdater.swift \
+            macos/CineJoy/DesktopWebScripts.swift \
+            ios/CineJoy/AdBlockerRules.swift \
+            -o "${RUNNER_TEMP}/cinejoy-macos-tests"
+          "${RUNNER_TEMP}/cinejoy-macos-tests"
+
       - name: Build Apple Silicon arm64 macOS app
         run: |
           xcodebuild build \
@@ -203,12 +241,19 @@ jobs:
           BIN_PATH="${APP_PATH}/Contents/MacOS/CineJoy"
           test -x "${BIN_PATH}"
           test "$(lipo -archs "${BIN_PATH}")" = "arm64"
+          codesign --verify --deep --strict "${APP_PATH}"
           test -s "${APP_PATH}/Contents/Resources/AppIcon.icns"
           test -s "${APP_PATH}/Contents/Resources/Assets.car"
           mkdir -p "${RUNNER_TEMP}/dist"
           ditto -c -k --keepParent "${APP_PATH}" "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
           test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
           DMG_STAGE="${RUNNER_TEMP}/dmg-stage"
+          DMG_MOUNT="${RUNNER_TEMP}/dmg-mount"
+          cleanup() {
+            hdiutil detach "${DMG_MOUNT}" >/dev/null 2>&1 || true
+            rm -rf "${DMG_STAGE}" "${DMG_MOUNT}"
+          }
+          trap cleanup EXIT
           rm -rf "${DMG_STAGE}"
           mkdir -p "${DMG_STAGE}"
           ditto "${APP_PATH}" "${DMG_STAGE}/CineJoy.app"
@@ -217,7 +262,6 @@ jobs:
           rm -rf "${DMG_STAGE}"
           test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
           hdiutil verify "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
-          DMG_MOUNT="${RUNNER_TEMP}/dmg-mount"
           rm -rf "${DMG_MOUNT}"
           mkdir -p "${DMG_MOUNT}"
           hdiutil attach "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg" -mountpoint "${DMG_MOUNT}" -nobrowse -readonly
@@ -236,9 +280,12 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install Microsoft.Web.WebView2 NuGet package
         shell: pwsh
@@ -246,6 +293,7 @@ jobs:
           $pkgDir = Join-Path $env:RUNNER_TEMP "packages"
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
           nuget install Microsoft.Web.WebView2 -Version 1.0.4370.26 -OutputDirectory $pkgDir -NonInteractive
+          if ($LASTEXITCODE -ne 0) { throw "nuget install failed with exit code $LASTEXITCODE" }
           $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
           if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
           "WEBVIEW2_DIR=$wv2" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -255,10 +303,13 @@ jobs:
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
           cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=$env:APP_VERSION" "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
-          cmake --build $buildDir --config Release --target cinejoy-win-tests
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build $buildDir --config Release --target cinejoy-win-tests --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Windows unit tests build failed" }
           & (Join-Path $buildDir "Release\cinejoy-win-tests.exe")
           if ($LASTEXITCODE -ne 0) { throw "Windows unit tests failed" }
-          cmake --build $buildDir --config Release --target cinejoy-windows
+          cmake --build $buildDir --config Release --target cinejoy-windows --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Windows executable build failed" }
           $exe = Join-Path $buildDir "Release\cinejoy-windows.exe"
           if (-not (Test-Path $exe)) { throw "cinejoy-windows.exe not found" }
           $size = (Get-Item $exe).Length
@@ -297,12 +348,14 @@ jobs:
           path: ${{ runner.temp }}/dist/cinejoy-windows.exe
 
   publish-release:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_release == true)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_release == true)
     needs:
       - build-android
-      - build-apple
+      - build-ios
+      - build-macos
       - build-windows
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -310,6 +363,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download Android APKs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -370,7 +424,7 @@ jobs:
               prev_tag = ""
 
           log_range = f"{prev_tag}..HEAD" if prev_tag else "-n 10"
-          cmd = ["git", "log", "--pretty=format:%s"]
+          cmd = ["git", "log", "--no-merges", "--pretty=format:%s"]
           if prev_tag:
               cmd.append(log_range)
           else:
@@ -396,9 +450,11 @@ jobs:
               parts = [p.strip() for p in m.group(1).split(",")] if m else [subj]
               for part in parts:
                   low = part.lower()
-                  if any(k in low for k in ("remove", "drop", "strip", "disable fullscreen")):
+                  if re.search(r"\b(fix(?:ed|es|ing)?|bug|patch|resolve[ds]?|correct(?:s|ed)?|prevent(?:s|ed)?|harden(?:s|ed)?)\b", low):
+                      push_unique(fixed, part)
+                  elif re.search(r"\b(remove[ds]?|removing|drop(?:s|ped)?|strip(?:s|ped)?|disable[ds]?\s+fullscreen|deprecate[ds]?)\b", low):
                       push_unique(removed, part)
-                  elif any(k in low for k in ("add", "new", "macos", "windows", "updater", "auto-update", "desktop")):
+                  elif re.search(r"\b(add(?:s|ed|ing)?|introduce[ds]?|support(?:s|ed|ing)?|enable[ds]?|new)\b", low):
                       push_unique(added, part)
                   else:
                       push_unique(fixed, part)

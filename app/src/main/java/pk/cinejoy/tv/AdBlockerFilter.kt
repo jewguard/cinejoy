@@ -12,12 +12,40 @@ object AdBlockerFilter {
         if (host.isNullOrBlank()) {
             return false
         }
-        val normalized = host.lowercase(Locale.US)
-        return normalized == "cinejoy.pk" || normalized.endsWith(".cinejoy.pk")
+        val normalized = host.trim().trimEnd('.').lowercase(Locale.US)
+        return normalized == "cinejoy.pk" || normalized == "www.cinejoy.pk"
+    }
+
+    private fun hostMatchesDomain(host: String, domain: String): Boolean {
+        return host == domain || host.endsWith(".$domain")
     }
 
     fun isAllowedServiceHost(host: String?): Boolean {
-        return !host.isNullOrBlank()
+        if (host.isNullOrBlank()) {
+            return false
+        }
+        val normalized = host.trim().trimEnd('.').lowercase(Locale.US)
+        if (normalized.isEmpty() || isDisallowedMediaHost(normalized)) {
+            return false
+        }
+        return normalized == "cinejoy.pk" ||
+            normalized == "www.cinejoy.pk" ||
+            hostMatchesDomain(normalized, "wing.st") ||
+            hostMatchesDomain(normalized, "themoviedb.org") ||
+            hostMatchesDomain(normalized, "tmdb.org") ||
+            hostMatchesDomain(normalized, "cloudflare.com") ||
+            hostMatchesDomain(normalized, "cloudflarecaptcha.com") ||
+            hostMatchesDomain(normalized, "dnstest.dev") ||
+            hostMatchesDomain(normalized, "ddos-guard.net") ||
+            hostMatchesDomain(normalized, "hcaptcha.com") ||
+            hostMatchesDomain(normalized, "recaptcha.net") ||
+            normalized == "accounts.google.com" ||
+            normalized == "appleid.apple.com" ||
+            normalized == "github.com" ||
+            normalized == "discord.com" ||
+            normalized == "cdn.discordapp.com" ||
+            normalized == "api.introdb.app" ||
+            normalized == "api.theintrodb.org"
     }
 
     private fun hasRawUserInfo(parsed: URI): Boolean {
@@ -201,6 +229,7 @@ object AdBlockerFilter {
         if (host == "localhost" ||
             host.endsWith(".localhost") ||
             host.endsWith(".local") ||
+            host.endsWith(".localdomain") ||
             host.endsWith(".internal") ||
             host.endsWith(".home.arpa")
         ) {
@@ -234,10 +263,26 @@ object AdBlockerFilter {
             if (b[0] == 0xFF) {
                 return true
             }
+            if (b[0] == 0x01 && b[1] == 0x00 && (2 until 8).all { b[it] == 0 }) {
+                return true
+            }
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) {
+                return true
+            }
+            if (b[0] == 0x20 && b[1] == 0x02) {
+                val sixToFourIp = ((b[2].toLong() and 0xFFL) shl 24) or
+                    ((b[3].toLong() and 0xFFL) shl 16) or
+                    ((b[4].toLong() and 0xFFL) shl 8) or
+                    (b[5].toLong() and 0xFFL)
+                if (isDisallowedIPv4(sixToFourIp)) {
+                    return true
+                }
+            }
             val isV4Mapped = (0 until 10).all { b[it] == 0 } && b[10] == 0xFF && b[11] == 0xFF
             val isV4Compat = (0 until 12).all { b[it] == 0 }
             val isNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && (4 until 12).all { b[it] == 0 }
-            if (isV4Mapped || isV4Compat || isNat64) {
+            val isLocalNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 && (6 until 12).all { b[it] == 0 }
+            if (isV4Mapped || isV4Compat || isNat64 || isLocalNat64) {
                 val mappedIp = ((b[12].toLong() and 0xFFL) shl 24) or
                     ((b[13].toLong() and 0xFFL) shl 16) or
                     ((b[14].toLong() and 0xFFL) shl 8) or
@@ -312,13 +357,13 @@ object AdBlockerFilter {
         }
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
         val host = parsed.host ?: return false
-        if (isBlockedUrl(trimmed)) {
+        if (scheme != "https" || host.isBlank() || isDisallowedMediaHost(host) || isBlockedUrl(trimmed)) {
             return false
         }
         if (isMainFrame) {
-            return scheme == "https" && isAllowedServiceHost(host)
+            return isAllowedServiceHost(host)
         }
-        return scheme == "https"
+        return true
     }
 
     fun isAllowedMediaUrl(rawUrl: String?): Boolean {

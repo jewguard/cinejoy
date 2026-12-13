@@ -1,18 +1,26 @@
 package pk.cinejoy.tv
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Message
+import android.os.SystemClock
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -21,33 +29,162 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
-import java.util.concurrent.Executors
+import android.widget.LinearLayout
+import android.widget.TextView
 
 class CineJoyWebChromeClient(
     private val context: Context,
     private val derivedUserAgent: String,
     private val fullscreenContainer: ViewGroup? = null,
-    private val onFullscreenChanged: (Boolean) -> Unit = {}
+    private val onFullscreenChanged: (Boolean) -> Unit = {},
+    private val onFlushCookies: () -> Unit = {}
 ) : WebChromeClient() {
 
-    private var activePopupDialog: Dialog? = null
-    private var activePopupWebView: WebView? = null
-    private var customView: View? = null
-    private var customViewCallback: CustomViewCallback? = null
-    private val cookieExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "cinejoy-popup-cookie").apply { isDaemon = true }
+    companion object {
+        private const val MAX_ACTIVE_POPUPS = 3
+        private const val POPUP_RATE_LIMIT_MS = 400L
     }
 
-    private fun flushCookiesAsync() {
-        try {
-            cookieExecutor.execute {
-                try {
-                    CookieManager.getInstance().flush()
-                } catch (_: Throwable) {
+    private data class PopupRecord(
+        val dialog: Dialog,
+        val webView: WebView,
+        val hostLabel: TextView
+    )
+
+    private val activePopups = mutableListOf<PopupRecord>()
+    private var lastPopupCreatedAtMs = 0L
+    private var customView: View? = null
+    private var customViewCallback: CustomViewCallback? = null
+    private var previousFocusView: View? = null
+
+    fun isCustomViewActive(): Boolean = customView != null
+
+    private fun extractDisplayHost(url: String?): String {
+        if (url.isNullOrBlank() || url == "about:blank") {
+            return "External page"
+        }
+        return try {
+            Uri.parse(url).host?.takeIf { it.isNotBlank() } ?: "External page"
+        } catch (_: Throwable) {
+            "External page"
+        }
+    }
+
+    private fun showJsDialog(
+        titleHost: String,
+        message: String?,
+        isConfirm: Boolean,
+        result: JsResult?
+    ): Boolean {
+        if (result == null) {
+            return false
+        }
+        val activity = context as? Activity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            result.cancel()
+            return true
+        }
+        var handled = false
+        val safeMsg = (message ?: "").take(600)
+        val builder = AlertDialog.Builder(activity)
+            .setTitle(titleHost)
+            .setMessage(safeMsg)
+            .setPositiveButton("OK") { _, _ ->
+                if (!handled) {
+                    handled = true
+                    result.confirm()
                 }
             }
+            .setOnCancelListener {
+                if (!handled) {
+                    handled = true
+                    result.cancel()
+                }
+            }
+            .setOnDismissListener {
+                if (!handled) {
+                    handled = true
+                    result.cancel()
+                }
+            }
+        if (isConfirm) {
+            builder.setNegativeButton("Cancel") { _, _ ->
+                if (!handled) {
+                    handled = true
+                    result.cancel()
+                }
+            }
+        }
+        return try {
+            builder.show()
+            true
         } catch (_: Throwable) {
+            if (!handled) {
+                handled = true
+                result.cancel()
+            }
+            true
+        }
+    }
+
+    private fun showJsPromptDialog(
+        titleHost: String,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?
+    ): Boolean {
+        if (result == null) {
+            return false
+        }
+        val activity = context as? Activity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            result.cancel()
+            return true
+        }
+        var handled = false
+        val input = EditText(activity).apply {
+            setText(defaultValue ?: "")
+        }
+        return try {
+            AlertDialog.Builder(activity)
+                .setTitle(titleHost)
+                .setMessage((message ?: "").take(600))
+                .setView(input)
+                .setPositiveButton("OK") { _, _ ->
+                    if (!handled) {
+                        handled = true
+                        result.confirm(input.text?.toString() ?: "")
+                    }
+                }
+                .setNegativeButton("Cancel") { _, _ ->
+                    if (!handled) {
+                        handled = true
+                        result.cancel()
+                    }
+                }
+                .setOnCancelListener {
+                    if (!handled) {
+                        handled = true
+                        result.cancel()
+                    }
+                }
+                .setOnDismissListener {
+                    if (!handled) {
+                        handled = true
+                        result.cancel()
+                    }
+                }
+                .show()
+            true
+        } catch (_: Throwable) {
+            if (!handled) {
+                handled = true
+                result.cancel()
+            }
+            true
         }
     }
 
@@ -60,9 +197,12 @@ class CineJoyWebChromeClient(
         if (customView != null) {
             onHideCustomView()
         }
+        previousFocusView = (context as? Activity)?.currentFocus
         customView = view
         customViewCallback = callback
         view.setBackgroundColor(Color.BLACK)
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
         host.addView(
             view,
             FrameLayout.LayoutParams(
@@ -70,12 +210,16 @@ class CineJoyWebChromeClient(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        view.requestFocus()
         onFullscreenChanged(true)
     }
 
     override fun onHideCustomView() {
         val view = customView
         val callback = customViewCallback
+        if (view == null && callback == null) {
+            return
+        }
         customView = null
         customViewCallback = null
         if (view != null) {
@@ -86,6 +230,14 @@ class CineJoyWebChromeClient(
         }
         try {
             callback?.onCustomViewHidden()
+        } catch (_: Throwable) {
+        }
+        val prevFocus = previousFocusView
+        previousFocusView = null
+        try {
+            if (prevFocus != null && prevFocus.isAttachedToWindow) {
+                prevFocus.requestFocus()
+            }
         } catch (_: Throwable) {
         }
         onFullscreenChanged(false)
@@ -117,6 +269,16 @@ class CineJoyWebChromeClient(
         if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
             return false
         }
+        if (!isUserGesture) {
+            return false
+        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - lastPopupCreatedAtMs < POPUP_RATE_LIMIT_MS) {
+            return false
+        }
+        if (activePopups.size >= MAX_ACTIVE_POPUPS) {
+            return false
+        }
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         val hitUrl = view?.hitTestResult?.extra
         if (!hitUrl.isNullOrBlank() && hitUrl != "about:blank") {
@@ -125,12 +287,11 @@ class CineJoyWebChromeClient(
             }
         }
 
-        dismissPopup()
-
         val popupWebView = WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                0,
+                1f
             )
             setBackgroundColor(Color.rgb(5, 5, 5))
             settings.javaScriptEnabled = true
@@ -159,14 +320,59 @@ class CineJoyWebChromeClient(
         } catch (_: Throwable) {
         }
 
+        val density = context.resources.displayMetrics.density
+        val padH = (12f * density).toInt()
+        val padV = (8f * density).toInt()
+        val headerBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.rgb(20, 20, 26))
+            setPadding(padH, padV, padH, padV)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val hostLabel = TextView(context).apply {
+            text = extractDisplayHost(hitUrl)
+            setTextColor(Color.rgb(228, 232, 238))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeButton = Button(context).apply {
+            text = "Close"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setBackgroundColor(Color.rgb(42, 44, 54))
+            setPadding(padH, (4f * density).toInt(), padH, (4f * density).toInt())
+            isFocusable = true
+        }
+        headerBar.addView(hostLabel)
+        headerBar.addView(closeButton)
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(5, 5, 5))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        container.addView(headerBar)
+        container.addView(popupWebView)
+
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        dialog.setContentView(popupWebView)
+        dialog.setContentView(container)
+        val record = PopupRecord(dialog, popupWebView, hostLabel)
+        closeButton.setOnClickListener {
+            closePopupRecord(record)
+        }
         dialog.setOnDismissListener {
-            flushCookiesAsync()
-            if (activePopupDialog === dialog) {
-                destroyPopupWebView()
-                activePopupDialog = null
-            }
+            onFlushCookies()
+            removeAndDestroyPopupRecord(record)
         }
 
         popupWebView.webViewClient = object : WebViewClient() {
@@ -178,7 +384,7 @@ class CineJoyWebChromeClient(
                 val isMain = request.isForMainFrame
                 if (!AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame = isMain)) {
                     if (isMain) {
-                        dismissPopup()
+                        closePopupRecord(record)
                     }
                     return true
                 }
@@ -191,10 +397,20 @@ class CineJoyWebChromeClient(
                     return true
                 }
                 if (!AdBlockerFilter.isAllowedNavigationUrl(url, isMainFrame = true)) {
-                    dismissPopup()
+                    closePopupRecord(record)
                     return true
                 }
                 return false
+            }
+
+            override fun onPageStarted(popup: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(popup, url, favicon)
+                hostLabel.text = extractDisplayHost(url)
+            }
+
+            override fun doUpdateVisitedHistory(popup: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(popup, url, isReload)
+                hostLabel.text = extractDisplayHost(url)
             }
 
             override fun onReceivedSslError(
@@ -204,7 +420,7 @@ class CineJoyWebChromeClient(
             ) {
                 handler?.cancel()
                 if (CineJoyWebViewClient.shouldReportSslErrorAsFatal(error?.url, popup?.url)) {
-                    dismissPopup()
+                    closePopupRecord(record)
                 }
             }
 
@@ -212,19 +428,48 @@ class CineJoyWebChromeClient(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
             ): Boolean {
-                dismissPopup()
+                closePopupRecord(record)
                 return true
             }
 
             override fun onPageFinished(popup: WebView?, url: String?) {
                 super.onPageFinished(popup, url)
-                flushCookiesAsync()
+                hostLabel.text = extractDisplayHost(url)
+                onFlushCookies()
             }
         }
 
         popupWebView.webChromeClient = object : WebChromeClient() {
             override fun onCloseWindow(window: WebView?) {
-                dismissPopup()
+                closePopupRecord(record)
+            }
+
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                return showJsDialog(extractDisplayHost(url ?: view?.url), message, isConfirm = false, result = result)
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                return showJsDialog(extractDisplayHost(url ?: view?.url), message, isConfirm = true, result = result)
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?
+            ): Boolean {
+                return showJsPromptDialog(extractDisplayHost(url ?: view?.url), message, defaultValue, result)
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -247,12 +492,12 @@ class CineJoyWebChromeClient(
             return false
         }
 
-        activePopupWebView = popupWebView
-        activePopupDialog = dialog
+        lastPopupCreatedAtMs = nowElapsed
+        activePopups.add(record)
         try {
             dialog.show()
         } catch (_: Throwable) {
-            dismissPopup()
+            closePopupRecord(record)
             return false
         }
 
@@ -261,27 +506,36 @@ class CineJoyWebChromeClient(
         return true
     }
 
-    fun dismissPopup() {
-        val dlg = activePopupDialog
-        activePopupDialog = null
+    private fun closePopupRecord(record: PopupRecord) {
         try {
-            if (dlg != null && dlg.isShowing) {
-                dlg.dismiss()
+            if (record.dialog.isShowing) {
+                record.dialog.dismiss()
             }
         } catch (_: Throwable) {
         }
-        destroyPopupWebView()
+        removeAndDestroyPopupRecord(record)
+    }
+
+    private fun removeAndDestroyPopupRecord(record: PopupRecord) {
+        if (!activePopups.remove(record)) {
+            return
+        }
+        destroyPopupWebView(record.webView)
+    }
+
+    fun dismissPopup() {
+        val snapshot = activePopups.toList()
+        for (record in snapshot) {
+            closePopupRecord(record)
+        }
     }
 
     fun shutdown() {
         exitCustomViewIfActive()
         dismissPopup()
-        cookieExecutor.shutdownNow()
     }
 
-    private fun destroyPopupWebView() {
-        val popup = activePopupWebView ?: return
-        activePopupWebView = null
+    private fun destroyPopupWebView(popup: WebView) {
         try {
             popup.stopLoading()
             popup.webChromeClient = null
@@ -294,13 +548,41 @@ class CineJoyWebChromeClient(
         }
     }
 
+    override fun onJsAlert(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?
+    ): Boolean {
+        return showJsDialog(extractDisplayHost(url ?: view?.url), message, isConfirm = false, result = result)
+    }
+
+    override fun onJsConfirm(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?
+    ): Boolean {
+        return showJsDialog(extractDisplayHost(url ?: view?.url), message, isConfirm = true, result = result)
+    }
+
+    override fun onJsPrompt(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?
+    ): Boolean {
+        return showJsPromptDialog(extractDisplayHost(url ?: view?.url), message, defaultValue, result)
+    }
+
     override fun onPermissionRequest(request: PermissionRequest?) {
         if (request == null) {
             return
         }
         val originUrl = request.origin?.toString()
         val wantsProtectedMedia = request.resources?.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID) == true
-        if (wantsProtectedMedia && AdBlockerFilter.isAllowedNavigationUrl(originUrl, isMainFrame = false)) {
+        if (wantsProtectedMedia && AdBlockerFilter.isCineJoyHttpsUrl(originUrl)) {
             try {
                 request.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
                 return

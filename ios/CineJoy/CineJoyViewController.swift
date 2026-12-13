@@ -20,6 +20,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 private final class ScopedPopupViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     let popupWebView: WKWebView
+    private let hostLabel = UILabel()
 
     init(configuration: WKWebViewConfiguration) {
         self.popupWebView = WKWebView(frame: .zero, configuration: configuration)
@@ -31,33 +32,62 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
         fatalError("init(coder:) has not been implemented")
     }
 
+    private static func displayHost(for url: URL?) -> String {
+        guard let host = url?.host, !host.isEmpty else {
+            return "External page"
+        }
+        return host
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
-        popupWebView.translatesAutoresizingMaskIntoConstraints = false
-        popupWebView.navigationDelegate = self
-        popupWebView.uiDelegate = self
-        popupWebView.allowsLinkPreview = false
-        view.addSubview(popupWebView)
+
+        let headerBar = UIView()
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.backgroundColor = UIColor(red: 20.0 / 255.0, green: 20.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
+        view.addSubview(headerBar)
+
+        hostLabel.translatesAutoresizingMaskIntoConstraints = false
+        hostLabel.text = "Loading..."
+        hostLabel.textColor = UIColor(red: 228.0 / 255.0, green: 232.0 / 255.0, blue: 238.0 / 255.0, alpha: 1.0)
+        hostLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        hostLabel.lineBreakMode = .byTruncatingTail
+        headerBar.addSubview(hostLabel)
 
         let closeBtn = UIButton(type: .system)
         closeBtn.translatesAutoresizingMaskIntoConstraints = false
         closeBtn.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         closeBtn.tintColor = .white
-        closeBtn.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
-        closeBtn.layer.cornerRadius = 18
         closeBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
-        view.addSubview(closeBtn)
+        headerBar.addSubview(closeBtn)
+
+        popupWebView.translatesAutoresizingMaskIntoConstraints = false
+        popupWebView.navigationDelegate = self
+        popupWebView.uiDelegate = self
+        popupWebView.allowsLinkPreview = false
+        popupWebView.isInspectable = false
+        view.addSubview(popupWebView)
 
         NSLayoutConstraint.activate([
-            popupWebView.topAnchor.constraint(equalTo: view.topAnchor),
+            headerBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            headerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerBar.heightAnchor.constraint(equalToConstant: 44),
+
+            hostLabel.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 16),
+            hostLabel.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -12),
+            hostLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+
+            closeBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
+            closeBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            closeBtn.widthAnchor.constraint(equalToConstant: 32),
+            closeBtn.heightAnchor.constraint(equalToConstant: 32),
+
+            popupWebView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             popupWebView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             popupWebView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            popupWebView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            closeBtn.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            closeBtn.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            closeBtn.widthAnchor.constraint(equalToConstant: 36),
-            closeBtn.heightAnchor.constraint(equalToConstant: 36)
+            popupWebView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
     }
 
@@ -78,6 +108,18 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
         dismiss(animated: true)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        hostLabel.text = Self.displayHost(for: webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        hostLabel.text = Self.displayHost(for: webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hostLabel.text = Self.displayHost(for: webView.url)
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -85,6 +127,9 @@ private final class ScopedPopupViewController: UIViewController, WKNavigationDel
     ) {
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
+            if isMain, let url = navigationAction.request.url, url.absoluteString != "about:blank" {
+                hostLabel.text = Self.displayHost(for: url)
+            }
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
@@ -101,7 +146,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
     private static let splashTimeoutSeconds: TimeInterval = 3.5
+    private static let blankWatchdogDelaySeconds: TimeInterval = 12.0
     private static let autoUpdateEnabledKey = "cinejoy_auto_update_enabled"
+    private static let blankPageJS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
 
     private var webView: WKWebView!
     private var nativePlayerController: NativePlayerOverlayController!
@@ -114,12 +161,16 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var errorMessageLabel: UILabel?
     private var errorStatusLabel: UILabel?
     private var errorRetryTimer: Timer?
+    private var blankWatchdogTimer: Timer?
+    private var blankWatchdogGeneration: Int = 0
+    private var blankReloadAttemptedURL: URL?
     private var updateInitialTimer: Timer?
     private var updatePeriodicTimer: Timer?
     private var keyboardHideObserver: NSObjectProtocol?
     private var failedNavigationAttempt = 0
     private var crashRecoveryCount = 0
     private var crashWindowStart: TimeInterval = 0
+    private var needsForegroundReload = false
     private var lastFailedURL: URL?
     private var isWatchRoute = false
     private var isWebExternalPlaybackActive = false
@@ -132,18 +183,23 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     override var prefersStatusBarHidden: Bool {
-        return true
+        return isWatchRoute || (nativePlayerController?.isPresented == true)
     }
 
     override var prefersHomeIndicatorAutoHidden: Bool {
-        return true
+        return isWatchRoute || (nativePlayerController?.isPresented == true)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = backgroundDark
 
-        nativePlayerController = NativePlayerOverlayController(hostViewController: self) { _ in }
+        nativePlayerController = NativePlayerOverlayController(hostViewController: self) { [weak self] visible in
+            guard let self = self else { return }
+            self.webView?.setAllMediaPlaybackSuspended(visible, completionHandler: nil)
+            self.setNeedsStatusBarAppearanceUpdate()
+            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        }
 
         configureWebView()
         attachBrandedSplashOverlay()
@@ -245,12 +301,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     private func syncNativeAutoUpdateStateToWeb() {
-        guard !isAutoUpdateEnabled(),
-              AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
+        let enabled = isAutoUpdateEnabled() ? "true" : "false"
         webView.evaluateJavaScript(
-            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(false); }",
+            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(\(enabled)); }",
             completionHandler: nil
         )
     }
@@ -267,13 +323,29 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     deinit {
         splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
+        blankWatchdogTimer?.invalidate()
         updateInitialTimer?.invalidate()
         updatePeriodicTimer?.invalidate()
         updateNotifier.cancel()
         if let obs = keyboardHideObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        webView?.scrollView.delegate = nil
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative")
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        if UIApplication.shared.applicationState == .background {
+            let keepBackgroundPlayback = nativePlayerController.isPictureInPictureActive ||
+                nativePlayerController.isExternalPlaybackActive ||
+                isWebExternalPlaybackActive
+            if !keepBackgroundPlayback {
+                webView?.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
+            }
+        }
     }
 
     func releaseMediaResourcesForBackground() {
@@ -283,12 +355,18 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             isWebExternalPlaybackActive
         if !keepBackgroundPlayback {
             webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
+            webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(false); }", completionHandler: nil)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
     func restoreMediaResourcesForForeground() {
+        if needsForegroundReload {
+            needsForegroundReload = false
+            let recoveryURL = CrashGuard.consumeRecoveryURL()
+            webView.load(URLRequest(url: recoveryURL))
+            return
+        }
         nativePlayerController.restoreFromBackground()
         if isWatchRoute {
             try? AVAudioSession.sharedInstance().setActive(true)
@@ -330,6 +408,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         config.allowsAirPlayForMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         if #available(iOS 15.4, *) {
             config.preferences.isElementFullscreenEnabled = true
         }
@@ -403,8 +482,13 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
+        let validOrigin = origin.protocol.lowercased() == "https" &&
+            AdBlockerRules.isCineJoyHost(origin.host) &&
+            (origin.port == 0 || origin.port == 443)
         guard message.name == "cinejoyNative",
               message.frameInfo.isMainFrame,
+              validOrigin,
               AdBlockerRules.isCineJoyHttpsURL(message.frameInfo.request.url),
               let dict = message.body as? [String: Any],
               let msgType = dict["type"] as? String else {
@@ -412,14 +496,19 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         }
         switch msgType {
         case "contentReady":
+            cancelBlankWatchdog()
+            blankReloadAttemptedURL = nil
             dismissSplashOverlay()
             syncNativeAutoUpdateStateToWeb()
             pushUpdateBannerIfReady()
         case "routeChanged":
+            cancelBlankWatchdog()
             let nextWatch = (dict["isWatch"] as? Bool) ?? false
             if isWatchRoute != nextWatch {
                 isWatchRoute = nextWatch
                 webView.scrollView.bounces = !nextWatch
+                setNeedsStatusBarAppearanceUpdate()
+                setNeedsUpdateOfHomeIndicatorAutoHidden()
                 if nextWatch {
                     try? AVAudioSession.sharedInstance().setActive(true)
                 } else {
@@ -442,7 +531,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 nativePlayerController.applyFitMode(mode)
             }
         case "openUpdateDownload":
-            if let url = updateNotifier.latestNotice?.releaseURL,
+            let targetURL = updateNotifier.latestNotice?.releaseURL ?? updateNotifier.lastAvailableReleaseURL
+            if let url = targetURL,
                GitHubUpdateNotifier.isAllowedReleasePageURL(url) {
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             }
@@ -483,7 +573,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             }
             let rawHeaders = (dict["headers"] as? [String: String]) ?? [:]
             let headers = AdBlockerRules.sanitizeMediaHeaders(rawHeaders)
-            let startPos = (dict["startPositionSeconds"] as? Double) ?? 0
+            let rawStart = (dict["startPositionSeconds"] as? Double) ?? 0
+            let startPos = (rawStart.isFinite && rawStart > 0) ? rawStart : 0
             nativePlayerController.open(urlString: streamUrl, headers: headers, startPositionSeconds: startPos)
         default:
             break
@@ -509,8 +600,10 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url,
-           !AdBlockerRules.isAllowedNavigationURL(url, isMainFrame: true) {
+        guard navigationAction.sourceFrame.isMainFrame,
+              let url = navigationAction.request.url,
+              url.absoluteString != "about:blank",
+              AdBlockerRules.isAllowedNavigationURL(url, isMainFrame: true) else {
             return nil
         }
         let popupConfig = configuration
@@ -523,6 +616,14 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         return nil
     }
 
+    private func dialogTitle(for frame: WKFrameInfo) -> String {
+        let host = frame.securityOrigin.host
+        if !host.isEmpty {
+            return host
+        }
+        return webView.url?.host ?? "Page"
+    }
+
     func webView(
         _ webView: WKWebView,
         runJavaScriptAlertPanelWithMessage message: String,
@@ -533,7 +634,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             completionHandler()
             return
         }
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: dialogTitle(for: frame), message: String(message.prefix(600)), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
             completionHandler()
         })
@@ -550,7 +651,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             completionHandler(false)
             return
         }
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: dialogTitle(for: frame), message: String(message.prefix(600)), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
             completionHandler(false)
         })
@@ -571,7 +672,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             completionHandler(nil)
             return
         }
-        let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        let alert = UIAlertController(title: dialogTitle(for: frame), message: String(prompt.prefix(600)), preferredStyle: .alert)
         alert.addTextField { field in
             field.text = defaultText
         }
@@ -584,7 +685,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         present(alert, animated: true)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelBlankWatchdog()
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        cancelBlankWatchdog()
         hideErrorOverlay()
         failedNavigationAttempt = 0
         if let currentURL = webView.url?.absoluteString {
@@ -593,15 +699,85 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        dismissSplashOverlay()
+        if !AdBlockerRules.isCineJoyHttpsURL(webView.url) {
+            dismissSplashOverlay()
+        }
         hideErrorOverlay()
         failedNavigationAttempt = 0
-        crashRecoveryCount = 0
         if let currentURL = webView.url?.absoluteString {
             CrashGuard.saveLastURL(currentURL)
         }
         syncNativeAutoUpdateStateToWeb()
         pushUpdateBannerIfReady()
+        scheduleBlankWatchdog(for: webView.url)
+    }
+
+    private func cancelBlankWatchdog() {
+        blankWatchdogTimer?.invalidate()
+        blankWatchdogTimer = nil
+        blankWatchdogGeneration += 1
+    }
+
+    private func scheduleBlankWatchdog(for url: URL?) {
+        cancelBlankWatchdog()
+        guard let url = url,
+              AdBlockerRules.isCineJoyHttpsURL(url),
+              !url.path.contains("/watch/"),
+              !nativePlayerController.isPresented,
+              errorOverlayView == nil else {
+            return
+        }
+        let gen = blankWatchdogGeneration
+        let timer = Timer(timeInterval: Self.blankWatchdogDelaySeconds, repeats: false) { [weak self] _ in
+            self?.checkBlankPage(expectedURL: url, generation: gen)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        blankWatchdogTimer = timer
+    }
+
+    private func checkBlankPage(expectedURL: URL, generation: Int) {
+        guard generation == blankWatchdogGeneration,
+              let currentURL = webView.url,
+              currentURL == expectedURL,
+              !currentURL.path.contains("/watch/"),
+              !nativePlayerController.isPresented,
+              errorOverlayView == nil else {
+            return
+        }
+        webView.evaluateJavaScript(Self.blankPageJS) { [weak self] raw, _ in
+            guard let self = self,
+                  generation == self.blankWatchdogGeneration,
+                  let status = raw as? String,
+                  status == "blank",
+                  let latestURL = self.webView.url,
+                  latestURL == expectedURL,
+                  !latestURL.path.contains("/watch/"),
+                  !self.nativePlayerController.isPresented,
+                  self.errorOverlayView == nil else {
+                return
+            }
+            if self.blankReloadAttemptedURL == expectedURL {
+                self.dismissSplashOverlay()
+                self.lastFailedURL = expectedURL
+                self.showErrorOverlay(
+                    message: "This page did not finish loading.",
+                    retryURL: expectedURL,
+                    allowAutoRetry: false
+                )
+            } else {
+                self.blankReloadAttemptedURL = expectedURL
+                let dataTypes: Set<String> = [
+                    WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeServiceWorkerRegistrations
+                ]
+                WKWebsiteDataStore.default().removeData(ofTypes: dataTypes, modifiedSince: .distantPast) { [weak self] in
+                    DispatchQueue.main.async {
+                        self?.webView?.reloadFromOrigin()
+                    }
+                }
+            }
+        }
     }
 
     func webView(
@@ -621,7 +797,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelBlankWatchdog()
         isWebExternalPlaybackActive = false
+        if UIApplication.shared.applicationState == .background {
+            needsForegroundReload = true
+            return
+        }
         let now = Date().timeIntervalSinceReferenceDate
         if now - crashWindowStart > Self.crashWindowSeconds {
             crashWindowStart = now
@@ -644,6 +825,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     private func handleLoadFailure(_ error: Error) {
+        cancelBlankWatchdog()
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
             return

@@ -11,15 +11,41 @@ object PlatformWebEngine {
 
     const val IS_TV_ENGINE: Boolean = true
 
+    private val scriptTemplate: String by lazy {
+        buildScriptTemplate()
+    }
+
+    private val documentStartScript: String by lazy {
+        buildScript("")
+    }
+
+    fun buildDocumentStartScript(): String = documentStartScript
+
     fun buildScript(bridgeToken: String): String {
         val safeToken = if (bridgeToken.matches(Regex("^[0-9a-f]{64}$"))) bridgeToken else ""
+        return scriptTemplate.replace("__CJ_BRIDGE_TOKEN__", safeToken)
+    }
+
+    private fun buildScriptTemplate(): String {
         return """
 (function(_tk) {
     if (window !== window.top) {
         return;
     }
-    if (location.protocol !== "https:" || !/(^|\.)cinejoy\.pk$/i.test(location.hostname)) {
+    if (location.protocol !== "https:" || !/^(www\.)?cinejoy\.pk$/i.test(location.hostname)) {
         return;
+    }
+
+    function postNativeAction(name, payload) {
+        try {
+            if (window.__cinejoyBridge && typeof window.__cinejoyBridge.postMessage === "function") {
+                var msg = payload ? payload : {};
+                msg.type = name;
+                window.__cinejoyBridge.postMessage(JSON.stringify(msg));
+                return true;
+            }
+        } catch (eMsg) {}
+        return false;
     }
 
     function applyTvPresets() {
@@ -84,7 +110,10 @@ object PlatformWebEngine {
         hudAutoHideTimer: null,
         lastHudElement: null,
         boundVideoRef: null,
+        boundVideoCleanup: null,
+        boundTrackMo: null,
         wakeStep: 0,
+        lastInputFocused: false,
         stylesInjected: false,
         contentReadySent: false,
         focusListenerInstalled: false
@@ -141,23 +170,33 @@ object PlatformWebEngine {
         }
         state.lastWatchReported = onWatch;
         try {
-            if (window.__cinejoyNative && window.__cinejoyNative.setWatchSurfaceTransparent) {
+            if (!postNativeAction("setWatchSurfaceTransparent", { transparent: !!onWatch }) && window.__cinejoyNative && window.__cinejoyNative.setWatchSurfaceTransparent) {
                 window.__cinejoyNative.setWatchSurfaceTransparent(_tk, !!onWatch);
             }
         } catch (e) {}
     }
 
     function reportInputFocused(focused) {
+        var next = !!focused;
+        state.lastInputFocused = next;
         try {
-            if (window.__cinejoyNative && window.__cinejoyNative.setInputFocused) {
-                window.__cinejoyNative.setInputFocused(_tk, !!focused);
+            if (!postNativeAction("setInputFocused", { focused: next }) && window.__cinejoyNative && window.__cinejoyNative.setInputFocused) {
+                window.__cinejoyNative.setInputFocused(_tk, next);
             }
         } catch (e) {}
     }
 
+    function reconcileInputFocus() {
+        var active = document.activeElement;
+        var shouldFocus = !!(active && document.body && document.body.contains(active) && isTextInputControl(active));
+        if (state.lastInputFocused !== shouldFocus) {
+            reportInputFocused(shouldFocus);
+        }
+    }
+
     function reportVideoPlaying(playing) {
         try {
-            if (window.__cinejoyNative && window.__cinejoyNative.setWebVideoPlaying) {
+            if (!postNativeAction("setWebVideoPlaying", { playing: !!playing }) && window.__cinejoyNative && window.__cinejoyNative.setWebVideoPlaying) {
                 window.__cinejoyNative.setWebVideoPlaying(_tk, !!playing);
             }
         } catch (e) {}
@@ -171,7 +210,7 @@ object PlatformWebEngine {
         if (nodes.length >= 4) {
             state.contentReadySent = true;
             try {
-                if (window.__cinejoyNative && window.__cinejoyNative.onWebContentRendered) {
+                if (!postNativeAction("onWebContentRendered") && window.__cinejoyNative && window.__cinejoyNative.onWebContentRendered) {
                     window.__cinejoyNative.onWebContentRendered(_tk);
                 }
             } catch (e) {}
@@ -202,7 +241,7 @@ object PlatformWebEngine {
             }
         }
         try {
-            if (window.__cinejoyNative && window.__cinejoyNative.pulseMouseHover) {
+            if (!postNativeAction("pulseMouseHover") && window.__cinejoyNative && window.__cinejoyNative.pulseMouseHover) {
                 window.__cinejoyNative.pulseMouseHover(_tk);
             }
         } catch (e3) {}
@@ -225,16 +264,23 @@ object PlatformWebEngine {
                 if (isWatchRoute() && currentRoot && ((currentRoot.classList && currentRoot.classList.contains("cursor-none")) || currentRoot.querySelectorAll("button").length === 0)) {
                     dispatchPointerSweep(currentRoot);
                 }
-            }, 80);
+            }, 110);
         }
     }
 
     function isSeekControlElement(el) {
-        if (!el) {
+        if (!el || !isWatchRoute()) {
+            return false;
+        }
+        if (el.closest && el.closest('.settings-popover, [role="dialog"], [aria-modal="true"], #cinejoy-app-updates')) {
             return false;
         }
         if (el.getAttribute && el.getAttribute("data-cj-seekbar") === "1") {
             return true;
+        }
+        var inPlayerRoot = !!(el.closest && el.closest(".player-root"));
+        if (!inPlayerRoot) {
+            return false;
         }
         if (el.tagName === "INPUT" && el.type === "range") {
             return true;
@@ -251,11 +297,21 @@ object PlatformWebEngine {
         if (existing) {
             return existing;
         }
-        var seekInput = document.querySelector('input[aria-label="Seek Video"], input[type="range"]');
-        if (seekInput && seekInput.parentElement) {
+        var playerRoot = document.querySelector(".player-root");
+        if (!playerRoot) {
+            return null;
+        }
+        var seekInput = playerRoot.querySelector('input[aria-label="Seek Video"], input[type="range"]');
+        if (seekInput && !seekInput.closest(".settings-popover") && seekInput.parentElement) {
             return seekInput.parentElement;
         }
-        return document.querySelector('[role="slider"]');
+        var sliders = playerRoot.querySelectorAll('[role="slider"]');
+        for (var i = 0; i < sliders.length; i++) {
+            if (!sliders[i].closest(".settings-popover")) {
+                return sliders[i];
+            }
+        }
+        return null;
     }
 
     function findNativePlayPauseButton() {
@@ -443,39 +499,56 @@ object PlatformWebEngine {
         installObserver();
     }
 
+    function detachBoundVideo() {
+        if (state.boundVideoCleanup) {
+            state.boundVideoCleanup();
+            state.boundVideoCleanup = null;
+        }
+        if (state.boundTrackMo) {
+            state.boundTrackMo.disconnect();
+            state.boundTrackMo = null;
+        }
+        state.boundVideoRef = null;
+    }
+
     function bindVideoPlaybackEvents(vid) {
         if (!vid || state.boundVideoRef === vid) {
             return;
         }
+        detachBoundVideo();
         state.boundVideoRef = vid;
         if (window.__cinejoyBindVideoFit) {
             window.__cinejoyBindVideoFit(vid);
         }
-        vid.addEventListener("loadeddata", function() {
-            syncWatchPageState();
-        });
-        vid.addEventListener("error", function() {
-            reportVideoPlaying(false);
-            syncWatchPageState();
-        });
-        vid.addEventListener("play", function() {
-            reportVideoPlaying(true);
-            syncWatchPageState();
-            scheduleHudAutoHide();
-        });
-        vid.addEventListener("playing", function() {
-            reportVideoPlaying(true);
-            syncWatchPageState();
-            scheduleHudAutoHide();
-        });
-        vid.addEventListener("pause", function() {
-            reportVideoPlaying(false);
-            showPlayerControls(false);
-        });
-        vid.addEventListener("ended", function() {
-            reportVideoPlaying(false);
-            showPlayerControls(false);
-        });
+        if (window.__cinejoyAttachVideoStallRecovery) {
+            window.__cinejoyAttachVideoStallRecovery(vid);
+        }
+        var onLoaded = function() { syncWatchPageState(); };
+        var onErr = function() { reportVideoPlaying(false); syncWatchPageState(); };
+        var onPlay = function() { reportVideoPlaying(true); syncWatchPageState(); scheduleHudAutoHide(); };
+        var onPlaying = function() { reportVideoPlaying(true); syncWatchPageState(); scheduleHudAutoHide(); };
+        var onPause = function() { reportVideoPlaying(false); showPlayerControls(false); };
+        var onEnded = function() { reportVideoPlaying(false); showPlayerControls(false); };
+        vid.addEventListener("loadeddata", onLoaded);
+        vid.addEventListener("error", onErr);
+        vid.addEventListener("play", onPlay);
+        vid.addEventListener("playing", onPlaying);
+        vid.addEventListener("pause", onPause);
+        vid.addEventListener("ended", onEnded);
+        state.boundVideoCleanup = function() {
+            try { vid.removeEventListener("loadeddata", onLoaded); } catch (e1) {}
+            try { vid.removeEventListener("error", onErr); } catch (e2) {}
+            try { vid.removeEventListener("play", onPlay); } catch (e3) {}
+            try { vid.removeEventListener("playing", onPlaying); } catch (e4) {}
+            try { vid.removeEventListener("pause", onPause); } catch (e5) {}
+            try { vid.removeEventListener("ended", onEnded); } catch (e6) {}
+        };
+        if (typeof MutationObserver !== "undefined") {
+            state.boundTrackMo = new MutationObserver(function() {
+                pruneSubtitleTracks(vid);
+            });
+            state.boundTrackMo.observe(vid, { childList: true, subtree: false });
+        }
     }
 
     function isNodeVisiblyRendered(node, stopRoot) {
@@ -525,43 +598,18 @@ object PlatformWebEngine {
                     window.__cinejoyReleaseMedia(false);
                 }
             } catch (eRel) {}
-            state.boundVideoRef = null;
+            detachBoundVideo();
         }
         try {
-            if (window.__cinejoyNative && window.__cinejoyNative.releaseVideoOverlay) {
+            if (!postNativeAction("releaseVideoOverlay") && window.__cinejoyNative && window.__cinejoyNative.releaseVideoOverlay) {
                 window.__cinejoyNative.releaseVideoOverlay(_tk);
             }
         } catch (eNat) {}
     }
 
     function pruneSubtitleTracks(video) {
-        if (!video) {
-            return;
-        }
-        var tracks = video.querySelectorAll("track");
-        if (tracks.length <= 40) {
-            return;
-        }
-        var kept = 0;
-        var toRemove = [];
-        for (var i = 0; i < tracks.length; i++) {
-            var t = tracks[i];
-            var src = t.src || t.getAttribute("src") || "";
-            var lang = (t.getAttribute("srclang") || "").toLowerCase();
-            var isLoaded = src.indexOf("blob:") === 0 || (t.track && (t.track.mode === "showing" || (t.track.cues && t.track.cues.length > 0)));
-            var isPreferred = isLoaded || t.hasAttribute("default") ||
-                lang === "en" || lang === "eng" || lang === "es" || lang === "fr" || lang === "ar" || lang === "ur";
-            if (isLoaded || (isPreferred && kept < 24)) {
-                kept++;
-            } else {
-                toRemove.push(t);
-            }
-        }
-        for (var j = 0; j < toRemove.length; j++) {
-            var node = toRemove[j];
-            if (node.parentNode) {
-                node.parentNode.removeChild(node);
-            }
+        if (window.__cinejoyPruneSubtitleTracks) {
+            window.__cinejoyPruneSubtitleTracks(video);
         }
     }
 
@@ -578,7 +626,7 @@ object PlatformWebEngine {
 
     function syncWatchPageState() {
         if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
-            state.boundVideoRef = null;
+            detachBoundVideo();
         }
         var onWatch = isWatchRoute();
         if (window.__cinejoyRenderUpdateBanner) {
@@ -588,10 +636,12 @@ object PlatformWebEngine {
             window.__cinejoySyncAutoUpdateSettings();
         }
         if (onWatch) {
+            if (window.__cinejoyEnsureWatchPreconnects) {
+                window.__cinejoyEnsureWatchPreconnects();
+            }
             document.documentElement.classList.add(WATCH_CLASS);
             reportSurfaceTransparency(true);
-            var seekInput = document.querySelector('input[aria-label="Seek Video"], input[type="range"]');
-            var seekWrapper = (seekInput && seekInput.parentElement) ? seekInput.parentElement : document.querySelector('[role="slider"]');
+            var seekWrapper = findNativeSeekControl();
             if (seekWrapper && seekWrapper.getAttribute("data-cj-seekbar") !== "1") {
                 seekWrapper.setAttribute("role", "slider");
                 seekWrapper.setAttribute("tabindex", "0");
@@ -622,7 +672,7 @@ object PlatformWebEngine {
                 }
             }
         } else {
-            state.boundVideoRef = null;
+            detachBoundVideo();
             if (window.__cinejoyBindVideoFit) {
                 window.__cinejoyBindVideoFit(null);
             }
@@ -820,17 +870,19 @@ object PlatformWebEngine {
             return bestFixed;
         }
 
-        var samples = [
-            [8, vh - 8],
-            [vw - 8, 8],
-            [8, 8]
-        ];
-        for (var k = 0; k < samples.length; k++) {
-            var hit = document.elementFromPoint(samples[k][0], samples[k][1]);
-            if (hit) {
-                var modal = findFixedOverlayAncestor(hit, vw, vh);
-                if (modal) {
-                    return modal;
+        if (fixedNodes.length > 0) {
+            var samples = [
+                [8, vh - 8],
+                [vw - 8, 8],
+                [8, 8]
+            ];
+            for (var k = 0; k < samples.length; k++) {
+                var hit = document.elementFromPoint(samples[k][0], samples[k][1]);
+                if (hit) {
+                    var modal = findFixedOverlayAncestor(hit, vw, vh);
+                    if (modal) {
+                        return modal;
+                    }
                 }
             }
         }
@@ -847,7 +899,7 @@ object PlatformWebEngine {
         if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
             return false;
         }
-        if (el.tagName === "INPUT" && (el.type === "range" || el.type === "hidden")) {
+        if (el.tagName === "INPUT" && (el.type === "hidden" || (el.type === "range" && isSeekControlElement(el)))) {
             return false;
         }
         if (el.tagName === "BUTTON") {
@@ -972,34 +1024,75 @@ object PlatformWebEngine {
             }
         }
 
-        for (var bi = 0; bi < rawList.length; bi++) {
-            var outer = rawList[bi].el;
-            if (skip[bi]) {
-                continue;
+        var elemIdx = (typeof Map !== "undefined") ? new Map() : null;
+        if (elemIdx) {
+            for (var mi = 0; mi < rawList.length; mi++) {
+                elemIdx.set(rawList[mi].el, mi);
             }
-            if (outer.tagName === "BUTTON") {
-                var outerAria = outer.getAttribute("aria-label") || "";
-                for (var bj = 0; bj < rawList.length; bj++) {
-                    if (bi === bj || skip[bj] || rawList[bj].el.tagName !== "BUTTON") {
-                        continue;
-                    }
-                    var inner = rawList[bj].el;
-                    if (outer.contains(inner) && outer !== inner) {
-                        var innerAria = inner.getAttribute("aria-label") || "";
-                        if (outerAria && outerAria === innerAria) {
-                            skip[bi] = true;
-                            break;
+            for (var bi = 0; bi < rawList.length; bi++) {
+                if (skip[bi]) {
+                    continue;
+                }
+                var innerEl = rawList[bi].el;
+                if (innerEl.tagName === "BUTTON") {
+                    var innerAria = innerEl.getAttribute("aria-label") || "";
+                    if (innerAria && innerEl.parentElement && innerEl.parentElement.closest) {
+                        var outerBtn = innerEl.parentElement.closest("button");
+                        while (outerBtn) {
+                            var oIdx = elemIdx.get(outerBtn);
+                            if (typeof oIdx === "number" && !skip[oIdx]) {
+                                var outerAria = outerBtn.getAttribute("aria-label") || "";
+                                if (outerAria && outerAria === innerAria) {
+                                    skip[oIdx] = true;
+                                }
+                            }
+                            outerBtn = outerBtn.parentElement && outerBtn.parentElement.closest ? outerBtn.parentElement.closest("button") : null;
                         }
                     }
                 }
-            } else if (isTurnstileElement(outer)) {
-                for (var tj = 0; tj < rawList.length; tj++) {
-                    if (bi === tj || skip[tj]) {
-                        continue;
+                if (isTurnstileElement(innerEl) && innerEl.parentElement && innerEl.parentElement.closest) {
+                    var outerTs = innerEl.parentElement.closest(".turnstile-slot, [data-sitekey]");
+                    while (outerTs) {
+                        var tIdx = elemIdx.get(outerTs);
+                        if (typeof tIdx === "number" && !skip[tIdx] && isTurnstileElement(outerTs)) {
+                            skip[tIdx] = true;
+                        }
+                        outerTs = outerTs.parentElement && outerTs.parentElement.closest ? outerTs.parentElement.closest(".turnstile-slot, [data-sitekey]") : null;
                     }
-                    if (outer.contains(rawList[tj].el) && isTurnstileElement(rawList[tj].el)) {
-                        skip[bi] = true;
-                        break;
+                }
+            }
+        } else {
+            for (var bi2 = 0; bi2 < rawList.length; bi2++) {
+                var outer = rawList[bi2].el;
+                if (skip[bi2]) {
+                    continue;
+                }
+                if (outer.tagName === "BUTTON") {
+                    var outerAria2 = outer.getAttribute("aria-label") || "";
+                    if (outerAria2) {
+                        for (var bj = 0; bj < rawList.length; bj++) {
+                            if (bi2 === bj || skip[bj] || rawList[bj].el.tagName !== "BUTTON") {
+                                continue;
+                            }
+                            var inner = rawList[bj].el;
+                            if (outer.contains(inner) && outer !== inner) {
+                                var innerAria2 = inner.getAttribute("aria-label") || "";
+                                if (innerAria2 && outerAria2 === innerAria2) {
+                                    skip[bi2] = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else if (isTurnstileElement(outer)) {
+                    for (var tj = 0; tj < rawList.length; tj++) {
+                        if (bi2 === tj || skip[tj]) {
+                            continue;
+                        }
+                        if (outer.contains(rawList[tj].el) && isTurnstileElement(rawList[tj].el)) {
+                            skip[bi2] = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -1014,14 +1107,14 @@ object PlatformWebEngine {
         return filtered;
     }
 
-    function scanElements(useCache) {
+    function scanElements(useCache, knownOverlay) {
         var now = Date.now();
         if (useCache && state.spatialMap.length > 0 && now - state.cacheTime < 100) {
             return state.spatialMap;
         }
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-        var activeOverlay = findActiveOverlay(vw, vh);
+        var activeOverlay = (typeof knownOverlay !== "undefined") ? knownOverlay : findActiveOverlay(vw, vh);
         var scope = activeOverlay || document;
         var inPreview = !!(activeOverlay && activeOverlay.classList && activeOverlay.classList.contains("preview"));
         var nodes = scope.querySelectorAll(SELECTOR);
@@ -1058,7 +1151,7 @@ object PlatformWebEngine {
         }
     }
 
-    function applyFocus(el) {
+    function applyFocus(el, knownOverlay) {
         if (!el || !document.body.contains(el)) {
             return;
         }
@@ -1067,7 +1160,8 @@ object PlatformWebEngine {
         state.currentElement = el;
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-        if (!isWatchRoute() && !findActiveOverlay(vw, vh) && !(el.closest && el.closest("#cinejoy-update-card"))) {
+        var overlayNow = (typeof knownOverlay !== "undefined") ? knownOverlay : findActiveOverlay(vw, vh);
+        if (!isWatchRoute() && !overlayNow && !(el.closest && el.closest("#cinejoy-update-card"))) {
             state.lastBrowseElement = el;
         }
         el.classList.add(FOCUS_CLASS);
@@ -1079,13 +1173,14 @@ object PlatformWebEngine {
             } catch (e2) {}
         }
         reportInputFocused(isTextInputControl(el) && document.activeElement === el);
-        var overlayNow = findActiveOverlay(vw, vh);
+        var didScroll = false;
         if (overlayNow) {
             var ovR = overlayNow.getBoundingClientRect();
             var elR = el.getBoundingClientRect();
             if (elR.top < ovR.top + 8 || elR.bottom > ovR.bottom - 8) {
                 try {
                     el.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
+                    didScroll = true;
                 } catch (e5) {}
             }
         } else if (!isWatchRoute() && !isInHeaderBar(el)) {
@@ -1098,15 +1193,19 @@ object PlatformWebEngine {
                         block: "center",
                         inline: "nearest"
                     });
+                    didScroll = true;
                 } catch (e3) {
                     try {
                         var targetY = (window.pageYOffset || 0) + r.top - (vh * 0.42);
                         window.scrollTo({ top: Math.max(0, targetY), behavior: "auto" });
+                        didScroll = true;
                     } catch (e4) {}
                 }
             }
         }
-        state.cacheTime = 0;
+        if (didScroll) {
+            state.cacheTime = 0;
+        }
     }
 
     function findEntryForElement(el) {
@@ -1173,21 +1272,22 @@ object PlatformWebEngine {
         return best;
     }
 
-    function ensureFocus() {
+    function ensureFocus(knownOverlay) {
+        reconcileInputFocus();
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         if (isWatchRoute() && state.hudHidden) {
             return false;
         }
-        var activeOverlay = findActiveOverlay(vw, vh);
-        scanElements(false);
+        var activeOverlay = (typeof knownOverlay !== "undefined") ? knownOverlay : findActiveOverlay(vw, vh);
+        scanElements(false, activeOverlay);
 
         var activeEl = document.activeElement;
         if (activeEl && isTextInputControl(activeEl) && document.body.contains(activeEl)) {
             var activeInOverlay = !activeOverlay || activeOverlay.contains(activeEl);
             if (activeInOverlay && findEntryForElement(activeEl) && isVisibleElement(activeEl, vw, vh, true)) {
                 if (state.currentElement !== activeEl || !activeEl.classList.contains(FOCUS_CLASS)) {
-                    applyFocus(activeEl);
+                    applyFocus(activeEl, activeOverlay);
                 }
                 return true;
             }
@@ -1198,7 +1298,7 @@ object PlatformWebEngine {
             var inFilteredMap = !!findEntryForElement(state.currentElement);
             if (inOverlay && inFilteredMap && isVisibleElement(state.currentElement, vw, vh, true)) {
                 if (!state.currentElement.classList.contains(FOCUS_CLASS)) {
-                    applyFocus(state.currentElement);
+                    applyFocus(state.currentElement, activeOverlay);
                 }
                 return true;
             }
@@ -1206,13 +1306,13 @@ object PlatformWebEngine {
 
         if (!activeOverlay && state.lastBrowseElement && document.body.contains(state.lastBrowseElement) &&
             findEntryForElement(state.lastBrowseElement) && isVisibleElement(state.lastBrowseElement, vw, vh, false)) {
-            applyFocus(state.lastBrowseElement);
+            applyFocus(state.lastBrowseElement, null);
             return true;
         }
 
         var initial = pickInitialEntry(activeOverlay);
         if (initial) {
-            applyFocus(initial.el);
+            applyFocus(initial.el, activeOverlay);
             return true;
         }
         return false;
@@ -1316,13 +1416,44 @@ object PlatformWebEngine {
         };
     }
 
-    function move(direction) {
+    function stepRangeInput(el, isRight) {
+        if (!el || el.tagName !== "INPUT" || el.type !== "range") {
+            return false;
+        }
+        var minVal = parseFloat(el.min || "0");
+        var maxVal = parseFloat(el.max || "100");
+        var stepVal = parseFloat(el.step || "1");
+        var curVal = parseFloat(el.value || String(minVal));
+        if (isNaN(minVal)) minVal = 0;
+        if (isNaN(maxVal)) maxVal = 100;
+        if (isNaN(stepVal) || stepVal <= 0) stepVal = (maxVal - minVal) / 20 || 1;
+        if (isNaN(curVal)) curVal = minVal;
+        var nextVal = Math.max(minVal, Math.min(maxVal, curVal + (isRight ? stepVal : -stepVal)));
+        try {
+            var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+            if (setter) {
+                setter.call(el, String(nextVal));
+            } else {
+                el.value = String(nextVal);
+            }
+        } catch (eSet) {
+            el.value = String(nextVal);
+        }
+        try {
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+        } catch (eEvt) {}
+        return true;
+    }
+
+    function move(direction, isRepeat) {
+        reconcileInputFocus();
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        var activeOverlayNow = findActiveOverlay(vw, vh);
 
         if (isWatchRoute()) {
-            var activePlayerOverlay = findActiveOverlay(vw, vh);
-            if (!activePlayerOverlay) {
+            if (!activeOverlayNow) {
                 var hudWasVisible = isHudVisible();
                 showPlayerControls(true);
                 if (!hudWasVisible) {
@@ -1343,25 +1474,27 @@ object PlatformWebEngine {
                             return;
                         }
                         syncWatchPageState();
-                        scanElements(false);
+                        var ov1 = findActiveOverlay(vw, vh);
+                        scanElements(false, ov1);
                         var target = (state.lastHudElement && document.body.contains(state.lastHudElement) && isVisibleElement(state.lastHudElement, vw, vh, true))
                             ? state.lastHudElement
                             : (findNativeSeekControl() || findNativePlayPauseButton());
                         if (target) {
-                            applyFocus(target);
-                        } else if (!ensureFocus()) {
+                            applyFocus(target, ov1);
+                        } else if (!ensureFocus(ov1)) {
                             state.hudWakeFocusRetryTimer = setTimeout(function() {
                                 state.hudWakeFocusRetryTimer = null;
                                 if (!isWatchRoute() || state.hudHidden) {
                                     return;
                                 }
                                 syncWatchPageState();
-                                scanElements(false);
+                                var ov2 = findActiveOverlay(vw, vh);
+                                scanElements(false, ov2);
                                 var retryTarget = findNativeSeekControl() || findNativePlayPauseButton();
                                 if (retryTarget) {
-                                    applyFocus(retryTarget);
+                                    applyFocus(retryTarget, ov2);
                                 } else {
-                                    ensureFocus();
+                                    ensureFocus(ov2);
                                 }
                             }, 120);
                         }
@@ -1377,15 +1510,21 @@ object PlatformWebEngine {
             }
         }
 
-        scanElements(false);
+        if (state.currentElement && state.currentElement.tagName === "INPUT" && state.currentElement.type === "range" && !isSeekControlElement(state.currentElement)) {
+            if (direction === "left" || direction === "right") {
+                stepRangeInput(state.currentElement, direction === "right");
+                return;
+            }
+        }
+
+        scanElements(!!isRepeat, activeOverlayNow);
         if (state.spatialMap.length === 0) {
             return;
         }
-        var activeOverlayNow = findActiveOverlay(vw, vh);
         if (!state.currentElement || !document.body.contains(state.currentElement) || !findEntryForElement(state.currentElement)) {
             var first = pickInitialEntry(activeOverlayNow);
             if (first) {
-                applyFocus(first.el);
+                applyFocus(first.el, activeOverlayNow);
             }
             return;
         }
@@ -1395,7 +1534,7 @@ object PlatformWebEngine {
         if (direction === "left" || direction === "right") {
             var candHoriz = pickBestHorizontalCandidate(curr, direction, false);
             if (candHoriz) {
-                applyFocus(candHoriz.el);
+                applyFocus(candHoriz.el, activeOverlayNow);
                 return;
             }
             var scroller = findHorizontalScroller(curr.el);
@@ -1405,7 +1544,7 @@ object PlatformWebEngine {
                 var maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
                 scroller.scrollLeft = Math.max(0, Math.min(maxScroll, prevScrollLeft + deltaX));
                 if (Math.abs(scroller.scrollLeft - prevScrollLeft) > 2) {
-                    scanElements(false);
+                    scanElements(false, activeOverlayNow);
                     curr = measureCurr(curr.el);
                     var nextInCarousel = null;
                     var bestInCarouselScore = 1e12;
@@ -1424,7 +1563,7 @@ object PlatformWebEngine {
                         }
                     }
                     if (nextInCarousel) {
-                        applyFocus(nextInCarousel.el);
+                        applyFocus(nextInCarousel.el, activeOverlayNow);
                     }
                     return;
                 }
@@ -1432,7 +1571,7 @@ object PlatformWebEngine {
             if (activeOverlayNow) {
                 var fallbackHoriz = pickBestHorizontalCandidate(curr, direction, true);
                 if (fallbackHoriz) {
-                    applyFocus(fallbackHoriz.el);
+                    applyFocus(fallbackHoriz.el, activeOverlayNow);
                 }
             }
             return;
@@ -1463,7 +1602,7 @@ object PlatformWebEngine {
                 var before = node.scrollTop;
                 node.scrollTop = before + deltaY;
                 if (Math.abs(node.scrollTop - before) > 1) {
-                    setTimeout(function() { scanElements(false); }, 60);
+                    setTimeout(function() { scanElements(false, overlay); }, 60);
                     return true;
                 }
             }
@@ -1471,7 +1610,7 @@ object PlatformWebEngine {
                 var beforeOverlay = overlay.scrollTop;
                 overlay.scrollTop = beforeOverlay + deltaY;
                 if (Math.abs(overlay.scrollTop - beforeOverlay) > 1) {
-                    setTimeout(function() { scanElements(false); }, 60);
+                    setTimeout(function() { scanElements(false, overlay); }, 60);
                     return true;
                 }
             }
@@ -1482,18 +1621,18 @@ object PlatformWebEngine {
             var currInHdr = isInHeaderBar(curr.el);
             var downCand = pickBestVerticalCandidate(curr, "down", currInHdr, false);
             if (downCand) {
-                applyFocus(downCand.el);
+                applyFocus(downCand.el, activeOverlayNow);
                 return;
             }
             if (activeOverlayNow) {
                 tryScrollOverlayVertically(activeOverlayNow, 200);
             } else if (!isWatchRoute()) {
                 window.scrollBy(0, 360);
-                scanElements(false);
+                scanElements(false, null);
                 curr = measureCurr(curr.el);
                 var revealedDown = pickBestVerticalCandidate(curr, "down", true, false);
                 if (revealedDown) {
-                    applyFocus(revealedDown.el);
+                    applyFocus(revealedDown.el, null);
                 }
             }
             return;
@@ -1503,7 +1642,7 @@ object PlatformWebEngine {
             if (activeOverlayNow || isWatchRoute()) {
                 var upOverlayCand = pickBestVerticalCandidate(curr, "up", false, false);
                 if (upOverlayCand) {
-                    applyFocus(upOverlayCand.el);
+                    applyFocus(upOverlayCand.el, activeOverlayNow);
                     return;
                 }
                 if (activeOverlayNow) {
@@ -1515,7 +1654,7 @@ object PlatformWebEngine {
             if (isInHeaderBar(curr.el)) {
                 var upInHdr = pickBestVerticalCandidate(curr, "up", false, true);
                 if (upInHdr) {
-                    applyFocus(upInHdr.el);
+                    applyFocus(upInHdr.el, null);
                 }
                 return;
             }
@@ -1523,16 +1662,16 @@ object PlatformWebEngine {
             var scrollYNow = window.pageYOffset || document.documentElement.scrollTop || 0;
             var upContentCand = pickBestVerticalCandidate(curr, "up", true, false);
             if (upContentCand) {
-                applyFocus(upContentCand.el);
+                applyFocus(upContentCand.el, null);
                 return;
             }
             if (scrollYNow > 80) {
                 window.scrollBy(0, -360);
-                scanElements(false);
+                scanElements(false, null);
                 curr = measureCurr(curr.el);
                 var revealedUp = pickBestVerticalCandidate(curr, "up", true, false);
                 if (revealedUp) {
-                    applyFocus(revealedUp.el);
+                    applyFocus(revealedUp.el, null);
                     return;
                 }
                 if ((window.pageYOffset || document.documentElement.scrollTop || 0) > 80) {
@@ -1541,7 +1680,7 @@ object PlatformWebEngine {
             }
             var headerCand = pickBestVerticalCandidate(curr, "up", false, true);
             if (headerCand) {
-                applyFocus(headerCand.el);
+                applyFocus(headerCand.el, null);
             }
         }
     }
@@ -1684,14 +1823,15 @@ object PlatformWebEngine {
                 }
                 state.hudWakeTimer = setTimeout(function() {
                     syncWatchPageState();
-                    scanElements(false);
+                    var ov = findActiveOverlay(vw, vh);
+                    scanElements(false, ov);
                     var target = (state.lastHudElement && document.body.contains(state.lastHudElement) && isVisibleElement(state.lastHudElement, vw, vh, true))
                         ? state.lastHudElement
                         : (findNativeSeekControl() || findNativePlayPauseButton());
                     if (target) {
-                        applyFocus(target);
+                        applyFocus(target, ov);
                     } else {
-                        ensureFocus();
+                        ensureFocus(ov);
                     }
                 }, 50);
                 return "clicked";
@@ -1804,6 +1944,7 @@ object PlatformWebEngine {
             reportInputFocused(false);
             return "blur-ime";
         }
+        reconcileInputFocus();
 
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
@@ -1895,13 +2036,13 @@ object PlatformWebEngine {
         return null;
     }
 
-    function toggleVideo() {
+    function setVideoPausedState(shouldPlay) {
         var vid = findActiveVideo();
         if (!vid) {
             return false;
         }
         try {
-            if (vid.paused) {
+            if (shouldPlay) {
                 vid.play();
                 showPlayerControls(true);
             } else {
@@ -1912,6 +2053,14 @@ object PlatformWebEngine {
         } catch (e) {
             return false;
         }
+    }
+
+    function toggleVideo() {
+        var vid = findActiveVideo();
+        if (!vid) {
+            return false;
+        }
+        return setVideoPausedState(vid.paused);
     }
 
     function seekVideo(deltaSeconds) {
@@ -1951,9 +2100,9 @@ object PlatformWebEngine {
                 if (overlay && !overlay.contains(target)) {
                     return;
                 }
-                scanElements(false);
+                scanElements(false, overlay);
                 if (findEntryForElement(target) && isVisibleElement(target, vw, vh, true)) {
-                    applyFocus(target);
+                    applyFocus(target, overlay);
                 }
             }, true);
             document.addEventListener("focusout", function(ev) {
@@ -1976,6 +2125,7 @@ object PlatformWebEngine {
             state.refreshTimer = setTimeout(function() {
                 state.refreshTimer = null;
                 state.cacheTime = 0;
+                reconcileInputFocus();
                 if (isWatchRoute() && state.hudHidden) {
                     return;
                 }
@@ -1987,7 +2137,7 @@ object PlatformWebEngine {
                     !document.body.contains(state.currentElement) ||
                     (overlay && !overlay.contains(state.currentElement));
                 if (needRefocus) {
-                    ensureFocus();
+                    ensureFocus(overlay);
                 }
                 emitContentReadyOnce();
             }, 300);
@@ -2028,6 +2178,7 @@ object PlatformWebEngine {
                 activateOrTap: activateOrTap,
                 dismissActiveOverlay: dismissActiveOverlay,
                 toggleVideo: toggleVideo,
+                setVideoPlaying: setVideoPausedState,
                 seekVideo: seekVideo,
                 releaseOverlay: releaseOverlaySafely,
                 getCount: function() { return state.spatialMap.length; }
@@ -2044,6 +2195,7 @@ object PlatformWebEngine {
             activateOrTap: activateOrTap,
             dismissActiveOverlay: dismissActiveOverlay,
             toggleVideo: toggleVideo,
+            setVideoPlaying: setVideoPausedState,
             seekVideo: seekVideo,
             releaseOverlay: releaseOverlaySafely,
             getCount: function() { return state.spatialMap.length; }
@@ -2061,7 +2213,7 @@ object PlatformWebEngine {
     } catch (eResume) {}
 
     refresh();
-})("$safeToken");
+})("__CJ_BRIDGE_TOKEN__");
 """
     }
 
@@ -2093,11 +2245,32 @@ object PlatformWebEngine {
     fun moveFocus(
         webView: WebView,
         direction: String,
+        isRepeat: Boolean = false,
         safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
     ) {
         safeEvaluate(
             webView,
-            "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.move('$direction'); }"
+            "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.move('$direction', $isRepeat); }"
+        ) {}
+    }
+
+    fun playVideo(
+        webView: WebView,
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
+    ) {
+        safeEvaluate(
+            webView,
+            "if (window.__cinejoySpatialNav && window.__cinejoySpatialNav.setVideoPlaying) { window.__cinejoySpatialNav.setVideoPlaying(true); }"
+        ) {}
+    }
+
+    fun pauseVideo(
+        webView: WebView,
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
+    ) {
+        safeEvaluate(
+            webView,
+            "if (window.__cinejoySpatialNav && window.__cinejoySpatialNav.setVideoPlaying) { window.__cinejoySpatialNav.setVideoPlaying(false); }"
         ) {}
     }
 

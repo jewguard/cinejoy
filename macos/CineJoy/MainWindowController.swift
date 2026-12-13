@@ -18,13 +18,103 @@ private final class WeakMacScriptHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private enum MacWebDialogHelper {
+    static func displayHost(for frame: WKFrameInfo?, webView: WKWebView) -> String {
+        if let frame = frame {
+            let originHost = frame.securityOrigin.host
+            if !originHost.isEmpty {
+                return originHost
+            }
+        }
+        return webView.url?.host ?? "Page"
+    }
+
+    static func runAlert(window: NSWindow?, title: String, message: String, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = String(message.prefix(600))
+        alert.addButton(withTitle: "OK")
+        if let win = window {
+            alert.beginSheetModal(for: win) { _ in
+                completionHandler()
+            }
+        } else {
+            alert.runModal()
+            completionHandler()
+        }
+    }
+
+    static func runConfirm(window: NSWindow?, title: String, message: String, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = String(message.prefix(600))
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        if let win = window {
+            alert.beginSheetModal(for: win) { response in
+                completionHandler(response == .alertFirstButtonReturn)
+            }
+        } else {
+            completionHandler(alert.runModal() == .alertFirstButtonReturn)
+        }
+    }
+
+    static func runPrompt(
+        window: NSWindow?,
+        title: String,
+        prompt: String,
+        defaultText: String?,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = String(prompt.prefix(600))
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = defaultText ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        if let win = window {
+            alert.beginSheetModal(for: win) { response in
+                completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+            }
+        } else {
+            completionHandler(alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+    }
+
+    static func runOpenPanel(
+        window: NSWindow?,
+        parameters: WKOpenPanelParameters,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        if let win = window {
+            panel.beginSheetModal(for: win) { response in
+                completionHandler(response == .OK ? panel.urls : nil)
+            }
+        } else {
+            completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+        }
+    }
+}
+
 private final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let popupWebView: WKWebView
     var onClose: (() -> Void)?
 
-    init(configuration: WKWebViewConfiguration) {
+    init(configuration: WKWebViewConfiguration, initialHost: String) {
+        let darkBg = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
         let popup = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 640), configuration: configuration)
         popup.allowsLinkPreview = false
+        popup.isInspectable = false
+        popup.underPageBackgroundColor = darkBg
         self.popupWebView = popup
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
@@ -33,8 +123,8 @@ private final class MacPopupWindowController: NSWindowController, NSWindowDelega
             defer: false
         )
         win.appearance = NSAppearance(named: .darkAqua)
-        win.title = "CineJoy"
-        win.backgroundColor = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
+        win.title = initialHost.isEmpty ? "CineJoy" : initialHost
+        win.backgroundColor = darkBg
         win.isReleasedWhenClosed = false
         win.contentView = popup
         win.center()
@@ -46,6 +136,12 @@ private final class MacPopupWindowController: NSWindowController, NSWindowDelega
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private func updateHostTitle(_ url: URL?) {
+        if let host = url?.host, !host.isEmpty {
+            window?.title = host
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -63,10 +159,78 @@ private final class MacPopupWindowController: NSWindowController, NSWindowDelega
     ) {
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
+            if isMain {
+                updateHostTitle(navigationAction.request.url)
+            }
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
         }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        updateHostTitle(webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        updateHostTitle(webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        updateHostTitle(webView.url)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        MacWebDialogHelper.runAlert(
+            window: window,
+            title: MacWebDialogHelper.displayHost(for: frame, webView: webView),
+            message: message,
+            completionHandler: completionHandler
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        MacWebDialogHelper.runConfirm(
+            window: window,
+            title: MacWebDialogHelper.displayHost(for: frame, webView: webView),
+            message: message,
+            completionHandler: completionHandler
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        MacWebDialogHelper.runPrompt(
+            window: window,
+            title: MacWebDialogHelper.displayHost(for: frame, webView: webView),
+            prompt: prompt,
+            defaultText: defaultText,
+            completionHandler: completionHandler
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        MacWebDialogHelper.runOpenPanel(window: window, parameters: parameters, completionHandler: completionHandler)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -87,6 +251,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
     private static let splashTimeoutSeconds: TimeInterval = 3.5
+    private static let blankWatchdogDelaySeconds: TimeInterval = 12.0
+    private static let maxPopups = 3
+    private static let blankPageJS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
 
     private let updater: GitHubUpdater
     private var webView: WKWebView!
@@ -97,6 +264,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var errorMessageLabel: NSTextField?
     private var errorStatusLabel: NSTextField?
     private var errorRetryTimer: Timer?
+    private var blankWatchdogTimer: Timer?
+    private var blankWatchdogGeneration = 0
+    private var blankReloadAttemptedURL: URL?
     private var updateInitialTimer: Timer?
     private var updatePeriodicTimer: Timer?
     private var failedAttempts = 0
@@ -107,7 +277,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var pendingUpdateBannerVersion: String?
     private var pendingUpdateCanApplyInPlace = false
     private var dismissedBannerVersion: String?
-    private var activePopup: MacPopupWindowController?
+    private var activePopups: [MacPopupWindowController] = []
     private var isRestartingForUpdate = false
 
     init(updater: GitHubUpdater) {
@@ -145,8 +315,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     deinit {
         splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
+        blankWatchdogTimer?.invalidate()
         updateInitialTimer?.invalidate()
         updatePeriodicTimer?.invalidate()
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative")
     }
 
@@ -167,7 +340,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func toggleFullscreen() {
-        window?.toggleFullScreen(nil)
+        let script = "(function(){var el=document.fullscreenElement||document.webkitFullscreenElement;if(el){if(typeof document.exitFullscreen==='function'){document.exitFullscreen();}else if(typeof document.webkitExitFullscreen==='function'){document.webkitExitFullscreen();}return true;}var v=document.querySelector('video');if(v&&v.webkitDisplayingFullscreen&&typeof v.webkitExitFullscreen==='function'){v.webkitExitFullscreen();return true;}return false;})()"
+        webView.evaluateJavaScript(script) { [weak self] raw, _ in
+            if (raw as? Bool) == true {
+                return
+            }
+            self?.window?.toggleFullScreen(nil)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let win = window, win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -175,12 +360,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         splashTimeoutTimer = nil
         errorRetryTimer?.invalidate()
         errorRetryTimer = nil
+        cancelBlankWatchdog()
         updateInitialTimer?.invalidate()
         updateInitialTimer = nil
         updatePeriodicTimer?.invalidate()
         updatePeriodicTimer = nil
-        activePopup?.close()
-        activePopup = nil
+        let popups = activePopups
+        activePopups.removeAll()
+        for p in popups {
+            p.close()
+        }
         if !isRestartingForUpdate {
             webView?.closeAllMediaPresentations(completionHandler: nil)
             webView?.stopLoading()
@@ -197,19 +386,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        if window?.occlusionState.contains(.visible) == true {
+            webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let win = window else { return }
+        if !win.occlusionState.contains(.visible) {
+            webView.requestMediaPlaybackState { [weak self] state in
+                guard let self = self,
+                      let w = self.window,
+                      !w.occlusionState.contains(.visible) else { return }
+                if state == .none || state == .paused {
+                    self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+                }
+            }
+        } else if !win.isMiniaturized {
+            webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        }
     }
 
     private func dynamicMacSafariApplicationName() -> String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        let safariMajor = max(17, os.majorVersion + 3)
+        let safariMajor = os.majorVersion >= 26 ? os.majorVersion : max(17, os.majorVersion + 3)
         return "Version/\(safariMajor).\(os.minorVersion) Safari/605.1.15"
     }
 
     private func setupWebView(in win: NSWindow) {
+        let darkBg = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
         let rootView = NSView(frame: win.contentLayoutRect)
         rootView.wantsLayer = true
-        rootView.layer?.backgroundColor = NSColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0).cgColor
+        rootView.layer?.backgroundColor = darkBg.cgColor
         win.contentView = rootView
 
         let contentController = WKUserContentController()
@@ -234,6 +442,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.applicationNameForUserAgent = dynamicMacSafariApplicationName()
 
         let wk = WKWebView(frame: rootView.bounds, configuration: config)
@@ -243,7 +452,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         wk.allowsBackForwardNavigationGestures = true
         wk.allowsLinkPreview = false
         wk.allowsMagnification = false
-        wk.setValue(false, forKey: "drawsBackground")
+        wk.isInspectable = false
+        wk.underPageBackgroundColor = darkBg
         rootView.addSubview(wk)
         webView = wk
 
@@ -327,25 +537,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         updateInitialTimer?.invalidate()
         updatePeriodicTimer?.invalidate()
 
-        updateInitialTimer = Timer.scheduledTimer(
-            withTimeInterval: GitHubUpdater.initialCheckDelaySeconds,
+        let initial = Timer(
+            timeInterval: GitHubUpdater.initialCheckDelaySeconds,
             repeats: false
         ) { [weak self] _ in
             self?.runUpdateCheck()
         }
-        if let timer = updateInitialTimer {
-            RunLoop.main.add(timer, forMode: .common)
-        }
+        RunLoop.main.add(initial, forMode: .common)
+        updateInitialTimer = initial
 
-        updatePeriodicTimer = Timer.scheduledTimer(
-            withTimeInterval: GitHubUpdater.periodicCheckIntervalSeconds,
+        let periodic = Timer(
+            timeInterval: GitHubUpdater.periodicCheckIntervalSeconds,
             repeats: true
         ) { [weak self] _ in
             self?.runUpdateCheck()
         }
-        if let timer = updatePeriodicTimer {
-            RunLoop.main.add(timer, forMode: .common)
-        }
+        periodic.tolerance = 60.0
+        RunLoop.main.add(periodic, forMode: .common)
+        updatePeriodicTimer = periodic
     }
 
     static func isAutoUpdatePreferenceEnabled() -> Bool {
@@ -360,12 +569,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     private func syncNativeAutoUpdateStateToWeb() {
-        guard !isAutoUpdateEnabled(),
-              AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
+        let enabled = isAutoUpdateEnabled() ? "true" : "false"
         webView.evaluateJavaScript(
-            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(false); }",
+            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(\(enabled)); }",
             completionHandler: nil
         )
     }
@@ -440,8 +649,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
+        let validOrigin = origin.protocol.lowercased() == "https" &&
+            AdBlockerRules.isCineJoyHost(origin.host) &&
+            (origin.port == 0 || origin.port == 443)
         guard message.name == "cinejoyNative",
               message.frameInfo.isMainFrame,
+              validOrigin,
               AdBlockerRules.isCineJoyHttpsURL(message.frameInfo.request.url),
               let dict = message.body as? [String: Any],
               let msgType = dict["type"] as? String else {
@@ -449,10 +663,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
         switch msgType {
         case "contentReady":
+            cancelBlankWatchdog()
+            blankReloadAttemptedURL = nil
             dismissSplash()
             syncNativeAutoUpdateStateToWeb()
             pushUpdateBannerIfReady()
         case "routeChanged":
+            cancelBlankWatchdog()
             if let urlStr = dict["url"] as? String, let url = URL(string: urlStr) {
                 saveLastURL(url)
             }
@@ -469,12 +686,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                     self.splashTimeoutTimer = nil
                     self.errorRetryTimer?.invalidate()
                     self.errorRetryTimer = nil
+                    self.cancelBlankWatchdog()
                     self.updateInitialTimer?.invalidate()
                     self.updateInitialTimer = nil
                     self.updatePeriodicTimer?.invalidate()
                     self.updatePeriodicTimer = nil
-                    self.activePopup?.close()
-                    self.activePopup = nil
+                    let popups = self.activePopups
+                    self.activePopups.removeAll()
+                    for p in popups {
+                        p.close()
+                    }
                     self.webView?.closeAllMediaPresentations(completionHandler: nil)
                     self.webView?.stopLoading()
                     self.window?.orderOut(nil)
@@ -514,11 +735,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 if !enabled {
                     updater.disarmDeferredApply()
                     updateWindowTitle()
-                } else if pendingUpdateBannerJSON != nil {
-                    pushUpdateBannerIfReady()
                 } else {
-                    updateWindowTitle()
-                    runUpdateCheck()
+                    if updater.stagedUpdate?.canApplyInPlace == true && dismissedBannerVersion != nil {
+                        updater.armDeferredApply()
+                    }
+                    if pendingUpdateBannerJSON != nil {
+                        pushUpdateBannerIfReady()
+                    } else {
+                        updateWindowTitle()
+                        runUpdateCheck()
+                    }
                 }
             }
         case "checkForUpdatesNow":
@@ -550,6 +776,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             }
         case "toggleFullscreen":
             toggleFullscreen()
+        case "exitNativeFullscreen":
+            if let win = window, win.styleMask.contains(.fullScreen) {
+                win.toggleFullScreen(nil)
+            }
         default:
             break
         }
@@ -574,39 +804,169 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url,
-           !AdBlockerRules.isAllowedNavigationURL(url, isMainFrame: true) {
+        guard navigationAction.sourceFrame.isMainFrame,
+              let url = navigationAction.request.url,
+              url.absoluteString != "about:blank",
+              AdBlockerRules.isAllowedNavigationURL(url, isMainFrame: true) else {
             return nil
         }
-        activePopup?.close()
-        activePopup = nil
+        guard activePopups.count < Self.maxPopups else {
+            return nil
+        }
         let popupConfig = configuration
         popupConfig.userContentController = WKUserContentController()
-        let popup = MacPopupWindowController(configuration: popupConfig)
+        let popup = MacPopupWindowController(configuration: popupConfig, initialHost: url.host ?? "CineJoy")
         popup.onClose = { [weak self, weak popup] in
-            if let self = self, self.activePopup === popup {
-                self.activePopup = nil
+            if let self = self, let target = popup {
+                self.activePopups.removeAll { $0 === target }
             }
         }
-        activePopup = popup
+        activePopups.append(popup)
         popup.showWindow(nil)
         return popup.popupWebView
     }
 
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        MacWebDialogHelper.runAlert(
+            window: window,
+            title: MacWebDialogHelper.displayHost(for: frame, webView: webView),
+            message: message,
+            completionHandler: completionHandler
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        MacWebDialogHelper.runConfirm(
+            window: window,
+            title: MacWebDialogHelper.displayHost(for: frame, webView: webView),
+            message: message,
+            completionHandler: completionHandler
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        MacWebDialogHelper.runPrompt(
+            window: window,
+            title: MacWebDialogHelper.displayHost(for: frame, webView: webView),
+            prompt: prompt,
+            defaultText: defaultText,
+            completionHandler: completionHandler
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        MacWebDialogHelper.runOpenPanel(window: window, parameters: parameters, completionHandler: completionHandler)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelBlankWatchdog()
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        cancelBlankWatchdog()
         hideErrorOverlay()
         failedAttempts = 0
         saveLastURL(webView.url)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        dismissSplash()
+        if !AdBlockerRules.isCineJoyHttpsURL(webView.url) {
+            dismissSplash()
+        }
         hideErrorOverlay()
         failedAttempts = 0
-        crashRecoveryCount = 0
         saveLastURL(webView.url)
         syncNativeAutoUpdateStateToWeb()
         pushUpdateBannerIfReady()
+        scheduleBlankWatchdog(for: webView.url)
+    }
+
+    private func cancelBlankWatchdog() {
+        blankWatchdogTimer?.invalidate()
+        blankWatchdogTimer = nil
+        blankWatchdogGeneration += 1
+    }
+
+    private func scheduleBlankWatchdog(for url: URL?) {
+        cancelBlankWatchdog()
+        guard let url = url,
+              !isRestartingForUpdate,
+              AdBlockerRules.isCineJoyHttpsURL(url),
+              !url.path.contains("/watch/"),
+              errorOverlay == nil else {
+            return
+        }
+        let gen = blankWatchdogGeneration
+        let timer = Timer(timeInterval: Self.blankWatchdogDelaySeconds, repeats: false) { [weak self] _ in
+            self?.checkBlankPage(expectedURL: url, generation: gen)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        blankWatchdogTimer = timer
+    }
+
+    private func checkBlankPage(expectedURL: URL, generation: Int) {
+        guard generation == blankWatchdogGeneration,
+              !isRestartingForUpdate,
+              let currentURL = webView.url,
+              currentURL == expectedURL,
+              !currentURL.path.contains("/watch/"),
+              errorOverlay == nil else {
+            return
+        }
+        webView.evaluateJavaScript(Self.blankPageJS) { [weak self] raw, _ in
+            guard let self = self,
+                  generation == self.blankWatchdogGeneration,
+                  !self.isRestartingForUpdate,
+                  let status = raw as? String,
+                  status == "blank",
+                  let latestURL = self.webView.url,
+                  latestURL == expectedURL,
+                  !latestURL.path.contains("/watch/"),
+                  self.errorOverlay == nil else {
+                return
+            }
+            if self.blankReloadAttemptedURL == expectedURL {
+                self.dismissSplash()
+                self.lastFailedURL = expectedURL
+                self.showErrorOverlay(
+                    message: "This page did not finish loading.",
+                    allowAutoRetry: false
+                )
+            } else {
+                self.blankReloadAttemptedURL = expectedURL
+                let dataTypes: Set<String> = [
+                    WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeServiceWorkerRegistrations
+                ]
+                WKWebsiteDataStore.default().removeData(ofTypes: dataTypes, modifiedSince: .distantPast) { [weak self] in
+                    DispatchQueue.main.async {
+                        self?.webView?.reloadFromOrigin()
+                    }
+                }
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -618,6 +978,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelBlankWatchdog()
+        if isRestartingForUpdate {
+            return
+        }
         let now = Date().timeIntervalSinceReferenceDate
         if now - crashWindowStart > Self.crashWindowSeconds {
             crashWindowStart = now
@@ -638,6 +1002,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     private func handleLoadFailure(_ error: Error) {
+        cancelBlankWatchdog()
+        if isRestartingForUpdate {
+            return
+        }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
             return

@@ -2,6 +2,7 @@ import Foundation
 
 enum IOSUpdateCheckStatus: String {
     case available
+    case downloading
     case upToDate = "up_to_date"
     case rateLimited = "rate_limited"
     case error
@@ -191,9 +192,11 @@ final class GitHubUpdateNotifier {
     private var activeTask: URLSessionDataTask?
     private var activeSession: URLSession?
     private var sessionEtag: String?
-    private var lastManualCheckAt: TimeInterval = 0
+    private var lastManualCheckAt: TimeInterval?
+    private var activeCheckUsedEtag = false
     private var pendingCompletions: [(Bool, (IOSUpdateCheckResult) -> Void)] = []
     private(set) var latestNotice: IOSUpdateNotice?
+    private(set) var lastAvailableReleaseURL: URL?
 
     init(
         currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.9",
@@ -451,8 +454,8 @@ final class GitHubUpdateNotifier {
             lock.unlock()
             return
         }
-        if manual && lastManualCheckAt > 0 && (now - lastManualCheckAt) < Self.manualCheckCooldownSeconds {
-            let remaining = Self.manualCheckCooldownSeconds - (now - lastManualCheckAt)
+        if manual, let prevCheck = lastManualCheckAt, (now - prevCheck) < Self.manualCheckCooldownSeconds {
+            let remaining = Self.manualCheckCooldownSeconds - (now - prevCheck)
             lock.unlock()
             let limitedRes = IOSUpdateCheckResult(
                 status: .rateLimited,
@@ -467,6 +470,8 @@ final class GitHubUpdateNotifier {
         if manual {
             lastManualCheckAt = now
         }
+        let sentEtag: String? = (!manual) ? activeEtagForRequest() : nil
+        activeCheckUsedEtag = (sentEtag != nil)
         pendingCompletions.append((manual, completion))
         lock.unlock()
 
@@ -474,7 +479,7 @@ final class GitHubUpdateNotifier {
         request.timeoutInterval = 12
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        if !manual, let etag = activeEtagForRequest() {
+        if let etag = sentEtag {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
 
@@ -490,6 +495,8 @@ final class GitHubUpdateNotifier {
             let cancelled = self.isCancelled
             let existingNotice = self.latestNotice
             let completions = self.pendingCompletions
+            let usedEtag = self.activeCheckUsedEtag
+            self.activeCheckUsedEtag = false
             self.isChecking = false
             self.activeTask = nil
             self.activeSession = nil
@@ -509,10 +516,25 @@ final class GitHubUpdateNotifier {
                 return
             }
             if statusCode == 304 {
-                if let cached = existingNotice {
-                    dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", retryAfterSeconds: nil))
-                } else {
-                    dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
+                let manualWaiters = completions.filter { $0.0 }.map { $0.1 }
+                let autoWaiters = completions.filter { !$0.0 }.map { $0.1 }
+                if !autoWaiters.isEmpty {
+                    if let cached = existingNotice {
+                        dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", retryAfterSeconds: nil))
+                    } else {
+                        dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
+                    }
+                }
+                if !manualWaiters.isEmpty {
+                    if usedEtag {
+                        for idx in manualWaiters.indices {
+                            self.checkForUpdateDetailed(manual: true, completion: manualWaiters[idx])
+                        }
+                    } else if let cached = existingNotice {
+                        dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", retryAfterSeconds: nil))
+                    } else {
+                        dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
+                    }
                 }
                 return
             }
@@ -530,10 +552,11 @@ final class GitHubUpdateNotifier {
                 dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
                 return
             }
-            guard let tag = json["tag_name"] as? String else {
+            guard let rawTag = json["tag_name"] as? String else {
                 dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Unable to read update information.", retryAfterSeconds: nil))
                 return
             }
+            let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
             if !Self.isNewer(tag: tag, than: self.currentVersion) {
                 self.saveEtag(responseEtag)
                 self.setSessionEtag(responseEtag)
@@ -569,6 +592,7 @@ final class GitHubUpdateNotifier {
                 let isNowCancelled = self.isCancelled
                 if !isNowCancelled {
                     self.latestNotice = notice
+                    self.lastAvailableReleaseURL = pinnedTagURL
                 }
                 self.lock.unlock()
                 if isNowCancelled {
