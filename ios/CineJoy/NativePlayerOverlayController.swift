@@ -23,6 +23,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var mediaLoader: ResilientMediaLoader?
     private var statusObserver: NSKeyValueObservation?
     private var failObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var isRestoringFromPictureInPicture = false
     private var controlsHideTimer: Timer?
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
@@ -45,6 +48,12 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         controlsHideTimer?.invalidate()
         statusObserver?.invalidate()
         if let obs = failObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = routeChangeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
         mediaLoader?.invalidate()
@@ -90,11 +99,11 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
               let originalURL = URL(string: urlString) else {
             return
         }
-        close()
+        resetPlayerState(notifyVisibility: false)
         try? AVAudioSession.sharedInstance().setActive(true)
         activeURLString = urlString
         activeHeaders = headers
-        savedPositionSeconds = max(0, startPositionSeconds)
+        savedPositionSeconds = startPositionSeconds.isFinite ? max(0, startPositionSeconds) : 0
         retryAttempt = 0
         shouldRestoreOnForeground = true
         buildAndPresentPlayer(originalURL: originalURL, headers: headers, seekSeconds: savedPositionSeconds)
@@ -102,6 +111,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     func close() {
+        resetPlayerState(notifyVisibility: true)
+    }
+
+    private func resetPlayerState(notifyVisibility: Bool) {
         retryWorkItem?.cancel()
         retryWorkItem = nil
         cancelControlsHideTimer()
@@ -111,6 +124,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         retryAttempt = 0
         shouldRestoreOnForeground = false
         isPictureInPictureActive = false
+        isRestoringFromPictureInPicture = false
         tearDownPlayerResources()
         if let container = overlayContainerView {
             container.removeFromSuperview()
@@ -119,11 +133,17 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         topChromeBar = nil
         fitToggleButton = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        onVisibilityChanged(false)
+        if notifyVisibility {
+            onVisibilityChanged(false)
+        }
     }
 
-    func releaseForBackground() {
+    func releaseForBackground(forceWhenPausedOnly: Bool = true) {
         if isPictureInPictureActive || player?.isExternalPlaybackActive == true {
+            return
+        }
+        if forceWhenPausedOnly, let p = player,
+           (p.timeControlStatus == .playing || p.timeControlStatus == .waitingToPlayAtSpecifiedRate) {
             return
         }
         guard activeURLString != nil else {
@@ -236,11 +256,16 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 switch item.status {
                 case .readyToPlay:
                     self.retryAttempt = 0
-                    if seekSeconds > 1.0 {
+                    if seekSeconds.isFinite && seekSeconds > 1.0 {
                         let targetTime = CMTime(seconds: seekSeconds, preferredTimescale: 600)
-                        avPlayer.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+                        avPlayer.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                            if self.player === avPlayer {
+                                avPlayer.play()
+                            }
+                        }
+                    } else {
+                        avPlayer.play()
                     }
-                    avPlayer.play()
                 case .failed:
                     if let nsErr = item.error as NSError?,
                        (nsErr.code == NSURLErrorFileDoesNotExist || nsErr.code == NSURLErrorNoPermissionsToReadFile || nsErr.code == NSURLErrorBadServerResponse) {
@@ -260,6 +285,45 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             queue: .main
         ) { [weak self] _ in
             self?.schedulePlaybackRetry()
+        }
+
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let self = self,
+                  let info = notification.userInfo,
+                  let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
+                return
+            }
+            if type == .began {
+                self.player?.pause()
+            } else if type == .ended {
+                let rawOpts = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
+                if opts.contains(.shouldResume) {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    self.player?.play()
+                }
+            }
+        }
+
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let self = self,
+                  let info = notification.userInfo,
+                  let rawReason = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else {
+                return
+            }
+            if reason == .oldDeviceUnavailable {
+                self.player?.pause()
+            }
         }
     }
 
@@ -302,8 +366,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
 
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 10),
-            bar.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            bar.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: container.safeAreaLayoutGuide.leadingAnchor, constant: 88),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -88),
+            bar.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             bar.heightAnchor.constraint(equalToConstant: 40),
 
             closeBtn.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
@@ -311,15 +376,16 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             closeBtn.widthAnchor.constraint(equalToConstant: 36),
             closeBtn.heightAnchor.constraint(equalToConstant: 36),
 
+            fitBtn.leadingAnchor.constraint(equalTo: closeBtn.trailingAnchor, constant: 10),
+            fitBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            fitBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+            fitBtn.heightAnchor.constraint(equalToConstant: 32),
+
+            routePicker.leadingAnchor.constraint(equalTo: fitBtn.trailingAnchor, constant: 10),
             routePicker.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
             routePicker.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             routePicker.widthAnchor.constraint(equalToConstant: 36),
-            routePicker.heightAnchor.constraint(equalToConstant: 36),
-
-            fitBtn.trailingAnchor.constraint(equalTo: routePicker.leadingAnchor, constant: -10),
-            fitBtn.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            fitBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
-            fitBtn.heightAnchor.constraint(equalToConstant: 32)
+            routePicker.heightAnchor.constraint(equalToConstant: 36)
         ])
 
         topChromeBar = bar
@@ -418,6 +484,14 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             NotificationCenter.default.removeObserver(obs)
             failObserver = nil
         }
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            interruptionObserver = nil
+        }
+        if let obs = routeChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            routeChangeObserver = nil
+        }
         if let avPlayer = player {
             avPlayer.pause()
             avPlayer.replaceCurrentItem(with: nil)
@@ -439,12 +513,28 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
 
     func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
         isPictureInPictureActive = true
+        isRestoringFromPictureInPicture = false
+    }
+
+    func playerViewController(
+        _ playerViewController: AVPlayerViewController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        isPictureInPictureActive = false
+        isRestoringFromPictureInPicture = false
+        if UIApplication.shared.applicationState == .background {
+            player?.pause()
+            releaseForBackground(forceWhenPausedOnly: false)
+        }
     }
 
     func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        let wasRestoring = isRestoringFromPictureInPicture
         isPictureInPictureActive = false
-        if UIApplication.shared.applicationState == .background {
-            releaseForBackground()
+        isRestoringFromPictureInPicture = false
+        if !wasRestoring && UIApplication.shared.applicationState == .background {
+            player?.pause()
+            releaseForBackground(forceWhenPausedOnly: false)
         }
     }
 
@@ -452,7 +542,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         _ playerViewController: AVPlayerViewController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
-        isPictureInPictureActive = false
+        isRestoringFromPictureInPicture = true
         completionHandler(true)
     }
 }

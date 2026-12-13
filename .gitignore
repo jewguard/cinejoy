@@ -62,3 +62,9 @@ windows/out/
 *.vcxproj.user
 *.suo
 __pycache__/
+*.dmg
+SHA256SUMS.txt
+windows/packages/
+*.pdb
+*.pyc
+CMakeUserPresets.json

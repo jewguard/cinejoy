@@ -122,6 +122,7 @@ enum AdBlockerRules {
         if host == "localhost" ||
             host.hasSuffix(".localhost") ||
             host.hasSuffix(".local") ||
+            host.hasSuffix(".localdomain") ||
             host.hasSuffix(".internal") ||
             host.hasSuffix(".home.arpa") {
             return true
@@ -142,16 +143,30 @@ enum AdBlockerRules {
             let isUnspecified = bytes.allSatisfy { $0 == 0 }
             let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
             let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+            let isSiteLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0xC0
             let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
             let isMulticast = bytes[0] == 0xFF
-            if isUnspecified || isLoopback || isLinkLocal || isUniqueLocal || isMulticast {
+            let isDiscard = bytes[0] == 0x01 && bytes[1] == 0x00 && bytes[2..<8].allSatisfy { $0 == 0 }
+            let isDoc = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8
+            if isUnspecified || isLoopback || isLinkLocal || isSiteLocal || isUniqueLocal || isMulticast || isDiscard || isDoc {
                 return true
+            }
+            if bytes[0] == 0x20 && bytes[1] == 0x02 {
+                let sixToFour = (UInt32(bytes[2]) << 24) |
+                    (UInt32(bytes[3]) << 16) |
+                    (UInt32(bytes[4]) << 8) |
+                    UInt32(bytes[5])
+                if isDisallowedIPv4(sixToFour) {
+                    return true
+                }
             }
             let isV4Mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
             let isV4Compat = bytes[0..<12].allSatisfy { $0 == 0 }
             let isNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
                 bytes[4..<12].allSatisfy { $0 == 0 }
-            if isV4Mapped || isV4Compat || isNat64 {
+            let isLocalNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
+                bytes[4] == 0x00 && bytes[5] == 0x01 && bytes[6..<12].allSatisfy { $0 == 0 }
+            if isV4Mapped || isV4Compat || isNat64 || isLocalNat64 {
                 let mapped = (UInt32(bytes[12]) << 24) |
                     (UInt32(bytes[13]) << 16) |
                     (UInt32(bytes[14]) << 8) |
@@ -187,18 +202,52 @@ enum AdBlockerRules {
     }
 
     static func isCineJoyHost(_ host: String?) -> Bool {
-        guard let host = host, !host.isEmpty else {
+        guard let rawHost = host else {
             return false
         }
-        let normalized = host.lowercased()
-        return normalized == "cinejoy.pk" || normalized.hasSuffix(".cinejoy.pk")
+        var normalized = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while normalized.hasSuffix(".") {
+            normalized.removeLast()
+        }
+        guard !normalized.isEmpty else {
+            return false
+        }
+        return normalized == "cinejoy.pk" || normalized == "www.cinejoy.pk"
+    }
+
+    private static func hostMatchesDomain(_ host: String, domain: String) -> Bool {
+        return host == domain || host.hasSuffix("." + domain)
     }
 
     static func isAllowedServiceHost(_ host: String?) -> Bool {
-        guard let host = host, !host.isEmpty else {
+        guard let rawHost = host else {
             return false
         }
-        return true
+        var normalized = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while normalized.hasSuffix(".") {
+            normalized.removeLast()
+        }
+        guard !normalized.isEmpty, !isDisallowedMediaHost(normalized) else {
+            return false
+        }
+        return normalized == "cinejoy.pk" ||
+            normalized == "www.cinejoy.pk" ||
+            hostMatchesDomain(normalized, domain: "wing.st") ||
+            hostMatchesDomain(normalized, domain: "themoviedb.org") ||
+            hostMatchesDomain(normalized, domain: "tmdb.org") ||
+            hostMatchesDomain(normalized, domain: "cloudflare.com") ||
+            hostMatchesDomain(normalized, domain: "cloudflarecaptcha.com") ||
+            hostMatchesDomain(normalized, domain: "dnstest.dev") ||
+            hostMatchesDomain(normalized, domain: "ddos-guard.net") ||
+            hostMatchesDomain(normalized, domain: "hcaptcha.com") ||
+            hostMatchesDomain(normalized, domain: "recaptcha.net") ||
+            normalized == "accounts.google.com" ||
+            normalized == "appleid.apple.com" ||
+            normalized == "github.com" ||
+            normalized == "discord.com" ||
+            normalized == "cdn.discordapp.com" ||
+            normalized == "api.introdb.app" ||
+            normalized == "api.theintrodb.org"
     }
 
     static func isCineJoyHttpsURL(_ url: URL?) -> Bool {
@@ -227,11 +276,14 @@ enum AdBlockerRules {
         }
         guard !hasRawUserInfo(url),
               url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty,
+              !isDisallowedMediaHost(host),
               !isBlocked(url) else {
             return false
         }
         if isMainFrame {
-            return isAllowedServiceHost(url.host)
+            return isAllowedServiceHost(host)
         }
         return true
     }

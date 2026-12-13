@@ -36,7 +36,11 @@ object ResilientNetworkClient {
         }
     }
 
+    @Volatile
+    private var clientInitialized = false
+
     val okHttpClient: OkHttpClient by lazy {
+        clientInitialized = true
         OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -46,5 +50,17 @@ object ResilientNetworkClient {
             .followSslRedirects(false)
             .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
             .build()
+    }
+
+    fun isInitialized(): Boolean = clientInitialized
+
+    fun evictIdleConnectionsIfInitialized() {
+        if (!clientInitialized) {
+            return
+        }
+        try {
+            okHttpClient.connectionPool.evictAll()
+        } catch (_: Throwable) {
+        }
     }
 }

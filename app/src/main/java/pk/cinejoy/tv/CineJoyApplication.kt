@@ -1,11 +1,13 @@
 package pk.cinejoy.tv
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Process
 import java.net.InetAddress
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
@@ -88,32 +90,58 @@ class CineJoyApplication : Application() {
     }
 
     private fun prewarmDnsAsync() {
-        Thread({
-            try {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            } catch (_: Throwable) {
-            }
-            val hosts = arrayOf(
-                "cinejoy.pk",
-                "api.themoviedb.org",
-                "image.tmdb.org",
-                "lists2.wing.st",
-                "server2.wing.st",
-                "api2.wing.st",
-                "imdb2.wing.st",
-                "subs2.wing.st",
-                "recaps.wing.st"
-            )
-            for (host in hosts) {
-                try {
-                    InetAddress.getByName(host)
-                } catch (_: Throwable) {
+        val homeHosts = arrayOf(
+            "cinejoy.pk",
+            "api.themoviedb.org",
+            "image.tmdb.org",
+            "lists2.wing.st",
+            "server2.wing.st"
+        )
+        val watchHosts = arrayOf(
+            "api2.wing.st",
+            "imdb2.wing.st",
+            "subs2.wing.st",
+            "recaps.wing.st",
+            "trailers.wing.st"
+        )
+        try {
+            val executor = Executors.newFixedThreadPool(4) { runnable ->
+                Thread({
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    } catch (_: Throwable) {
+                    }
+                    runnable.run()
+                }, "CineJoyDnsWarm").apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
                 }
             }
-        }, "CineJoyDnsWarm").apply {
-            isDaemon = true
-            priority = Thread.MIN_PRIORITY
-            start()
+            for (host in homeHosts) {
+                executor.execute {
+                    try {
+                        InetAddress.getByName(host)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            for (host in watchHosts) {
+                executor.execute {
+                    try {
+                        InetAddress.getByName(host)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            executor.shutdown()
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            ResilientNetworkClient.evictIdleConnectionsIfInitialized()
         }
     }
 

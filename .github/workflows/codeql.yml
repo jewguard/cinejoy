@@ -107,7 +107,7 @@ jobs:
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
           cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=1.0.0" "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
-          cmake --build $buildDir --config Release --target cinejoy-windows
+          cmake --build $buildDir --config Release --target cinejoy-windows --parallel
 
       - name: Build iOS and macOS Swift targets
         if: matrix.language == 'swift'

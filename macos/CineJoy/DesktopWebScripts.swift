@@ -7,7 +7,7 @@ enum DesktopWebScripts {
     if (window !== window.top) {
         return;
     }
-    if (location.protocol !== "https:" || !/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)) {
+    if (location.protocol !== "https:" || !/^(www\\.)?cinejoy\\.pk$/i.test(location.hostname)) {
         return;
     }
 
@@ -30,6 +30,28 @@ enum DesktopWebScripts {
             } catch (e) {}
             return "";
         }
+        function isSameOriginModuleScriptError(event) {
+            try {
+                var t = event && event.target ? event.target : null;
+                if (!t || t.tagName !== "SCRIPT") {
+                    return false;
+                }
+                var tp = String((t.type || (t.getAttribute && t.getAttribute("type")) || "")).toLowerCase().replace(/^\\s+|\\s+$/g, "");
+                if (tp !== "module") {
+                    return false;
+                }
+                var src = t.src || (t.getAttribute ? t.getAttribute("src") : "") || "";
+                if (!src) {
+                    return false;
+                }
+                try {
+                    return new URL(src, location.href).origin === location.origin;
+                } catch (eUrl) {
+                    return src.indexOf("/") === 0 && src.indexOf("//") !== 0;
+                }
+            } catch (e) {}
+            return false;
+        }
         function reloadOnceGuarded(key, guardMs) {
             var proceed = false;
             try {
@@ -42,10 +64,6 @@ enum DesktopWebScripts {
                 proceed = true;
             } catch (e) {}
             if (!proceed) {
-                return;
-            }
-            if (key !== "cinejoy_module_reload_at") {
-                location.reload();
                 return;
             }
             var reloaded = false;
@@ -104,6 +122,10 @@ enum DesktopWebScripts {
             }
         }
         function handleModuleError(event) {
+            if (isSameOriginModuleScriptError(event)) {
+                reloadOnceGuarded("cinejoy_module_reload_at", 15000);
+                return;
+            }
             var message = extractErrorMessage(event);
             if (message && moduleErrorPattern.test(message)) {
                 reloadOnceGuarded("cinejoy_module_reload_at", 15000);
@@ -115,6 +137,62 @@ enum DesktopWebScripts {
         try {
             window.addEventListener("unhandledrejection", handleModuleError);
         } catch (e) {}
+        function isCineJoyUiElement(el) {
+            return !!(el && typeof el.id === "string" && el.id.indexOf("cinejoy-") === 0);
+        }
+        function hasNonCineJoyVisibleText(node) {
+            if (!node) {
+                return false;
+            }
+            if (node.nodeType === 3) {
+                return !!(node.nodeValue && node.nodeValue.replace(/^\\s+|\\s+$/g, ""));
+            }
+            if (node.nodeType !== 1) {
+                return false;
+            }
+            var tag = node.tagName ? String(node.tagName).toUpperCase() : "";
+            if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
+                return false;
+            }
+            if (isCineJoyUiElement(node)) {
+                return false;
+            }
+            var hasCjDesc = false;
+            try {
+                hasCjDesc = !!(node.querySelector && node.querySelector('[id^="cinejoy-"]'));
+            } catch (eQ) {
+                hasCjDesc = true;
+            }
+            if (!hasCjDesc) {
+                var ownText = typeof node.innerText === "string" ? node.innerText.replace(/^\\s+|\\s+$/g, "") : "";
+                return !!ownText;
+            }
+            var kids = node.childNodes;
+            for (var i = 0; i < kids.length; i++) {
+                if (hasNonCineJoyVisibleText(kids[i])) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        function hasNonCineJoyMedia() {
+            var nodes = document.querySelectorAll("video, iframe, canvas, img, svg");
+            for (var i = 0; i < nodes.length; i++) {
+                var cur = nodes[i];
+                var insideCj = false;
+                while (cur && cur !== document.documentElement) {
+                    if (isCineJoyUiElement(cur)) {
+                        insideCj = true;
+                        break;
+                    }
+                    cur = cur.parentElement;
+                }
+                if (!insideCj) {
+                    return true;
+                }
+            }
+            return false;
+        }
         function checkBlankPage() {
             try {
                 if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
@@ -123,23 +201,34 @@ enum DesktopWebScripts {
                 if (!document.body) {
                     return;
                 }
-                var text = (document.body.innerText || document.body.textContent || "").replace(/^\\s+|\\s+$/g, "");
-                if (text) {
+                if (hasNonCineJoyVisibleText(document.body)) {
                     return;
                 }
-                if (document.querySelector("video, iframe, canvas, img, svg")) {
+                if (hasNonCineJoyMedia()) {
                     return;
                 }
                 reloadOnceGuarded("cinejoy_blank_reload_at", 20000);
             } catch (e) {}
         }
+        var blankTimer = null;
+        function scheduleBlankCheck() {
+            if (blankTimer) {
+                clearTimeout(blankTimer);
+            }
+            blankTimer = setTimeout(function() {
+                blankTimer = null;
+                checkBlankPage();
+            }, 12000);
+        }
         try {
             if (document.readyState === "loading") {
-                document.addEventListener("DOMContentLoaded", function() {
-                    setTimeout(checkBlankPage, 12000);
-                });
+                var onDomReady = function() {
+                    try { document.removeEventListener("DOMContentLoaded", onDomReady); } catch (eRm) {}
+                    scheduleBlankCheck();
+                };
+                document.addEventListener("DOMContentLoaded", onDomReady);
             }
-            setTimeout(checkBlankPage, 12000);
+            scheduleBlankCheck();
         } catch (e) {}
     })();
 
@@ -149,30 +238,204 @@ enum DesktopWebScripts {
             if (!target || target.querySelector("link[data-cj-preconnect='1']")) {
                 return;
             }
-            var hosts = [
-                "https://api.themoviedb.org",
-                "https://image.tmdb.org",
-                "https://lists2.wing.st",
-                "https://server2.wing.st",
+            var homeHosts = [
+                { href: "https://api.themoviedb.org", cors: true },
+                { href: "https://lists2.wing.st", cors: true },
+                { href: "https://server2.wing.st", cors: true },
+                { href: "https://image.tmdb.org", cors: false }
+            ];
+            for (var i = 0; i < homeHosts.length; i++) {
+                var link = document.createElement("link");
+                link.rel = "preconnect";
+                link.href = homeHosts[i].href;
+                if (homeHosts[i].cors) {
+                    link.crossOrigin = "anonymous";
+                }
+                link.setAttribute("data-cj-preconnect", "1");
+                target.appendChild(link);
+            }
+            var watchHosts = [
                 "https://api2.wing.st",
-                "https://imdb2.wing.st",
                 "https://subs2.wing.st",
+                "https://imdb2.wing.st",
                 "https://recaps.wing.st",
                 "https://trailers.wing.st",
                 "https://api.introdb.app",
                 "https://api.theintrodb.org"
             ];
-            for (var i = 0; i < hosts.length; i++) {
-                var link = document.createElement("link");
-                link.rel = "preconnect";
-                link.href = hosts[i];
-                link.crossOrigin = "anonymous";
-                link.setAttribute("data-cj-preconnect", "1");
-                target.appendChild(link);
+            if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
+                for (var w = 0; w < watchHosts.length; w++) {
+                    var wLink = document.createElement("link");
+                    wLink.rel = "preconnect";
+                    wLink.href = watchHosts[w];
+                    wLink.crossOrigin = "anonymous";
+                    wLink.setAttribute("data-cj-watch-preconnect", "1");
+                    target.appendChild(wLink);
+                }
+            } else {
+                for (var d = 0; d < watchHosts.length; d++) {
+                    var dLink = document.createElement("link");
+                    dLink.rel = "dns-prefetch";
+                    dLink.href = watchHosts[d];
+                    dLink.setAttribute("data-cj-dns-prefetch", "1");
+                    target.appendChild(dLink);
+                }
             }
         } catch (e) {}
     })();
 
+    window.__cinejoyEnsureWatchPreconnects = function() {
+        try {
+            var target = document.head || document.documentElement;
+            if (!target || target.querySelector("link[data-cj-watch-preconnect='1']")) {
+                return;
+            }
+            var watchHosts = [
+                "https://api2.wing.st",
+                "https://subs2.wing.st",
+                "https://imdb2.wing.st",
+                "https://recaps.wing.st",
+                "https://trailers.wing.st",
+                "https://api.introdb.app",
+                "https://api.theintrodb.org"
+            ];
+            for (var w = 0; w < watchHosts.length; w++) {
+                var wLink = document.createElement("link");
+                wLink.rel = "preconnect";
+                wLink.href = watchHosts[w];
+                wLink.crossOrigin = "anonymous";
+                wLink.setAttribute("data-cj-watch-preconnect", "1");
+                target.appendChild(wLink);
+            }
+        } catch (e) {}
+    };
+
+    window.__cinejoyPruneSubtitleTracks = function(video) {
+        try {
+            if (!video) {
+                return;
+            }
+            var tracks = video.querySelectorAll("track");
+            if (tracks.length <= 24) {
+                return;
+            }
+            var navLang = "";
+            try {
+                navLang = String((navigator.language || "").split("-")[0] || "").toLowerCase();
+            } catch (eLang) {}
+            var kept = 0;
+            var toRemove = [];
+            for (var i = 0; i < tracks.length; i++) {
+                var t = tracks[i];
+                var src = t.src || (t.getAttribute && t.getAttribute("src")) || "";
+                var lang = String((t.getAttribute && t.getAttribute("srclang")) || "").toLowerCase();
+                var isLoaded = src.indexOf("blob:") === 0 || (t.track && (t.track.mode === "showing" || (t.track.cues && t.track.cues.length > 0)));
+                var isUserLang = !!(navLang && (lang === navLang || lang.indexOf(navLang) === 0));
+                var isPreferred = isLoaded || isUserLang || (t.hasAttribute && t.hasAttribute("default")) ||
+                    lang === "en" || lang === "eng" || lang === "es" || lang === "fr" || lang === "ar" || lang === "ur";
+                if (isLoaded || (isPreferred && kept < 24)) {
+                    kept++;
+                } else {
+                    toRemove.push(t);
+                }
+            }
+            for (var j = 0; j < toRemove.length; j++) {
+                var node = toRemove[j];
+                try {
+                    if (node.track) {
+                        node.track.mode = "disabled";
+                    }
+                } catch (eTrk) {}
+                if (node.parentNode) {
+                    node.parentNode.removeChild(node);
+                }
+            }
+        } catch (e) {}
+    };
+
+    window.__cinejoyAttachVideoStallRecovery = function(vid) {
+        try {
+            if (!vid || vid.__cjStallBound) {
+                return;
+            }
+            vid.__cjStallBound = true;
+            var stallTimer = null;
+            var stallAttempts = 0;
+            var lastProgressTime = 0;
+            function clearStallTimer() {
+                if (stallTimer) {
+                    clearTimeout(stallTimer);
+                    stallTimer = null;
+                }
+            }
+            function scheduleStallRecovery() {
+                if (stallTimer || stallAttempts >= 3 || vid.paused || vid.ended) {
+                    return;
+                }
+                var checkStart = vid.currentTime || 0;
+                stallTimer = setTimeout(function() {
+                    stallTimer = null;
+                    if (!document.body || !document.body.contains(vid) || vid.paused || vid.ended) {
+                        return;
+                    }
+                    var nowTime = vid.currentTime || 0;
+                    if (Math.abs(nowTime - checkStart) > 0.25 || Math.abs(nowTime - lastProgressTime) > 0.25) {
+                        lastProgressTime = nowTime;
+                        stallAttempts = 0;
+                        return;
+                    }
+                    if (stallAttempts >= 3) {
+                        return;
+                    }
+                    stallAttempts++;
+                    try {
+                        var nudged = false;
+                        if (vid.buffered && vid.buffered.length > 0) {
+                            for (var bi = 0; bi < vid.buffered.length; bi++) {
+                                var bStart = vid.buffered.start(bi);
+                                var bEnd = vid.buffered.end(bi);
+                                if (bStart > nowTime && (bStart - nowTime) <= 2.0 && bEnd > bStart + 0.1) {
+                                    vid.currentTime = bStart + 0.05;
+                                    nudged = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!nudged && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
+                            vid.currentTime = nowTime + 0.05;
+                        }
+                        var p = vid.play();
+                        if (p && typeof p.catch === "function") {
+                            p.catch(function() {});
+                        }
+                    } catch (eRec) {}
+                }, 6500);
+            }
+            vid.addEventListener("stalled", scheduleStallRecovery);
+            vid.addEventListener("waiting", scheduleStallRecovery);
+            vid.addEventListener("playing", function() {
+                clearStallTimer();
+                stallAttempts = 0;
+                lastProgressTime = vid.currentTime || 0;
+            });
+            vid.addEventListener("timeupdate", function() {
+                var t = vid.currentTime || 0;
+                if (Math.abs(t - lastProgressTime) > 0.25) {
+                    lastProgressTime = t;
+                    stallAttempts = 0;
+                    clearStallTimer();
+                }
+            });
+            vid.addEventListener("pause", clearStallTimer);
+            vid.addEventListener("ended", clearStallTimer);
+            vid.addEventListener("emptied", function() {
+                clearStallTimer();
+                stallAttempts = 0;
+            });
+        } catch (e) {}
+    };
+
+    var mediaExtRe = /\\.(m3u8|ts|m4s|mp4|vtt|srt|aac|key)(\\?|$)/i;
     function isMediaRetryUrl(url) {
         if (!url) {
             return false;
@@ -181,11 +444,15 @@ enum DesktopWebScripts {
         if (lower.indexOf("https://subs2.wing.st/sub/") === 0) {
             return true;
         }
-        var exts = [".m3u8", ".ts", ".m4s", ".mp4", ".vtt", ".srt", ".aac", ".key", "/hls/", "manifest", "segment", "chunk"];
-        for (var i = 0; i < exts.length; i++) {
-            if (lower.indexOf(exts[i]) !== -1) {
-                return true;
-            }
+        var pathAndQuery = "";
+        try {
+            var u = new URL(String(url), location.href);
+            pathAndQuery = (u.pathname || "") + (u.search || "");
+        } catch (eUrl) {
+            pathAndQuery = String(url).replace(/^https?:\\/\\/[^\\/]+/i, "").split("#")[0];
+        }
+        if (mediaExtRe.test(pathAndQuery) || pathAndQuery.toLowerCase().indexOf("/hls/") !== -1) {
+            return true;
         }
         var cdn = ["ttcdn-us.com", "/obj/tos-", "lightspeed.st", "nebula.bright67.online", "erebus.cursed.st"];
         for (var j = 0; j < cdn.length; j++) {
@@ -212,6 +479,47 @@ enum DesktopWebScripts {
         return status === 502 || status === 503 || status === 504;
     }
 
+    function parseRetryAfterMs(rawVal) {
+        if (!rawVal) {
+            return null;
+        }
+        var s = String(rawVal).replace(/^\\s+|\\s+$/g, "");
+        if (!s) {
+            return null;
+        }
+        if (/^[0-9]+$/.test(s)) {
+            var sec = parseInt(s, 10);
+            if (isNaN(sec) || sec < 0) {
+                return null;
+            }
+            var ms = sec * 1000;
+            return ms > 15000 ? -1 : ms;
+        }
+        var parsedDate = Date.parse(s);
+        if (!isNaN(parsedDate)) {
+            var delta = parsedDate - Date.now();
+            if (delta <= 0) {
+                return 0;
+            }
+            return delta > 15000 ? -1 : delta;
+        }
+        return null;
+    }
+
+    function getRetryDelayMs(status, retryAfterHeader, defaultDelay) {
+        if (status !== 429) {
+            return defaultDelay;
+        }
+        var ra = parseRetryAfterMs(retryAfterHeader);
+        if (ra === -1) {
+            return -1;
+        }
+        if (typeof ra === "number" && ra > defaultDelay) {
+            return ra;
+        }
+        return defaultDelay;
+    }
+
     function computeBackoffDelay(attempt) {
         var base = Math.min(150 * Math.pow(2, attempt), 600);
         return base + Math.floor(Math.random() * 100);
@@ -225,6 +533,42 @@ enum DesktopWebScripts {
             err.name = "AbortError";
             return err;
         }
+    }
+
+    function waitWithAbort(delayMs, callerSignal) {
+        return new Promise(function(resolve, reject) {
+            if (callerSignal && callerSignal.aborted) {
+                reject(createAbortError());
+                return;
+            }
+            var timer = null;
+            var onAbort = null;
+            function cleanup() {
+                if (timer) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+                if (onAbort && callerSignal) {
+                    try {
+                        callerSignal.removeEventListener("abort", onAbort);
+                    } catch (e) {}
+                    onAbort = null;
+                }
+            }
+            if (callerSignal) {
+                onAbort = function() {
+                    cleanup();
+                    reject(createAbortError());
+                };
+                try {
+                    callerSignal.addEventListener("abort", onAbort);
+                } catch (eAdd) {}
+            }
+            timer = setTimeout(function() {
+                cleanup();
+                resolve();
+            }, Math.max(0, delayMs));
+        });
     }
 
     function showAuthServerNotice(message) {
@@ -329,6 +673,8 @@ enum DesktopWebScripts {
             timedOut: false,
             callerAborted: false,
             settled: false,
+            usedAbortSignalAny: false,
+            clearTimeout: function() {},
             clear: function() {}
         };
         if (typeof AbortController === "undefined") {
@@ -343,11 +689,18 @@ enum DesktopWebScripts {
             try {
                 controller.abort();
             } catch (e) {}
+            if (listenerAttached && callerSignal) {
+                try {
+                    callerSignal.removeEventListener("abort", onCallerAbort);
+                } catch (eRm) {}
+                listenerAttached = false;
+            }
         };
         if (callerSignal) {
             if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
                 try {
                     composed = AbortSignal.any([callerSignal, controller.signal]);
+                    handle.usedAbortSignalAny = true;
                 } catch (eCompose) {
                     composed = null;
                 }
@@ -375,11 +728,14 @@ enum DesktopWebScripts {
             }, timeoutMs);
         }
         handle.signal = composed || controller.signal;
-        handle.clear = function() {
+        handle.clearTimeout = function() {
             if (timer) {
                 clearTimeout(timer);
                 timer = null;
             }
+        };
+        handle.clear = function() {
+            handle.clearTimeout();
             if (listenerAttached && callerSignal) {
                 try {
                     callerSignal.removeEventListener("abort", onCallerAbort);
@@ -388,6 +744,97 @@ enum DesktopWebScripts {
             }
         };
         return handle;
+    }
+
+    function buildCallArgsWithSignal(reqInput, origInit, isReqObj, attemptSignal) {
+        var callInput = reqInput;
+        var callInit = origInit;
+        if (attemptSignal && attemptSignal !== (origInit && origInit.signal ? origInit.signal : (reqInput && reqInput.signal ? reqInput.signal : null))) {
+            if (isReqObj && typeof Request !== "undefined") {
+                try {
+                    var reqInit = {};
+                    if (origInit) {
+                        for (var rk in origInit) {
+                            if (Object.prototype.hasOwnProperty.call(origInit, rk)) {
+                                reqInit[rk] = origInit[rk];
+                            }
+                        }
+                    }
+                    reqInit.signal = attemptSignal;
+                    callInput = new Request(reqInput, reqInit);
+                    callInit = undefined;
+                } catch (eRequest) {
+                    callInput = reqInput;
+                    callInit = origInit;
+                }
+            } else {
+                var nextInit = {};
+                if (origInit) {
+                    for (var key in origInit) {
+                        if (Object.prototype.hasOwnProperty.call(origInit, key)) {
+                            nextInit[key] = origInit[key];
+                        }
+                    }
+                }
+                nextInit.signal = attemptSignal;
+                callInput = reqInput;
+                callInit = nextInit;
+            }
+        }
+        return { input: callInput, init: callInit };
+    }
+
+    function finalizeResponseAbortForwarding(response, handle, callerSignal) {
+        if (!handle.usedAbortSignalAny && callerSignal && response && response.body && !response.bodyUsed) {
+            handle.clearTimeout();
+            var cleaned = false;
+            function done() {
+                if (!cleaned) {
+                    cleaned = true;
+                    handle.clear();
+                }
+            }
+            var methods = ["text", "json", "arrayBuffer", "blob"];
+            for (var mi = 0; mi < methods.length; mi++) {
+                (function(m) {
+                    if (typeof response[m] === "function") {
+                        var origFn = response[m];
+                        try {
+                            response[m] = function() {
+                                try {
+                                    var p = origFn.apply(this, arguments);
+                                    if (p && typeof p.then === "function") {
+                                        return p.then(function(val) {
+                                            done();
+                                            return val;
+                                        }, function(err) {
+                                            done();
+                                            throw err;
+                                        });
+                                    }
+                                    done();
+                                    return p;
+                                } catch (eM) {
+                                    done();
+                                    throw eM;
+                                }
+                            };
+                        } catch (eWrap) {}
+                    }
+                })(methods[mi]);
+            }
+            if (typeof response.body.cancel === "function") {
+                var origCancel = response.body.cancel;
+                try {
+                    response.body.cancel = function() {
+                        done();
+                        return origCancel.apply(this, arguments);
+                    };
+                } catch (eCancelWrap) {}
+            }
+            return;
+        }
+        handle.clear();
     }
 
     if (!window.__cinejoyNetInstalled) {
@@ -424,76 +871,47 @@ enum DesktopWebScripts {
                         }
                     }
                     var handle = createAttemptSignal(signal, 8000);
-                    var callInput = reqInput;
-                    var callInit = init;
-                    if (handle.signal && handle.signal !== signal) {
-                        if (isReqObj && typeof Request !== "undefined") {
-                            try {
-                                var reqInit = {};
-                                if (init) {
-                                    for (var rk in init) {
-                                        if (Object.prototype.hasOwnProperty.call(init, rk)) {
-                                            reqInit[rk] = init[rk];
-                                        }
-                                    }
-                                }
-                                reqInit.signal = handle.signal;
-                                callInput = new Request(reqInput, reqInit);
-                                callInit = undefined;
-                            } catch (eRequest) {
-                                callInput = reqInput;
-                                callInit = init;
-                            }
-                        } else {
-                            var nextInit = {};
-                            if (init) {
-                                for (var key in init) {
-                                    if (Object.prototype.hasOwnProperty.call(init, key)) {
-                                        nextInit[key] = init[key];
-                                    }
-                                }
-                            }
-                            nextInit.signal = handle.signal;
-                            callInput = reqInput;
-                            callInit = nextInit;
-                        }
-                    }
+                    var callArgs = buildCallArgsWithSignal(reqInput, init, isReqObj, handle.signal);
                     var fetchPromise = null;
                     try {
-                        fetchPromise = origFetch(callInput, callInit);
+                        fetchPromise = origFetch(callArgs.input, callArgs.init);
                     } catch (syncErr) {
                         var syncTimedOut = handle.timedOut;
                         var syncCallerAborted = handle.callerAborted;
                         handle.settled = true;
                         handle.clear();
                         if (syncTimedOut || syncCallerAborted || (signal && signal.aborted)) {
-                            throw createAbortError();
+                            return Promise.reject(createAbortError());
                         }
-                        throw syncErr;
+                        return Promise.reject(syncErr);
                     }
                     return fetchPromise.then(function(response) {
                         var callerAborted = handle.callerAborted;
                         handle.settled = true;
-                        handle.clear();
                         if (callerAborted || (signal && signal.aborted)) {
+                            handle.clear();
                             throw createAbortError();
                         }
                         var transient = isTTFBRetryStatus(response.status);
-                        if (transient && attempt < 1) {
+                        var raHdr = null;
+                        if (transient && response.status === 429 && response.headers && typeof response.headers.get === "function") {
+                            try { raHdr = response.headers.get("retry-after"); } catch (eRa) {}
+                        }
+                        var delay = transient ? getRetryDelayMs(response.status, raHdr, 200) : 200;
+                        if (transient && delay >= 0 && attempt < 1) {
+                            handle.clear();
                             if (response && response.body && typeof response.body.cancel === "function") {
                                 try {
                                     response.body.cancel();
                                 } catch (eBody) {}
                             }
-                            return new Promise(function(resolve, reject) {
-                                setTimeout(function() {
-                                    execTTFBAttempt(attempt + 1).then(resolve, reject);
-                                }, 200);
+                            return waitWithAbort(delay, signal).then(function() {
+                                return execTTFBAttempt(attempt + 1);
                             });
                         }
+                        finalizeResponseAbortForwarding(response, handle, signal);
                         return response;
                     }, function(err) {
-                        var timedOut = handle.timedOut;
                         var callerAborted = handle.callerAborted;
                         handle.settled = true;
                         handle.clear();
@@ -501,10 +919,8 @@ enum DesktopWebScripts {
                             throw createAbortError();
                         }
                         if (attempt < 1) {
-                            return new Promise(function(resolve, reject) {
-                                setTimeout(function() {
-                                    execTTFBAttempt(attempt + 1).then(resolve, reject);
-                                }, 200);
+                            return waitWithAbort(200, signal).then(function() {
+                                return execTTFBAttempt(attempt + 1);
                             });
                         }
                         throw err;
@@ -523,40 +939,77 @@ enum DesktopWebScripts {
                             reqInput = input;
                         }
                     }
-                    return origFetch(reqInput, init).then(function(response) {
-                        if (authRetry && response && response.ok) {
+                    var timeoutMs = authRetry ? 10000 : 15000;
+                    var handle = createAttemptSignal(signal, timeoutMs);
+                    var callArgs = buildCallArgsWithSignal(reqInput, init, isReqObj, handle.signal);
+                    var fetchPromise = null;
+                    try {
+                        fetchPromise = origFetch(callArgs.input, callArgs.init);
+                    } catch (syncErr) {
+                        var syncTimedOut = handle.timedOut;
+                        var syncCallerAborted = handle.callerAborted;
+                        handle.settled = true;
+                        handle.clear();
+                        if (syncCallerAborted || (signal && signal.aborted)) {
+                            return Promise.reject(createAbortError());
+                        }
+                        if (syncTimedOut && attempt < maxRetries) {
+                            var syncDelay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
+                            return waitWithAbort(syncDelay, signal).then(function() {
+                                return execAttempt(attempt + 1);
+                            });
+                        }
+                        if (authRetry) {
+                            showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
+                        }
+                        return Promise.reject(syncTimedOut ? createAbortError() : syncErr);
+                    }
+                    return fetchPromise.then(function(response) {
+                        var callerAborted = handle.callerAborted;
+                        handle.settled = true;
+                        if (callerAborted || (signal && signal.aborted)) {
+                            handle.clear();
+                            throw createAbortError();
+                        }
+                        if (authRetry && response && response.status < 500) {
                             showAuthServerNotice("");
                         }
                         var shouldRetry = mediaRetry
                             ? isTransientRetryStatus(response.status)
                             : isGatewayRetryStatus(response.status);
-                        if (shouldRetry && attempt < maxRetries) {
+                        var raHdr = null;
+                        if (shouldRetry && mediaRetry && response.status === 429 && response.headers && typeof response.headers.get === "function") {
+                            try { raHdr = response.headers.get("retry-after"); } catch (eRa) {}
+                        }
+                        var baseDelay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
+                        var delay = shouldRetry ? getRetryDelayMs(response.status, raHdr, baseDelay) : baseDelay;
+                        if (shouldRetry && delay >= 0 && attempt < maxRetries) {
+                            handle.clear();
                             if (response && response.body && typeof response.body.cancel === "function") {
                                 try {
                                     response.body.cancel();
                                 } catch (eBody) {}
                             }
-                            return new Promise(function(resolve, reject) {
-                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
-                                setTimeout(function() {
-                                    execAttempt(attempt + 1).then(resolve, reject);
-                                }, delay);
+                            return waitWithAbort(delay, signal).then(function() {
+                                return execAttempt(attempt + 1);
                             });
                         }
                         if (authRetry && isGatewayRetryStatus(response.status)) {
                             showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
                         }
+                        finalizeResponseAbortForwarding(response, handle, signal);
                         return response;
                     }, function(err) {
-                        if (signal && signal.aborted) {
-                            throw err;
+                        var callerAborted = handle.callerAborted;
+                        handle.settled = true;
+                        handle.clear();
+                        if (callerAborted || (signal && signal.aborted)) {
+                            throw createAbortError();
                         }
                         if (attempt < maxRetries) {
-                            return new Promise(function(resolve, reject) {
-                                var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
-                                setTimeout(function() {
-                                    execAttempt(attempt + 1).then(resolve, reject);
-                                }, delay);
+                            var delay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
+                            return waitWithAbort(delay, signal).then(function() {
+                                return execAttempt(attempt + 1);
                             });
                         }
                         if (authRetry) {
@@ -569,8 +1022,182 @@ enum DesktopWebScripts {
                 return execAttempt(0);
             };
         }
-    }
 
+        if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
+            var xhrProto = XMLHttpRequest.prototype;
+            var origXhrOpen = xhrProto.open;
+            var origXhrSetHeader = xhrProto.setRequestHeader;
+            var origXhrSend = xhrProto.send;
+            var origXhrAbort = xhrProto.abort;
+
+            xhrProto.open = function(method, url, asyncFlag, user, password) {
+                this._cjMethod = String(method || "GET").toUpperCase();
+                this._cjUrl = url ? String(url) : "";
+                this._cjAsync = (asyncFlag !== false);
+                this._cjHeaders = [];
+                this._cjRetryCount = 0;
+                this._cjAborted = false;
+                this._cjRetrying = false;
+                if (this._cjRetryTimer) {
+                    clearTimeout(this._cjRetryTimer);
+                    this._cjRetryTimer = null;
+                }
+                this._cjMediaActive = this._cjAsync && (this._cjMethod === "GET" || this._cjMethod === "HEAD") && isMediaRetryUrl(this._cjUrl);
+                if (this._cjMediaActive && !this._cjHooksBound) {
+                    this._cjHooksBound = true;
+                    var self = this;
+                    function shouldSuppressEvent() {
+                        return !!(self._cjRetrying && !self._cjAborted);
+                    }
+                    function stopProp(ev) {
+                        if (ev && typeof ev.stopImmediatePropagation === "function") {
+                            ev.stopImmediatePropagation();
+                        }
+                        if (ev && typeof ev.stopPropagation === "function") {
+                            ev.stopPropagation();
+                        }
+                    }
+                    function replayXhr() {
+                        if (self._cjAborted) {
+                            return;
+                        }
+                        self._cjRetrying = false;
+                        try {
+                            var savedRespType = self.responseType;
+                            var savedCreds = self.withCredentials;
+                            var savedTimeout = self.timeout;
+                            origXhrOpen.apply(self, self._cjOpenArgs);
+                            if (savedRespType) {
+                                try { self.responseType = savedRespType; } catch (eRt) {}
+                            }
+                            if (savedCreds) {
+                                try { self.withCredentials = savedCreds; } catch (eWc) {}
+                            }
+                            if (savedTimeout) {
+                                try { self.timeout = savedTimeout; } catch (eTo) {}
+                            }
+                            if (self._cjHeaders) {
+                                for (var hi = 0; hi < self._cjHeaders.length; hi++) {
+                                    origXhrSetHeader.call(self, self._cjHeaders[hi][0], self._cjHeaders[hi][1]);
+                                }
+                            }
+                            origXhrSend.call(self, self._cjBody);
+                        } catch (eReplay) {
+                            self._cjRetrying = false;
+                            self._cjRetryCount = 2;
+                            var errEv = null;
+                            try {
+                                errEv = typeof Event === "function" ? new Event("error") : null;
+                            } catch (eEv) {}
+                            if (errEv && typeof self.dispatchEvent === "function") {
+                                try {
+                                    self.dispatchEvent(errEv);
+                                } catch (eDisp) {}
+                                try {
+                                    var endEv = new Event("loadend");
+                                    self.dispatchEvent(endEv);
+                                } catch (eDispEnd) {}
+                            } else {
+                                if (typeof self.onerror === "function") {
+                                    try {
+                                        self.onerror.call(self, eReplay);
+                                    } catch (eErr) {}
+                                }
+                                if (typeof self.onloadend === "function") {
+                                    try {
+                                        self.onloadend.call(self, eReplay);
+                                    } catch (eEnd) {}
+                                }
+                            }
+                        }
+                    }
+                    this.addEventListener("readystatechange", function(ev) {
+                        if (!self._cjMediaActive || self._cjAborted) {
+                            return;
+                        }
+                        if (self._cjRetrying) {
+                            stopProp(ev);
+                            return;
+                        }
+                        if (self.readyState === 4) {
+                            var st = self.status;
+                            var transient = (st === 0) || isTransientRetryStatus(st);
+                            if (transient && self._cjRetryCount < 2) {
+                                var ra = null;
+                                if (st === 429 && typeof self.getResponseHeader === "function") {
+                                    try { ra = self.getResponseHeader("retry-after"); } catch (eHdr) {}
+                                }
+                                var delay = getRetryDelayMs(st, ra, computeBackoffDelay(self._cjRetryCount));
+                                if (delay >= 0) {
+                                    self._cjRetrying = true;
+                                    self._cjRetryCount++;
+                                    stopProp(ev);
+                                    self._cjRetryTimer = setTimeout(function() {
+                                        self._cjRetryTimer = null;
+                                        replayXhr();
+                                    }, delay);
+                                }
+                            }
+                        }
+                    });
+                    var suppressEvents = ["error", "timeout", "loadend", "load"];
+                    for (var si = 0; si < suppressEvents.length; si++) {
+                        this.addEventListener(suppressEvents[si], function(ev) {
+                            if (self._cjMediaActive && shouldSuppressEvent()) {
+                                stopProp(ev);
+                            }
+                        });
+                    }
+                }
+                this._cjOpenArgs = arguments;
+                return origXhrOpen.apply(this, arguments);
+            };
+
+            xhrProto.setRequestHeader = function(name, value) {
+                if (this._cjMediaActive && this._cjHeaders) {
+                    this._cjHeaders.push([name, value]);
+                }
+                return origXhrSetHeader.apply(this, arguments);
+            };
+
+            xhrProto.send = function(body) {
+                this._cjBody = (arguments.length > 0) ? body : null;
+                if (this._cjMediaActive && !this.timeout) {
+                    try { this.timeout = 15000; } catch (eTo) {}
+                }
+                if (this._cjMediaActive) {
+                    var self = this;
+                    var propNames = ["onreadystatechange", "onload", "onerror", "ontimeout", "onloadend"];
+                    for (var pi = 0; pi < propNames.length; pi++) {
+                        (function(prop) {
+                            var handler = self[prop];
+                            if (typeof handler === "function" && !handler.__cjWrapped) {
+                                var wrapped = function() {
+                                    if (self._cjRetrying && !self._cjAborted) {
+                                        return;
+                                    }
+                                    return handler.apply(this, arguments);
+                                };
+                                wrapped.__cjWrapped = true;
+                                self[prop] = wrapped;
+                            }
+                        })(propNames[pi]);
+                    }
+                }
+                return origXhrSend.apply(this, arguments);
+            };
+
+            xhrProto.abort = function() {
+                this._cjAborted = true;
+                this._cjRetrying = false;
+                if (this._cjRetryTimer) {
+                    clearTimeout(this._cjRetryTimer);
+                    this._cjRetryTimer = null;
+                }
+                return origXhrAbort.apply(this, arguments);
+            };
+        }
+    }
     try {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
     } catch (e) {}
@@ -582,7 +1209,7 @@ enum DesktopWebScripts {
     if (window !== window.top) {
         return;
     }
-    if (location.protocol !== "https:" || !/(^|\\.)cinejoy\\.pk$/i.test(location.hostname)) {
+    if (location.protocol !== "https:" || !/^(www\\.)?cinejoy\\.pk$/i.test(location.hostname)) {
         return;
     }
     if (window.__cinejoyDesktopController && window.__cinejoyDesktopController.initialized) {
@@ -595,6 +1222,9 @@ enum DesktopWebScripts {
     var stylesInjected = false;
     var boundVid = null;
     var boundClassMo = null;
+    var boundTrackMo = null;
+    var boundParentMo = null;
+    var boundVidCleanup = null;
     var bodyMo = null;
     var refreshTimer = null;
     var lastUrl = "";
@@ -692,9 +1322,21 @@ enum DesktopWebScripts {
     }
 
     function detachVideoObserver() {
+        if (boundVidCleanup) {
+            boundVidCleanup();
+            boundVidCleanup = null;
+        }
         if (boundClassMo) {
             boundClassMo.disconnect();
             boundClassMo = null;
+        }
+        if (boundTrackMo) {
+            boundTrackMo.disconnect();
+            boundTrackMo = null;
+        }
+        if (boundParentMo) {
+            boundParentMo.disconnect();
+            boundParentMo = null;
         }
         boundVid = null;
     }
@@ -704,7 +1346,7 @@ enum DesktopWebScripts {
     }
 
     function syncBodyObserver(onWatch) {
-        var needsSettingsCard = isSettingsRoute() && !document.getElementById("cinejoy-app-updates");
+        var needsSettingsCard = isSettingsRoute() && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
         var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && !boundVid);
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
             bodyMo = new MutationObserver(scheduleRefresh);
@@ -730,11 +1372,36 @@ enum DesktopWebScripts {
     }
 
     window.addEventListener("keydown", function(ev) {
-        if (!ev || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
+        if (!ev || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) {
             return;
         }
         var key = (ev.key || "").toLowerCase();
+        if (key === "escape") {
+            if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement)) {
+                return;
+            }
+            var fsNow = document.fullscreenElement || document.webkitFullscreenElement;
+            if (fsNow) {
+                return;
+            }
+            var fsVidNow = document.querySelector("video");
+            if (fsVidNow && fsVidNow.webkitDisplayingFullscreen) {
+                return;
+            }
+            var openDialogs = document.querySelectorAll('.preview, .login-backdrop, .add-menu, .menu-panel, .settings-popover, [role="dialog"], [aria-modal="true"], [role="menu"]');
+            for (var oi = 0; oi < openDialogs.length; oi++) {
+                var ds = window.getComputedStyle(openDialogs[oi]);
+                if (ds && ds.display !== "none" && ds.visibility !== "hidden") {
+                    return;
+                }
+            }
+            postBridgeMessage({ type: "exitNativeFullscreen" });
+            return;
+        }
         if (key !== "f") {
+            return;
+        }
+        if (location.pathname.indexOf("/watch/") === -1) {
             return;
         }
         if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement)) {
@@ -763,13 +1430,13 @@ enum DesktopWebScripts {
     window.__cinejoyUpdateBannerState = window.__cinejoyUpdateBannerState || {
         payload: null,
         dismissedVersion: null,
-        applying: false,
-        applyingTimer: null,
-        checking: false,
-        checkTimer: null,
-        checkResult: null,
-        fixesExpanded: false
+        checkStatus: "idle",
+        checkMessage: "",
+        fixesOpen: false,
+        applyingSince: 0,
+        checkTimer: null
     };
+    var applyResetTimer = null;
 
     function isAutoUpdateEnabled() {
         try {
@@ -779,7 +1446,7 @@ enum DesktopWebScripts {
         }
     }
 
-    function isVideoUpdatePopupsEnabled() {
+    function isVideoPopupsEnabled() {
         try {
             return localStorage.getItem("cinejoy_update_video_popups") !== "false";
         } catch (e) {
@@ -787,78 +1454,120 @@ enum DesktopWebScripts {
         }
     }
 
-    function injectUpdateUiStyles() {
-        try {
-            if (document.querySelector("style[data-cinejoy-update-styles='true']")) {
-                return;
-            }
-            var target = document.head || document.documentElement;
-            if (!target) {
-                return;
-            }
-            var stEl = document.createElement("style");
-            stEl.setAttribute("data-cinejoy-update-styles", "true");
-            stEl.type = "text/css";
-            stEl.textContent =
-                "#cinejoy-update-card{position:fixed;z-index:95;color:#fff;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,sans-serif;box-sizing:border-box;}" +
-                "#cinejoy-update-card[data-layout='full']{right:20px;bottom:20px;max-width:348px;width:calc(100vw - 32px);padding:18px 20px;border-radius:24px;background:rgba(16,16,19,0.78);-webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%);border:1px solid rgba(255,255,255,0.1);box-shadow:inset 0 1px rgba(255,255,255,0.08),0 20px 50px rgba(0,0,0,0.6);}" +
-                "#cinejoy-update-card[data-layout='compact']{top:calc(env(safe-area-inset-top,0px) + 88px);right:calc(env(safe-area-inset-right,0px) + 24px);bottom:auto;left:auto;z-index:25;display:inline-flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;border-radius:9999px;background:rgba(15,15,15,0.78);-webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%);border:1px solid rgba(255,255,255,0.12);box-shadow:inset 0 1px rgba(255,255,255,0.08),0 12px 32px rgba(0,0,0,0.55);opacity:0.88;transition:opacity 160ms ease;}" +
-                "#cinejoy-update-card[data-layout='compact']:hover,#cinejoy-update-card[data-layout='compact']:focus-within{opacity:1;}" +
-                "@media (max-width:640px){#cinejoy-update-card[data-layout='compact']{top:calc(env(safe-area-inset-top,0px) + 68px);left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 24px);}}" +
-                "html[data-theme]:not([data-theme='default']) #cinejoy-update-card{background:color-mix(in srgb,var(--theme-global-accentA,#7a6bae) 12%,rgba(16,16,19,0.78));border-color:color-mix(in srgb,var(--theme-global-accentA,#7a6bae) 28%,rgba(255,255,255,0.12));}" +
-                "html[data-theme-glass='off'] #cinejoy-update-card,html[data-flat-ui='on'] #cinejoy-update-card{background:rgba(16,16,19,0.96);-webkit-backdrop-filter:none;backdrop-filter:none;}" +
-                "html[data-glass-refract='on'] #cinejoy-update-card,html[data-theme-id='aero'] #cinejoy-update-card{box-shadow:inset 0 1px 0 rgba(255,255,255,0.18),inset 0 -1px 0 rgba(255,255,255,0.06),0 20px 50px rgba(0,0,0,0.62);border-color:rgba(255,255,255,0.18);}" +
-                ".cj-upd-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;}" +
-                ".cj-upd-title{font-size:15px;font-weight:650;letter-spacing:-0.015em;color:#fff;}" +
-                ".cj-upd-badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:9999px;font-size:11.5px;font-weight:600;background:color-mix(in srgb,var(--theme-brand-accent,#95ff50) 14%,transparent);color:var(--theme-brand-accent,#95ff50);white-space:nowrap;}" +
-                ".cj-upd-dot{width:7px;height:7px;border-radius:9999px;background:var(--theme-brand-accent,#95ff50);flex-shrink:0;}" +
-                ".cj-upd-list{display:flex;flex-direction:column;gap:7px;margin-bottom:16px;max-height:132px;overflow-y:auto;}" +
-                ".cj-upd-item{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.42;color:rgba(255,255,255,0.8);}" +
-                ".cj-upd-bullet{width:5px;height:5px;border-radius:9999px;margin-top:6px;flex-shrink:0;background:color-mix(in srgb,var(--theme-brand-accent,#95ff50) 72%,rgba(255,255,255,0.45));}" +
-                ".cj-upd-actions{display:flex;align-items:center;gap:8px;}" +
-                ".cj-upd-btn-primary{height:38px;padding:0 16px;border:none;border-radius:9999px;background:#f2f2f2;color:#0a0a0b;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color 140ms ease,opacity 140ms ease;}" +
-                ".cj-upd-btn-primary:hover:not(:disabled){background:#fff;}" +
-                ".cj-upd-btn-primary:disabled{opacity:0.62;cursor:default;}" +
-                "html[data-theme]:not([data-theme='default']) .cj-upd-btn-primary{background:var(--theme-global-accentA,#7a6bae);color:#fff;}" +
-                "html[data-theme]:not([data-theme='default']) .cj-upd-btn-primary:hover:not(:disabled){background:var(--theme-global-accentB,#9081c4);}" +
-                ".cj-upd-btn-secondary{height:38px;padding:0 14px;border:1px solid rgba(255,255,255,0.1);border-radius:9999px;background:rgba(255,255,255,0.06);color:rgba(255,255,255,0.88);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 140ms ease,opacity 140ms ease;}" +
-                ".cj-upd-btn-secondary:hover:not(:disabled){background:rgba(255,255,255,0.12);}" +
-                ".cj-upd-btn-secondary:disabled{opacity:0.6;cursor:default;}" +
-                "#cinejoy-update-card[data-layout='full'] .cj-upd-btn-primary{flex:1;}" +
-                ".cj-upd-compact-label{font-size:13px;font-weight:600;color:#fff;white-space:nowrap;line-height:1;}" +
-                ".cj-upd-compact-ver{font-size:11.5px;font-weight:500;color:rgba(255,255,255,0.56);white-space:nowrap;line-height:1;}" +
-                "#cinejoy-update-card[data-layout='compact'] .cj-upd-btn-primary{height:28px;padding:0 12px;font-size:12px;}" +
-                "#cinejoy-update-card[data-layout='compact'] .cj-upd-btn-secondary{height:28px;padding:0 10px;font-size:12px;}" +
-                ".cj-upd-status-wrap{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}" +
-                ".cj-upd-fixes-toggle{background:transparent;border:none;padding:0;color:var(--theme-brand-accent,#95ff50);font-size:12px;font-weight:600;cursor:pointer;}" +
-                ".cj-upd-fixes-list{display:flex;flex-direction:column;gap:4px;margin-top:8px;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);}" +
-                "#cinejoy-app-updates .cj-upd-btn-primary,#cinejoy-app-updates .cj-upd-btn-secondary{height:34px;padding:0 14px;font-size:12.5px;}";
-            target.appendChild(stEl);
-        } catch (e) {}
+    function injectUpdateStyles() {
+        if (document.querySelector("style[data-cinejoy-update-styles='true']")) {
+            return;
+        }
+        var target = document.head || document.documentElement;
+        if (!target) {
+            return;
+        }
+        var st = document.createElement("style");
+        st.setAttribute("data-cinejoy-update-styles", "true");
+        st.type = "text/css";
+        st.textContent =
+            "#cinejoy-update-card,#cinejoy-app-updates{--cj-up-bg:rgba(16,17,22,0.92);--cj-up-border:rgba(255,255,255,0.1);--cj-up-fg:rgb(255,255,255);--cj-up-muted:rgba(255,255,255,0.68);--cj-up-dim:rgba(255,255,255,0.46);--cj-up-soft:rgba(255,255,255,0.08);--cj-up-soft-border:rgba(255,255,255,0.12);--cj-up-primary-bg:rgb(255,255,255);--cj-up-primary-fg:rgb(5,5,5);--cj-up-accent:var(--theme-brand-accent,#95ff50);font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif;box-sizing:border-box;color:var(--cj-up-fg);}" +
+            "html[data-theme]:not([data-theme='default']) #cinejoy-update-card,html[data-theme]:not([data-theme='default']) #cinejoy-app-updates{--cj-up-bg:color-mix(in srgb,var(--theme-global-accentA,#7a6bae) 12%,rgba(16,16,19,0.78));--cj-up-border:color-mix(in srgb,var(--theme-global-accentA,#7a6bae) 28%,rgba(255,255,255,0.12));--cj-up-primary-bg:var(--theme-global-accentA,#7a6bae);--cj-up-primary-fg:#fff;}" +
+            "html[data-theme]:not([data-theme='default']) #cinejoy-update-card .cj-up-btn-primary:hover:not(:disabled),html[data-theme]:not([data-theme='default']) #cinejoy-update-card .cj-up-pill-act:hover:not(:disabled),html[data-theme]:not([data-theme='default']) #cinejoy-app-updates .cj-up-action-btn.is-primary:hover:not(:disabled){background:var(--theme-global-accentB,#9081c4);}" +
+            "[data-theme='light'] #cinejoy-update-card,[data-theme='light'] #cinejoy-app-updates{--cj-up-bg:rgba(255,255,255,0.92);--cj-up-border:rgba(15,23,42,0.1);--cj-up-fg:rgb(15,23,42);--cj-up-muted:rgba(15,23,42,0.68);--cj-up-dim:rgba(15,23,42,0.48);--cj-up-soft:rgba(15,23,42,0.06);--cj-up-soft-border:rgba(15,23,42,0.12);--cj-up-primary-bg:rgb(15,23,42);--cj-up-primary-fg:rgb(255,255,255);--cj-up-accent:#3f8a1d;}" +
+            "html[data-theme-glass='off'] #cinejoy-update-card,html[data-theme-glass='off'] #cinejoy-app-updates,[data-theme-glass='off'] #cinejoy-update-card,[data-theme-glass='off'] #cinejoy-app-updates{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;--cj-up-bg:rgb(16,16,19);}" +
+            "[data-theme='light'][data-theme-glass='off'] #cinejoy-update-card,[data-theme='light'][data-theme-glass='off'] #cinejoy-app-updates{--cj-up-bg:rgb(248,250,252);}" +
+            "html[data-flat-ui='on'] #cinejoy-update-card,html[data-flat-ui='on'] #cinejoy-app-updates,[data-flat-ui='on'] #cinejoy-update-card,[data-flat-ui='on'] #cinejoy-app-updates{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;box-shadow:none !important;}" +
+            "html[data-glass-refract='on'] #cinejoy-update-card,html[data-glass-refract='on'] #cinejoy-app-updates,html[data-theme-id='aero'] #cinejoy-update-card,html[data-theme-id='aero'] #cinejoy-app-updates,[data-glass-refract='on'] #cinejoy-update-card,[data-glass-refract='on'] #cinejoy-app-updates,[data-theme-id='aero'] #cinejoy-update-card,[data-theme-id='aero'] #cinejoy-app-updates{-webkit-backdrop-filter:blur(26px) saturate(185%) !important;backdrop-filter:blur(26px) saturate(185%) !important;box-shadow:inset 0 1px 0 rgba(255,255,255,0.18),inset 0 -1px 0 rgba(255,255,255,0.06),0 20px 50px rgba(0,0,0,0.62);border-color:rgba(255,255,255,0.18);}" +
+            "#cinejoy-update-card[data-layout='full']{position:fixed;right:20px;bottom:20px;z-index:95;max-width:348px;width:calc(100vw - 40px);background:var(--cj-up-bg);-webkit-backdrop-filter:blur(22px) saturate(160%);backdrop-filter:blur(22px) saturate(160%);border:1px solid var(--cj-up-border);border-radius:22px;box-shadow:0 24px 64px rgba(0,0,0,0.62);padding:18px 20px;}" +
+            "#cinejoy-update-card[data-layout='compact']{position:fixed;top:calc(env(safe-area-inset-top,0px) + 88px);right:calc(env(safe-area-inset-right,0px) + 24px);bottom:auto;left:auto;z-index:25;display:inline-flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;background:var(--cj-up-bg);-webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%);border:1px solid var(--cj-up-border);border-radius:9999px;box-shadow:inset 0 1px rgba(255,255,255,0.08),0 12px 32px rgba(0,0,0,0.55);opacity:0.88;transition:opacity 160ms ease;}" +
+            "#cinejoy-update-card[data-layout='compact']:hover,#cinejoy-update-card[data-layout='compact']:focus-within{opacity:1;}" +
+            "#cinejoy-update-card .cj-up-dot{width:7px;height:7px;border-radius:9999px;background:var(--cj-up-accent);flex-shrink:0;}" +
+            "#cinejoy-update-card .cj-up-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:10px;}" +
+            "#cinejoy-update-card .cj-up-title{font-size:15px;font-weight:600;letter-spacing:-0.015em;color:var(--cj-up-fg);}" +
+            "#cinejoy-update-card .cj-up-ver{font-size:12px;font-weight:600;color:var(--cj-up-dim);}" +
+            "#cinejoy-update-card .cj-up-notes{display:flex;flex-direction:column;gap:6px;margin-bottom:16px;max-height:132px;overflow-y:auto;}" +
+            "#cinejoy-update-card .cj-up-note-row{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:var(--cj-up-muted);}" +
+            "#cinejoy-update-card .cj-up-tag{flex-shrink:0;font-size:11px;font-weight:600;color:var(--cj-up-dim);min-width:52px;}" +
+            "#cinejoy-update-card .cj-up-actions{display:flex;align-items:center;gap:8px;}" +
+            "#cinejoy-update-card .cj-up-btn-primary{flex:1;height:40px;padding:0 16px;border:none;border-radius:9999px;background:var(--cj-up-primary-bg);color:var(--cj-up-primary-fg);font-size:13px;font-weight:600;cursor:pointer;}" +
+            "#cinejoy-update-card .cj-up-btn-secondary{height:40px;padding:0 16px;border:1px solid var(--cj-up-soft-border);border-radius:9999px;background:var(--cj-up-soft);color:var(--cj-up-muted);font-size:13px;font-weight:500;cursor:pointer;}" +
+            "#cinejoy-update-card .cj-up-pill-label{font-size:12px;font-weight:600;color:var(--cj-up-fg);white-space:nowrap;}" +
+            "#cinejoy-update-card .cj-up-pill-act{height:24px;padding:0 10px;border:none;border-radius:9999px;background:var(--cj-up-primary-bg);color:var(--cj-up-primary-fg);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;}" +
+            "#cinejoy-update-card .cj-up-pill-hide{height:24px;padding:0 10px;border:1px solid var(--cj-up-soft-border);border-radius:9999px;background:var(--cj-up-soft);color:var(--cj-up-muted);font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;}" +
+            "#cinejoy-app-updates .cj-up-list{display:flex;flex-direction:column;gap:14px;}" +
+            "#cinejoy-app-updates .cj-up-row{display:flex;align-items:center;justify-content:space-between;gap:16px;}" +
+            "#cinejoy-app-updates .cj-up-row-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;}" +
+            "#cinejoy-app-updates .cj-up-action-btn{height:34px;padding:0 14px;border-radius:9999px;border:1px solid var(--cj-up-soft-border);background:var(--cj-up-soft);color:var(--cj-up-fg);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;}" +
+            "#cinejoy-app-updates .cj-up-action-btn.is-primary{border:none;background:var(--cj-up-primary-bg);color:var(--cj-up-primary-fg);}" +
+            "#cinejoy-app-updates .cj-up-action-btn:disabled{opacity:0.55;cursor:default;}" +
+            "#cinejoy-app-updates .cj-up-status{margin-top:4px;font-size:12px;color:var(--cj-up-accent);}" +
+            "#cinejoy-app-updates .cj-up-fixes-panel{margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--cj-up-soft);border:1px solid var(--cj-up-soft-border);display:flex;flex-direction:column;gap:6px;}" +
+            "#cinejoy-app-updates .cj-up-fixes-item{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:var(--cj-up-muted);}" +
+            "#cinejoy-app-updates .cj-up-fixes-tag{flex-shrink:0;font-size:11px;font-weight:600;color:var(--cj-up-dim);min-width:52px;}" +
+            "@media (max-width:640px){#cinejoy-update-card[data-layout='full']{right:12px;left:12px;bottom:12px;width:auto;max-width:none;padding:16px;}#cinejoy-update-card[data-layout='compact']{top:calc(env(safe-area-inset-top,0px) + 68px);left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 24px);}#cinejoy-app-updates .cj-up-row-actions{flex-wrap:wrap;justify-content:flex-start;}}";
+        target.appendChild(st);
     }
 
-    function collectChangelogBullets(payload, limit) {
-        var out = [];
+    function getUpdatePayloadItems(payload) {
+        var list = [];
         if (!payload) {
-            return out;
+            return list;
         }
-        var keys = ["fixed", "added", "removed"];
-        for (var ki = 0; ki < keys.length; ki++) {
-            var arr = Array.isArray(payload[keys[ki]]) ? payload[keys[ki]] : [];
-            for (var ai = 0; ai < arr.length; ai++) {
-                var txt = String(arr[ai] || "").replace(/\\s+/g, " ").trim();
-                if (txt) {
-                    out.push(txt);
-                    if (out.length >= limit) {
-                        return out;
-                    }
-                }
+        var groups = [
+            { key: "added", label: "Added" },
+            { key: "fixed", label: "Fixed" },
+            { key: "removed", label: "Removed" }
+        ];
+        for (var gi = 0; gi < groups.length; gi++) {
+            var g = groups[gi];
+            var arr = Array.isArray(payload[g.key]) ? payload[g.key] : [];
+            for (var ii = 0; ii < arr.length && ii < 2; ii++) {
+                list.push({ label: g.label, text: String(arr[ii]) });
             }
         }
-        return out;
+        return list;
     }
 
-    function applyAutoUpdateSwitchState(btn, enabled, hasScope) {
+    function syncApplyingButtonsLive() {
+        var st = window.__cinejoyUpdateBannerState;
+        var applying = !!(st && st.applyingSince > 0);
+        var mode = (st && st.payload && st.payload.mode) ? String(st.payload.mode) : "apply";
+        var btns = document.querySelectorAll('#cinejoy-update-card [data-cj-apply-btn="1"], #cinejoy-app-updates [data-cj-apply-btn="1"]');
+        for (var i = 0; i < btns.length; i++) {
+            var b = btns[i];
+            b.disabled = applying;
+            if (applying) {
+                b.textContent = (mode === "download") ? "Opening..." : "Restarting...";
+            } else {
+                var idleLabel = b.getAttribute("data-cj-idle-label") || (mode === "download" ? "Download" : "Restart?");
+                b.textContent = idleLabel;
+            }
+        }
+    }
+
+    function triggerApplyUpdate() {
+        var st = window.__cinejoyUpdateBannerState;
+        if (!st || !st.payload) {
+            return;
+        }
+        var isDownload = st.payload.mode === "download";
+        if (!isDownload) {
+            if (st.applyingSince > 0) {
+                return;
+            }
+            st.applyingSince = Date.now();
+            syncApplyingButtonsLive();
+            if (applyResetTimer) {
+                clearTimeout(applyResetTimer);
+            }
+            applyResetTimer = setTimeout(function() {
+                applyResetTimer = null;
+                if (window.__cinejoyUpdateBannerState) {
+                    window.__cinejoyUpdateBannerState.applyingSince = 0;
+                }
+                syncApplyingButtonsLive();
+            }, 6000);
+        }
+        postBridgeMessage({ type: "applyUpdateNow" });
+    }
+
+    function applyToggleSwitchState(btn, enabled, hasScope) {
         if (!btn) {
             return;
         }
@@ -876,158 +1585,134 @@ enum DesktopWebScripts {
         }
     }
 
-    function syncApplyingButtonsLive() {
-        var st = window.__cinejoyUpdateBannerState;
-        var card = document.getElementById("cinejoy-update-card");
-        if (card) {
-            var btn = card.querySelector("[data-cj-apply-btn='1']");
-            if (btn) {
-                var idle = btn.getAttribute("data-cj-idle-label") || "Restart";
-                btn.disabled = !!st.applying;
-                btn.textContent = st.applying ? "Restarting..." : idle;
-            }
-        }
-        syncCheckForUpdatesRow();
-    }
-
-    function triggerApplyUpdate(isDownload) {
-        var st = window.__cinejoyUpdateBannerState;
-        if (!isDownload) {
-            if (st.applying) {
-                return;
-            }
-            st.applying = true;
-            if (st.applyingTimer) {
-                clearTimeout(st.applyingTimer);
-            }
-            st.applyingTimer = setTimeout(function() {
-                st.applying = false;
-                st.applyingTimer = null;
-                syncApplyingButtonsLive();
-            }, 6000);
-            syncApplyingButtonsLive();
-        }
-        postBridgeMessage({ type: "applyUpdateNow" });
-    }
-
-    function getReadyUpdatePayload() {
-        var st = window.__cinejoyUpdateBannerState;
-        if (st.checkResult && st.checkResult.status === "available" && st.checkResult.payload) {
-            return st.checkResult.payload;
-        }
-        return st.payload || null;
-    }
-
-    function syncCheckForUpdatesRow() {
+    function syncAppUpdatesUI() {
         var sec = document.getElementById("cinejoy-app-updates");
         if (!sec) {
             return;
         }
+        var hasScope = sec.getAttribute("data-cj-has-scope") === "1";
+        var autoSw = sec.querySelector('[data-cj-auto-switch="1"]');
+        if (autoSw) {
+            applyToggleSwitchState(autoSw, isAutoUpdateEnabled(), hasScope);
+        }
+        var popupSw = sec.querySelector('[data-cj-video-popup-switch="1"]');
+        if (popupSw) {
+            applyToggleSwitchState(popupSw, isVideoPopupsEnabled(), hasScope);
+        }
         var st = window.__cinejoyUpdateBannerState;
-        var descWrap = sec.querySelector("[data-cj-check-desc='1']");
-        var btn = sec.querySelector("[data-cj-check-btn='1']");
-        if (!descWrap || !btn) {
-            return;
-        }
-        var readyPayload = getReadyUpdatePayload();
-        descWrap.textContent = "";
-        if (st.checking) {
-            var chkTxt = document.createElement("span");
-            chkTxt.textContent = "Checking for updates...";
-            descWrap.appendChild(chkTxt);
-            btn.className = "cj-upd-btn-secondary";
-            btn.disabled = true;
-            btn.textContent = "Checking...";
-            return;
-        }
-        if (readyPayload) {
-            var rowWrap = document.createElement("div");
-            rowWrap.className = "cj-upd-status-wrap";
-            var readyMsg = document.createElement("span");
-            readyMsg.textContent = "Update v" + String(readyPayload.version || "") + " ready";
-            var verBadge = document.createElement("span");
-            verBadge.className = "cj-upd-badge";
-            verBadge.textContent = "v" + String(readyPayload.version || "");
-            rowWrap.appendChild(readyMsg);
-            rowWrap.appendChild(verBadge);
-            var bullets = collectChangelogBullets(readyPayload, 4);
-            if (bullets.length > 0) {
-                var tog = document.createElement("button");
-                tog.type = "button";
-                tog.className = "cj-upd-fixes-toggle";
-                tog.textContent = st.fixesExpanded ? "Hide fixes" : "Show fixes";
-                tog.addEventListener("click", function() {
-                    st.fixesExpanded = !st.fixesExpanded;
-                    syncCheckForUpdatesRow();
-                });
-                rowWrap.appendChild(tog);
+        var payload = st ? st.payload : null;
+        var mode = (payload && payload.mode) ? String(payload.mode) : "apply";
+        var statusEl = sec.querySelector('[data-cj-check-status="1"]');
+        if (statusEl) {
+            var msg = "";
+            if (st && st.checkMessage) {
+                msg = st.checkMessage;
+            } else if (payload && payload.version) {
+                msg = "Update available: v" + String(payload.version);
             }
-            descWrap.appendChild(rowWrap);
-            if (bullets.length > 0 && st.fixesExpanded) {
-                var fixesBox = document.createElement("div");
-                fixesBox.className = "cj-upd-fixes-list";
-                for (var fi = 0; fi < bullets.length; fi++) {
-                    var itemEl = document.createElement("div");
-                    itemEl.className = "cj-upd-item";
-                    var dotEl = document.createElement("span");
-                    dotEl.className = "cj-upd-bullet";
-                    var spanEl = document.createElement("span");
-                    spanEl.textContent = bullets[fi];
-                    itemEl.appendChild(dotEl);
-                    itemEl.appendChild(spanEl);
-                    fixesBox.appendChild(itemEl);
-                }
-                descWrap.appendChild(fixesBox);
-            }
-            var isDl = readyPayload.mode === "download";
-            btn.className = "cj-upd-btn-primary";
-            btn.disabled = !isDl && !!st.applying;
-            btn.textContent = (!isDl && st.applying) ? "Restarting..." : (isDl ? "Download" : "Restart?");
-            return;
+            statusEl.textContent = msg;
+            statusEl.style.display = msg ? "block" : "none";
         }
-        var res = st.checkResult;
-        if (res && res.status === "up_to_date") {
-            var upTxt = document.createElement("span");
-            upTxt.textContent = res.currentVersion ? ("Up to date (v" + String(res.currentVersion) + ")") : "Up to date";
-            descWrap.appendChild(upTxt);
-        } else if (res && (res.status === "rate_limited" || res.status === "error")) {
-            var errTxt = document.createElement("span");
-            if (res.status === "rate_limited" && typeof res.retryAfterSeconds === "number" && res.retryAfterSeconds > 0) {
-                var waitSec = Math.ceil(res.retryAfterSeconds);
-                errTxt.textContent = "Please wait " + waitSec + "s before checking again.";
+        var checkBtn = sec.querySelector('[data-cj-check-btn="1"]');
+        if (checkBtn) {
+            if (st && (st.checkStatus === "checking" || st.checkStatus === "downloading")) {
+                checkBtn.disabled = true;
+                checkBtn.textContent = (st.checkStatus === "downloading") ? "Downloading..." : "Checking...";
+                checkBtn.removeAttribute("data-cj-apply-btn");
+                checkBtn.classList.remove("is-primary");
+            } else if (payload && payload.version) {
+                var readyLabel = (mode === "download") ? "Download" : "Restart?";
+                checkBtn.setAttribute("data-cj-apply-btn", "1");
+                checkBtn.setAttribute("data-cj-idle-label", readyLabel);
+                checkBtn.classList.add("is-primary");
+                syncApplyingButtonsLive();
             } else {
-                errTxt.textContent = String(res.message || "Could not check for updates.");
+                checkBtn.disabled = false;
+                checkBtn.removeAttribute("data-cj-apply-btn");
+                checkBtn.classList.remove("is-primary");
+                checkBtn.textContent = "Check for Updates";
             }
-            descWrap.appendChild(errTxt);
-        } else {
-            var idleTxt = document.createElement("span");
-            idleTxt.textContent = "Manually check GitHub Releases for a newer version.";
-            descWrap.appendChild(idleTxt);
         }
-        btn.className = "cj-upd-btn-secondary";
-        btn.disabled = false;
-        btn.textContent = "Check for Updates";
+        var fixesToggle = sec.querySelector('[data-cj-fixes-toggle="1"]');
+        var fixesPanel = sec.querySelector('[data-cj-fixes-panel="1"]');
+        var items = getUpdatePayloadItems(payload);
+        if (fixesToggle && fixesPanel) {
+            if (!payload || !payload.version) {
+                fixesToggle.style.display = "none";
+                fixesPanel.style.display = "none";
+            } else {
+                fixesToggle.style.display = "inline-flex";
+                fixesToggle.style.alignItems = "center";
+                fixesToggle.textContent = (st && st.fixesOpen) ? "Hide fixes" : "Show fixes";
+                fixesToggle.setAttribute("aria-expanded", (st && st.fixesOpen) ? "true" : "false");
+                while (fixesPanel.firstChild) {
+                    fixesPanel.removeChild(fixesPanel.firstChild);
+                }
+                if (items.length === 0) {
+                    var fb = document.createElement("div");
+                    fb.className = "cj-up-fixes-item";
+                    fb.textContent = "Bug fixes and performance improvements.";
+                    fixesPanel.appendChild(fb);
+                } else {
+                    for (var fi = 0; fi < items.length; fi++) {
+                        var fRow = document.createElement("div");
+                        fRow.className = "cj-up-fixes-item";
+                        var fTag = document.createElement("span");
+                        fTag.className = "cj-up-fixes-tag";
+                        fTag.textContent = items[fi].label;
+                        var fTxt = document.createElement("span");
+                        fTxt.textContent = items[fi].text;
+                        fRow.appendChild(fTag);
+                        fRow.appendChild(fTxt);
+                        fixesPanel.appendChild(fRow);
+                    }
+                }
+                fixesPanel.style.display = (st && st.fixesOpen) ? "flex" : "none";
+            }
+        }
     }
 
     window.__cinejoyUpdateCheckResult = function(res) {
         try {
+            if (!res || typeof res !== "object") {
+                return;
+            }
             var st = window.__cinejoyUpdateBannerState;
             if (st.checkTimer) {
                 clearTimeout(st.checkTimer);
                 st.checkTimer = null;
             }
-            st.checking = false;
-            st.checkResult = res || { status: "error", message: "Could not check for updates." };
-            if (st.checkResult.status === "available" && st.checkResult.payload) {
-                st.payload = st.checkResult.payload;
-                if (st.dismissedVersion === st.payload.version) {
-                    st.dismissedVersion = null;
+            var banner = res.payload || res.banner || (res.version ? res : null);
+            st.checkStatus = String(res.status || "error");
+            if (res.status === "downloading") {
+                st.checkStatus = "downloading";
+                st.checkMessage = String(res.message || "Downloading update...");
+                st.checkTimer = setTimeout(function() {
+                    st.checkTimer = null;
+                    if (window.__cinejoyUpdateCheckResult) {
+                        window.__cinejoyUpdateCheckResult({
+                            status: "error",
+                            message: "Update download timed out. Please try again."
+                        });
+                    }
+                }, 180000);
+                syncAppUpdatesUI();
+                return;
+            }
+            if (res.status === "rate_limited" && typeof res.retryAfterSeconds === "number" && res.retryAfterSeconds > 0) {
+                var waitSec = Math.ceil(res.retryAfterSeconds);
+                st.checkMessage = "Please wait " + waitSec + "s before checking again.";
+            } else {
+                st.checkMessage = String(res.message || "");
+            }
+            if (res.status === "available" && banner) {
+                st.dismissedVersion = null;
+                st.payload = banner;
+                if (window.__cinejoyRenderUpdateBanner) {
+                    window.__cinejoyRenderUpdateBanner();
                 }
             }
-            syncCheckForUpdatesRow();
-            if (window.__cinejoyRenderUpdateBanner) {
-                window.__cinejoyRenderUpdateBanner();
-            }
+            syncAppUpdatesUI();
         } catch (e) {}
     };
 
@@ -1037,22 +1722,58 @@ enum DesktopWebScripts {
             try {
                 localStorage.setItem("cinejoy_auto_update", next ? "true" : "false");
             } catch (eSet) {}
-            var sec = document.getElementById("cinejoy-app-updates");
-            if (sec) {
-                var sw = sec.querySelector("button[data-cj-switch='auto-update']");
-                if (sw) {
-                    applyAutoUpdateSwitchState(sw, next, sec.getAttribute("data-cj-has-scope") === "1");
-                }
-            }
+            syncAppUpdatesUI();
             if (window.__cinejoyRenderUpdateBanner) {
                 window.__cinejoyRenderUpdateBanner();
             }
         } catch (e) {}
     };
 
+    function makeSettingsToggleRow(sc, hasScope, titleText, descText, attrName, checked, onToggle) {
+        var row = document.createElement("div");
+        row.className = "setting-row cj-up-row" + sc;
+        var meta = document.createElement("div");
+        meta.className = "setting-meta" + sc;
+        var rowTitle = document.createElement("span");
+        rowTitle.className = "setting-title" + sc;
+        rowTitle.textContent = titleText;
+        var rowDesc = document.createElement("span");
+        rowDesc.className = "setting-desc" + sc;
+        rowDesc.textContent = descText;
+        if (!hasScope) {
+            row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
+            meta.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+            rowTitle.style.cssText = "font-size:14.4px;font-weight:500;color:var(--cj-up-fg);";
+            rowDesc.style.cssText = "font-size:12.8px;color:var(--cj-up-muted);";
+        }
+        meta.appendChild(rowTitle);
+        meta.appendChild(rowDesc);
+        var ctrl = document.createElement("div");
+        ctrl.className = "setting-control" + sc;
+        var sw = document.createElement("button");
+        sw.type = "button";
+        sw.setAttribute("role", "switch");
+        sw.setAttribute("aria-label", titleText);
+        sw.setAttribute(attrName, "1");
+        sw.setAttribute("data-cj-base-class", "toggle" + sc);
+        var dot = document.createElement("span");
+        dot.className = "toggle-dot" + sc;
+        if (!hasScope) {
+            sw.style.cssText = "position:relative;display:block;width:44px;height:24px;border-radius:999px;border:1px solid rgba(255,255,255,0.1);padding:0;cursor:pointer;transition:background-color 160ms ease;";
+            dot.style.cssText = "position:absolute;top:2px;left:2px;display:block;width:18px;height:18px;border-radius:999px;transition:transform 160ms ease;";
+        }
+        sw.appendChild(dot);
+        applyToggleSwitchState(sw, checked, hasScope);
+        sw.addEventListener("click", onToggle);
+        ctrl.appendChild(sw);
+        row.appendChild(meta);
+        row.appendChild(ctrl);
+        return row;
+    }
+
     function syncAutoUpdateSettingsCard() {
         try {
-            injectUpdateUiStyles();
+            injectUpdateStyles();
             var existingSec = document.getElementById("cinejoy-app-updates");
             var existingTab = document.getElementById("cinejoy-settings-tab-updates");
             if (!isSettingsRoute()) {
@@ -1064,34 +1785,77 @@ enum DesktopWebScripts {
                 }
                 return;
             }
-            var nav = document.querySelector(".settings-nav");
-            if (nav && nav.getAttribute("data-cj-nav-bound") !== "1") {
-                nav.setAttribute("data-cj-nav-bound", "1");
-                nav.addEventListener("click", function(ev) {
-                    var clickedTab = ev.target && ev.target.closest ? ev.target.closest(".settings-tab") : null;
-                    if (!clickedTab || clickedTab.id === "cinejoy-settings-tab-updates") {
-                        return;
-                    }
-                    var updatesTab = document.getElementById("cinejoy-settings-tab-updates");
-                    if (updatesTab) {
-                        updatesTab.classList.remove("is-active");
-                    }
-                    clickedTab.classList.add("is-active");
-                });
+            function ensureNavTab(fallbackSc) {
+                var nav = document.querySelector(".settings-nav");
+                if (nav && nav.getAttribute("data-cj-nav-bound") !== "1") {
+                    nav.setAttribute("data-cj-nav-bound", "1");
+                    nav.addEventListener("click", function(ev) {
+                        var clickedTab = ev.target && ev.target.closest ? ev.target.closest(".settings-tab") : null;
+                        if (!clickedTab || clickedTab.id === "cinejoy-settings-tab-updates") {
+                            return;
+                        }
+                        clickedTab.classList.add("is-active");
+                        var updatesTab = document.getElementById("cinejoy-settings-tab-updates");
+                        if (updatesTab) {
+                            updatesTab.classList.remove("is-active");
+                        }
+                    });
+                }
+                if (nav && !document.getElementById("cinejoy-settings-tab-updates")) {
+                    var sampleTab = nav.querySelector("button.settings-tab");
+                    var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\\bsvelte-[a-z0-9]+\\b/i) : null;
+                    var tsc = tm ? (" " + tm[0]) : fallbackSc;
+                    var tabBtn = document.createElement("button");
+                    tabBtn.type = "button";
+                    tabBtn.id = "cinejoy-settings-tab-updates";
+                    tabBtn.className = "settings-tab" + tsc;
+                    var svgNs = "http://www.w3.org/2000/svg";
+                    var svg = document.createElementNS(svgNs, "svg");
+                    svg.setAttribute("width", "24");
+                    svg.setAttribute("height", "24");
+                    svg.setAttribute("viewBox", "0 0 24 24");
+                    svg.setAttribute("fill", "none");
+                    svg.setAttribute("stroke", "currentColor");
+                    svg.setAttribute("stroke-width", "2");
+                    svg.setAttribute("stroke-linecap", "round");
+                    svg.setAttribute("stroke-linejoin", "round");
+                    svg.setAttribute("class", "lucide-icon lucide h-4 w-4 shrink-0");
+                    svg.setAttribute("aria-hidden", "true");
+                    var p1 = document.createElementNS(svgNs, "path");
+                    p1.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4");
+                    var p2 = document.createElementNS(svgNs, "polyline");
+                    p2.setAttribute("points", "7 10 12 15 17 10");
+                    var p3 = document.createElementNS(svgNs, "line");
+                    p3.setAttribute("x1", "12");
+                    p3.setAttribute("x2", "12");
+                    p3.setAttribute("y1", "15");
+                    p3.setAttribute("y2", "3");
+                    svg.appendChild(p1);
+                    svg.appendChild(p2);
+                    svg.appendChild(p3);
+                    tabBtn.appendChild(svg);
+                    tabBtn.appendChild(document.createTextNode(" Updates"));
+                    tabBtn.addEventListener("click", function() {
+                        var parent = tabBtn.parentNode;
+                        if (parent) {
+                            var siblings = parent.querySelectorAll(".settings-tab");
+                            for (var si = 0; si < siblings.length; si++) {
+                                siblings[si].classList.remove("is-active");
+                            }
+                        }
+                        tabBtn.classList.add("is-active");
+                        var targetSec = document.getElementById("cinejoy-app-updates");
+                        if (targetSec && typeof targetSec.scrollIntoView === "function") {
+                            targetSec.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }
+                    });
+                    nav.appendChild(tabBtn);
+                }
             }
-            var enabled = isAutoUpdateEnabled();
-            var videoPopupsEnabled = isVideoUpdatePopupsEnabled();
             if (existingSec) {
-                var existingScope = existingSec.getAttribute("data-cj-has-scope") === "1";
-                var existingAuBtn = existingSec.querySelector("button[data-cj-switch='auto-update']");
-                if (existingAuBtn) {
-                    applyAutoUpdateSwitchState(existingAuBtn, enabled, existingScope);
-                }
-                var existingVpBtn = existingSec.querySelector("button[data-cj-switch='video-popups']");
-                if (existingVpBtn) {
-                    applyAutoUpdateSwitchState(existingVpBtn, videoPopupsEnabled, existingScope);
-                }
-                syncCheckForUpdatesRow();
+                var exM = (existingSec.className || "").match(/\\bsvelte-[a-z0-9]+\\b/i);
+                ensureNavTab(exM ? (" " + exM[0]) : " svelte-1i19ct2");
+                syncAppUpdatesUI();
                 return;
             }
             var container = document.querySelector(".space-y-6");
@@ -1102,66 +1866,16 @@ enum DesktopWebScripts {
                 return;
             }
             var m = (anchor.className || "").match(/\\bsvelte-[a-z0-9]+\\b/i);
-            var sc = m ? (" " + m[0]) : " svelte-1i19ct2";
             var hasScope = !!m;
-
-            if (nav && !document.getElementById("cinejoy-settings-tab-updates")) {
-                var sampleTab = nav.querySelector("button.settings-tab");
-                var tm = sampleTab && sampleTab.className ? sampleTab.className.match(/\\bsvelte-[a-z0-9]+\\b/i) : null;
-                var tsc = tm ? (" " + tm[0]) : sc;
-                var tabBtn = document.createElement("button");
-                tabBtn.type = "button";
-                tabBtn.id = "cinejoy-settings-tab-updates";
-                tabBtn.className = "settings-tab" + tsc;
-                var svgNs = "http://www.w3.org/2000/svg";
-                var svg = document.createElementNS(svgNs, "svg");
-                svg.setAttribute("width", "24");
-                svg.setAttribute("height", "24");
-                svg.setAttribute("viewBox", "0 0 24 24");
-                svg.setAttribute("fill", "none");
-                svg.setAttribute("stroke", "currentColor");
-                svg.setAttribute("stroke-width", "2");
-                svg.setAttribute("stroke-linecap", "round");
-                svg.setAttribute("stroke-linejoin", "round");
-                svg.setAttribute("class", "lucide-icon lucide h-4 w-4 shrink-0");
-                svg.setAttribute("aria-hidden", "true");
-                var p1 = document.createElementNS(svgNs, "path");
-                p1.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4");
-                var p2 = document.createElementNS(svgNs, "polyline");
-                p2.setAttribute("points", "7 10 12 15 17 10");
-                var p3 = document.createElementNS(svgNs, "line");
-                p3.setAttribute("x1", "12");
-                p3.setAttribute("x2", "12");
-                p3.setAttribute("y1", "15");
-                p3.setAttribute("y2", "3");
-                svg.appendChild(p1);
-                svg.appendChild(p2);
-                svg.appendChild(p3);
-                tabBtn.appendChild(svg);
-                tabBtn.appendChild(document.createTextNode(" Updates"));
-                tabBtn.addEventListener("click", function() {
-                    var parent = tabBtn.parentNode;
-                    if (parent) {
-                        var siblings = parent.querySelectorAll(".settings-tab");
-                        for (var si = 0; si < siblings.length; si++) {
-                            siblings[si].classList.remove("is-active");
-                        }
-                    }
-                    tabBtn.classList.add("is-active");
-                    var targetSec = document.getElementById("cinejoy-app-updates");
-                    if (targetSec && typeof targetSec.scrollIntoView === "function") {
-                        targetSec.scrollIntoView({ behavior: "smooth", block: "start" });
-                    }
-                });
-                nav.appendChild(tabBtn);
-            }
+            var sc = m ? (" " + m[0]) : " svelte-1i19ct2";
+            ensureNavTab(sc);
 
             var sec = document.createElement("section");
             sec.id = "cinejoy-app-updates";
             sec.className = "glass-card" + sc;
             sec.setAttribute("data-cj-has-scope", hasScope ? "1" : "0");
             if (!hasScope) {
-                sec.style.cssText = "background:rgba(20,20,20,0.6);border:1px solid rgba(255,255,255,0.08);border-radius:20px;padding:24px;margin-bottom:24px;color:rgb(255,255,255);font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif;";
+                sec.style.cssText = "background:var(--cj-up-bg);border:1px solid var(--cj-up-border);border-radius:20px;padding:24px;margin-bottom:24px;color:var(--cj-up-fg);";
             }
 
             var header = document.createElement("div");
@@ -1172,78 +1886,32 @@ enum DesktopWebScripts {
             titleEl.textContent = "App Updates";
             var subEl = document.createElement("p");
             subEl.className = "section-subtitle" + sc;
-            subEl.textContent = "Control automatic updates, playback notifications, and manual checks.";
+            subEl.textContent = "Control updates, popups, and release checks for this CineJoy app.";
             if (!hasScope) {
                 header.style.cssText = "display:flex;align-items:center;gap:14px;margin:0 0 20px;";
-                titleEl.style.cssText = "font-size:17.6px;font-weight:600;color:rgba(255,255,255,0.95);margin:0;";
-                subEl.style.cssText = "font-size:13.6px;color:rgba(255,255,255,0.65);margin:2px 0 0;";
+                titleEl.style.cssText = "font-size:17.6px;font-weight:600;color:var(--cj-up-fg);margin:0;";
+                subEl.style.cssText = "font-size:13.6px;color:var(--cj-up-muted);margin:2px 0 0;";
             }
             headerTextWrap.appendChild(titleEl);
             headerTextWrap.appendChild(subEl);
             header.appendChild(headerTextWrap);
 
             var list = document.createElement("div");
-            list.className = "settings-list" + sc;
-            if (!hasScope) {
-                list.style.cssText = "display:flex;flex-direction:column;gap:18px;";
-            }
+            list.className = "settings-list cj-up-list" + sc;
 
-            function buildSwitchRow(labelText, descText, switchKey, initialVal, onToggle) {
-                var r = document.createElement("div");
-                r.className = "setting-row" + sc;
-                var mWrap = document.createElement("div");
-                mWrap.className = "setting-meta" + sc;
-                var tEl = document.createElement("span");
-                tEl.className = "setting-title" + sc;
-                tEl.textContent = labelText;
-                var dEl = document.createElement("span");
-                dEl.className = "setting-desc" + sc;
-                dEl.textContent = descText;
-                if (!hasScope) {
-                    r.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
-                    mWrap.style.cssText = "display:flex;flex-direction:column;gap:2px;";
-                    tEl.style.cssText = "font-size:14.4px;font-weight:500;color:rgba(255,255,255,0.95);";
-                    dEl.style.cssText = "font-size:12.8px;color:rgba(255,255,255,0.55);";
-                }
-                mWrap.appendChild(tEl);
-                mWrap.appendChild(dEl);
-
-                var cWrap = document.createElement("div");
-                cWrap.className = "setting-control" + sc;
-                var swBtn = document.createElement("button");
-                swBtn.type = "button";
-                swBtn.setAttribute("role", "switch");
-                swBtn.setAttribute("aria-label", labelText);
-                swBtn.setAttribute("data-cj-switch", switchKey);
-                swBtn.setAttribute("data-cj-base-class", "toggle" + sc);
-                var dotEl = document.createElement("span");
-                dotEl.className = "toggle-dot" + sc;
-                if (!hasScope) {
-                    swBtn.style.cssText = "position:relative;display:block;width:44px;height:24px;border-radius:999px;border:1px solid rgba(255,255,255,0.1);padding:0;cursor:pointer;transition:background-color 160ms ease;";
-                    dotEl.style.cssText = "position:absolute;top:2px;left:2px;display:block;width:18px;height:18px;border-radius:999px;transition:transform 160ms ease;";
-                }
-                swBtn.appendChild(dotEl);
-                applyAutoUpdateSwitchState(swBtn, initialVal, hasScope);
-                swBtn.addEventListener("click", function() {
-                    onToggle(swBtn);
-                });
-                cWrap.appendChild(swBtn);
-                r.appendChild(mWrap);
-                r.appendChild(cWrap);
-                return r;
-            }
-
-            var row1 = buildSwitchRow(
+            var autoRow = makeSettingsToggleRow(
+                sc,
+                hasScope,
                 "Auto Update",
                 "Check for new CineJoy releases automatically and keep the app up to date.",
-                "auto-update",
-                enabled,
-                function(btn) {
+                "data-cj-auto-switch",
+                isAutoUpdateEnabled(),
+                function() {
                     var next = !isAutoUpdateEnabled();
                     try {
                         localStorage.setItem("cinejoy_auto_update", next ? "true" : "false");
                     } catch (eSet) {}
-                    applyAutoUpdateSwitchState(btn, next, hasScope);
+                    syncAppUpdatesUI();
                     if (window.__cinejoyRenderUpdateBanner) {
                         window.__cinejoyRenderUpdateBanner();
                     }
@@ -1251,108 +1919,146 @@ enum DesktopWebScripts {
                 }
             );
 
-            var row2 = buildSwitchRow(
+            var popupRow = makeSettingsToggleRow(
+                sc,
+                hasScope,
                 "Show Popups in Video",
-                "Show a compact update popup during playback without interrupting controls.",
-                "video-popups",
-                videoPopupsEnabled,
-                function(btn) {
-                    var next = !isVideoUpdatePopupsEnabled();
+                "Show compact update prompt while watching video.",
+                "data-cj-video-popup-switch",
+                isVideoPopupsEnabled(),
+                function() {
+                    var next = !isVideoPopupsEnabled();
                     try {
                         localStorage.setItem("cinejoy_update_video_popups", next ? "true" : "false");
-                    } catch (eSetVp) {}
-                    applyAutoUpdateSwitchState(btn, next, hasScope);
+                    } catch (ePop) {}
+                    syncAppUpdatesUI();
                     if (window.__cinejoyRenderUpdateBanner) {
                         window.__cinejoyRenderUpdateBanner();
                     }
                 }
             );
 
-            var row3 = document.createElement("div");
-            row3.className = "setting-row" + sc;
-            var meta3 = document.createElement("div");
-            meta3.className = "setting-meta" + sc;
-            var title3 = document.createElement("span");
-            title3.className = "setting-title" + sc;
-            title3.textContent = "Check for Updates";
-            var desc3 = document.createElement("div");
-            desc3.className = "setting-desc" + sc;
-            desc3.setAttribute("data-cj-check-desc", "1");
+            var checkRow = document.createElement("div");
+            checkRow.className = "setting-row cj-up-row" + sc;
             if (!hasScope) {
-                row3.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
-                meta3.style.cssText = "display:flex;flex-direction:column;gap:4px;";
-                title3.style.cssText = "font-size:14.4px;font-weight:500;color:rgba(255,255,255,0.95);";
-                desc3.style.cssText = "font-size:12.8px;color:rgba(255,255,255,0.55);";
+                checkRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
             }
-            meta3.appendChild(title3);
-            meta3.appendChild(desc3);
+            var checkMeta = document.createElement("div");
+            checkMeta.className = "setting-meta" + sc;
+            if (!hasScope) {
+                checkMeta.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+            }
+            var checkTitle = document.createElement("span");
+            checkTitle.className = "setting-title" + sc;
+            checkTitle.textContent = "Release Updates";
+            if (!hasScope) {
+                checkTitle.style.cssText = "font-size:14.4px;font-weight:500;color:var(--cj-up-fg);";
+            }
+            var checkDesc = document.createElement("span");
+            checkDesc.className = "setting-desc" + sc;
+            checkDesc.textContent = "Manually check GitHub releases or review short release notes.";
+            if (!hasScope) {
+                checkDesc.style.cssText = "font-size:12.8px;color:var(--cj-up-muted);";
+            }
+            var statusEl = document.createElement("span");
+            statusEl.className = "cj-up-status";
+            statusEl.setAttribute("data-cj-check-status", "1");
+            statusEl.style.display = "none";
+            checkMeta.appendChild(checkTitle);
+            checkMeta.appendChild(checkDesc);
+            checkMeta.appendChild(statusEl);
 
-            var ctrl3 = document.createElement("div");
-            ctrl3.className = "setting-control" + sc;
+            var checkActions = document.createElement("div");
+            checkActions.className = "cj-up-row-actions";
+            var fixesToggle = document.createElement("button");
+            fixesToggle.type = "button";
+            fixesToggle.className = "cj-up-action-btn";
+            fixesToggle.setAttribute("data-cj-fixes-toggle", "1");
+            fixesToggle.textContent = "Show fixes";
+            fixesToggle.style.display = "none";
+            fixesToggle.addEventListener("click", function() {
+                var st = window.__cinejoyUpdateBannerState;
+                st.fixesOpen = !st.fixesOpen;
+                syncAppUpdatesUI();
+            });
+
             var checkBtn = document.createElement("button");
             checkBtn.type = "button";
+            checkBtn.className = "cj-up-action-btn";
             checkBtn.setAttribute("data-cj-check-btn", "1");
-            checkBtn.className = "cj-upd-btn-secondary";
             checkBtn.textContent = "Check for Updates";
             checkBtn.addEventListener("click", function() {
-                var readyPayload = getReadyUpdatePayload();
-                if (readyPayload) {
-                    triggerApplyUpdate(readyPayload.mode === "download");
-                    return;
-                }
                 var st = window.__cinejoyUpdateBannerState;
-                if (st.checking) {
+                if (checkBtn.getAttribute("data-cj-apply-btn") === "1" && st && st.payload) {
+                    triggerApplyUpdate();
                     return;
                 }
-                st.checking = true;
+                if (st && (st.checkStatus === "checking" || st.checkStatus === "downloading")) {
+                    return;
+                }
+                st.checkStatus = "checking";
+                st.checkMessage = "Checking for updates...";
                 if (st.checkTimer) {
                     clearTimeout(st.checkTimer);
                 }
                 st.checkTimer = setTimeout(function() {
                     st.checkTimer = null;
-                    window.__cinejoyUpdateCheckResult({
-                        status: "error",
-                        message: "Update check timed out. Please try again."
-                    });
+                    if (window.__cinejoyUpdateCheckResult) {
+                        window.__cinejoyUpdateCheckResult({
+                            status: "error",
+                            message: "Update check timed out. Please try again."
+                        });
+                    }
                 }, 20000);
-                syncCheckForUpdatesRow();
+                syncAppUpdatesUI();
                 postBridgeMessage({ type: "checkForUpdatesNow" });
             });
-            ctrl3.appendChild(checkBtn);
-            row3.appendChild(meta3);
-            row3.appendChild(ctrl3);
+            checkActions.appendChild(fixesToggle);
+            checkActions.appendChild(checkBtn);
+            checkRow.appendChild(checkMeta);
+            checkRow.appendChild(checkActions);
 
-            list.appendChild(row1);
-            list.appendChild(row2);
-            list.appendChild(row3);
+            var fixesPanel = document.createElement("div");
+            fixesPanel.className = "cj-up-fixes-panel";
+            fixesPanel.setAttribute("data-cj-fixes-panel", "1");
+            fixesPanel.style.display = "none";
+
+            list.appendChild(autoRow);
+            list.appendChild(popupRow);
+            list.appendChild(checkRow);
             sec.appendChild(header);
             sec.appendChild(list);
+            sec.appendChild(fixesPanel);
 
             if (anchor.nextSibling) {
                 anchor.parentNode.insertBefore(sec, anchor.nextSibling);
             } else {
                 anchor.parentNode.appendChild(sec);
             }
-            syncCheckForUpdatesRow();
+            syncAppUpdatesUI();
         } catch (e) {}
     }
 
     window.__cinejoyRenderUpdateBanner = function() {
         try {
-            injectUpdateUiStyles();
+            injectUpdateStyles();
             var st = window.__cinejoyUpdateBannerState;
             var existing = document.getElementById("cinejoy-update-card");
             var isWatch = location.pathname.indexOf("/watch/") !== -1;
-            if (!st || !st.payload || !isAutoUpdateEnabled() || st.dismissedVersion === st.payload.version || (isWatch && !isVideoUpdatePopupsEnabled())) {
-                if (existing && existing.parentNode) {
+            if (!st || !st.payload || !isAutoUpdateEnabled() || st.dismissedVersion === st.payload.version || (isWatch && !isVideoPopupsEnabled())) {
+                if (existing && existing.getAttribute("data-cj-toast") !== "1" && existing.parentNode) {
                     existing.parentNode.removeChild(existing);
                 }
+                syncAppUpdatesUI();
                 return;
             }
             var payload = st.payload;
-            var desiredLayout = isWatch ? "compact" : "full";
             var isDownload = payload.mode === "download";
+            var actionLabel = isDownload ? "Download" : "Restart";
+            var desiredLayout = isWatch ? "compact" : "full";
             if (existing && existing.getAttribute("data-version") === payload.version && existing.getAttribute("data-layout") === desiredLayout) {
+                syncApplyingButtonsLive();
+                syncAppUpdatesUI();
                 return;
             }
             if (existing && existing.parentNode) {
@@ -1365,31 +2071,23 @@ enum DesktopWebScripts {
 
             if (isWatch) {
                 var dot = document.createElement("span");
-                dot.className = "cj-upd-dot";
+                dot.className = "cj-up-dot";
 
-                var labelEl = document.createElement("span");
-                labelEl.className = "cj-upd-compact-label";
-                labelEl.textContent = "Update now?";
+                var pillText = document.createElement("span");
+                pillText.className = "cj-up-pill-label";
+                pillText.textContent = "Update now?";
 
-                var verEl = document.createElement("span");
-                verEl.className = "cj-upd-compact-ver";
-                verEl.textContent = "v" + String(payload.version || "");
-
-                var idleCompact = isDownload ? "Download" : "Restart";
                 var actBtn = document.createElement("button");
                 actBtn.type = "button";
-                actBtn.className = "cj-upd-btn-primary";
+                actBtn.className = "cj-up-pill-act";
                 actBtn.setAttribute("data-cj-apply-btn", "1");
-                actBtn.setAttribute("data-cj-idle-label", idleCompact);
-                actBtn.textContent = st.applying ? "Restarting..." : idleCompact;
-                actBtn.disabled = !!st.applying;
-                actBtn.addEventListener("click", function() {
-                    triggerApplyUpdate(isDownload);
-                });
+                actBtn.setAttribute("data-cj-idle-label", actionLabel);
+                actBtn.textContent = actionLabel;
+                actBtn.addEventListener("click", triggerApplyUpdate);
 
                 var hideBtn = document.createElement("button");
                 hideBtn.type = "button";
-                hideBtn.className = "cj-upd-btn-secondary";
+                hideBtn.className = "cj-up-pill-hide";
                 hideBtn.setAttribute("aria-label", "Hide update popup");
                 hideBtn.textContent = "Hide";
                 hideBtn.addEventListener("click", function() {
@@ -1401,72 +2099,75 @@ enum DesktopWebScripts {
                 });
 
                 card.appendChild(dot);
-                card.appendChild(labelEl);
-                card.appendChild(verEl);
+                card.appendChild(pillText);
                 card.appendChild(actBtn);
                 card.appendChild(hideBtn);
                 if (document.body) {
                     document.body.appendChild(card);
                 }
+                syncApplyingButtonsLive();
+                syncAppUpdatesUI();
                 return;
             }
 
             var header = document.createElement("div");
-            header.className = "cj-upd-head";
+            header.className = "cj-up-head";
             var title = document.createElement("span");
-            title.className = "cj-upd-title";
+            title.className = "cj-up-title";
             title.textContent = "Update available";
             var pill = document.createElement("span");
-            pill.className = "cj-upd-badge";
+            pill.className = "cj-up-ver";
             pill.textContent = "v" + String(payload.version || "");
             header.appendChild(title);
             header.appendChild(pill);
             card.appendChild(header);
 
+            var items = getUpdatePayloadItems(payload);
             var listWrap = document.createElement("div");
-            listWrap.className = "cj-upd-list";
-            var bullets = collectChangelogBullets(payload, 3);
-            if (bullets.length === 0) {
-                bullets.push("Bug fixes and performance improvements.");
-            }
-            for (var bi = 0; bi < bullets.length; bi++) {
-                var row = document.createElement("div");
-                row.className = "cj-upd-item";
-                var bullet = document.createElement("span");
-                bullet.className = "cj-upd-bullet";
-                var txt = document.createElement("span");
-                txt.textContent = bullets[bi];
-                row.appendChild(bullet);
-                row.appendChild(txt);
-                listWrap.appendChild(row);
+            listWrap.className = "cj-up-notes";
+            if (items.length === 0) {
+                var fallbackRow = document.createElement("div");
+                fallbackRow.className = "cj-up-note-row";
+                fallbackRow.textContent = "Bug fixes and performance improvements.";
+                listWrap.appendChild(fallbackRow);
+            } else {
+                for (var ii = 0; ii < items.length; ii++) {
+                    var row = document.createElement("div");
+                    row.className = "cj-up-note-row";
+                    var tag = document.createElement("span");
+                    tag.className = "cj-up-tag";
+                    tag.textContent = items[ii].label;
+                    var txt = document.createElement("span");
+                    txt.textContent = items[ii].text;
+                    row.appendChild(tag);
+                    row.appendChild(txt);
+                    listWrap.appendChild(row);
+                }
             }
             card.appendChild(listWrap);
 
             var actions = document.createElement("div");
-            actions.className = "cj-upd-actions";
-            var idleFull = isDownload ? "Download" : "Restart Now";
+            actions.className = "cj-up-actions";
             var primaryBtn = document.createElement("button");
             primaryBtn.type = "button";
-            primaryBtn.className = "cj-upd-btn-primary";
+            primaryBtn.className = "cj-up-btn-primary";
             primaryBtn.setAttribute("data-cj-apply-btn", "1");
-            primaryBtn.setAttribute("data-cj-idle-label", idleFull);
-            primaryBtn.textContent = st.applying ? "Restarting..." : idleFull;
-            primaryBtn.disabled = !!st.applying;
-            primaryBtn.addEventListener("click", function() {
-                triggerApplyUpdate(isDownload);
-            });
+            primaryBtn.setAttribute("data-cj-idle-label", actionLabel);
+            primaryBtn.textContent = actionLabel;
+            primaryBtn.addEventListener("click", triggerApplyUpdate);
 
             var closeBtn = document.createElement("button");
             closeBtn.type = "button";
-            closeBtn.className = "cj-upd-btn-secondary";
+            closeBtn.className = "cj-up-btn-secondary";
             closeBtn.textContent = "Later";
             closeBtn.addEventListener("click", function() {
                 st.dismissedVersion = payload.version;
                 postBridgeMessage({ type: "dismissUpdateBanner" });
                 if (!isDownload && isAutoUpdateEnabled()) {
+                    card.setAttribute("data-cj-toast", "1");
                     card.textContent = "";
                     var note = document.createElement("div");
-                    note.style.cssText = "font-size:12px;color:rgba(235,238,245,0.88);text-align:center;padding:2px 0;";
+                    note.style.cssText = "font-size:12px;color:var(--cj-up-muted);text-align:center;padding:2px 0;";
                     note.textContent = "Update will apply automatically when CineJoy closes.";
                     card.appendChild(note);
                     setTimeout(function() {
@@ -1486,13 +2187,15 @@ enum DesktopWebScripts {
             if (document.body) {
                 document.body.appendChild(card);
             }
+            syncApplyingButtonsLive();
+            syncAppUpdatesUI();
         } catch (e) {}
     };
 
     window.__cinejoyShowUpdateBanner = function(payload) {
         window.__cinejoyUpdateBannerState.payload = payload;
         window.__cinejoyRenderUpdateBanner();
-        syncCheckForUpdatesRow();
+        syncAutoUpdateSettingsCard();
     };
 
     function refresh() {
@@ -1502,23 +2205,52 @@ enum DesktopWebScripts {
         }
         var onWatch = location.pathname.indexOf("/watch/") !== -1;
         if (onWatch) {
+            if (window.__cinejoyEnsureWatchPreconnects) {
+                window.__cinejoyEnsureWatchPreconnects();
+            }
             document.documentElement.classList.add(WATCH_CLASS);
             var vid = document.querySelector("video");
             if (vid) {
                 applyVideoFitMode(vid);
+                if (window.__cinejoyPruneSubtitleTracks) {
+                    window.__cinejoyPruneSubtitleTracks(vid);
+                }
+                if (window.__cinejoyAttachVideoStallRecovery) {
+                    window.__cinejoyAttachVideoStallRecovery(vid);
+                }
                 if (boundVid !== vid) {
                     detachVideoObserver();
                     boundVid = vid;
-                    vid.addEventListener("loadedmetadata", function() { applyVideoFitMode(vid); });
+                    var onMeta = function() { applyVideoFitMode(vid); };
+                    vid.addEventListener("loadedmetadata", onMeta);
+                    boundVidCleanup = function() {
+                        try { vid.removeEventListener("loadedmetadata", onMeta); } catch (e1) {}
+                    };
                     if (typeof MutationObserver !== "undefined") {
                         boundClassMo = new MutationObserver(function() { applyVideoFitMode(vid); });
                         boundClassMo.observe(vid, { attributes: true, attributeFilter: ["class", "style"] });
+                        boundTrackMo = new MutationObserver(function() {
+                            if (window.__cinejoyPruneSubtitleTracks) {
+                                window.__cinejoyPruneSubtitleTracks(vid);
+                            }
+                        });
+                        boundTrackMo.observe(vid, { childList: true, subtree: false });
+                        if (vid.parentElement) {
+                            boundParentMo = new MutationObserver(function() {
+                                if (!document.body || !document.body.contains(vid)) {
+                                    detachVideoObserver();
+                                    syncBodyObserver(location.pathname.indexOf("/watch/") !== -1);
+                                    scheduleImmediateRefresh();
+                                }
+                            });
+                            boundParentMo.observe(vid.parentElement, { childList: true, subtree: false });
+                        }
                     }
                 }
             }
         } else {
             document.documentElement.classList.remove(WATCH_CLASS);
-            if (boundVid || boundClassMo) {
+            if (boundVid || boundClassMo || boundTrackMo || boundParentMo) {
                 detachVideoObserver();
             }
         }
@@ -1550,6 +2282,23 @@ enum DesktopWebScripts {
         }, 220);
     }
 
+    function scheduleImmediateRefresh() {
+        if (refreshTimer) {
+            clearTimeout(refreshTimer);
+            refreshTimer = null;
+        }
+        var run = function() {
+            refresh();
+        };
+        if (typeof queueMicrotask === "function") {
+            queueMicrotask(run);
+        } else if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(run);
+        } else {
+            setTimeout(run, 0);
+        }
+    }
+
     window.addEventListener("resize", function() {
         var v = document.querySelector("video");
         if (v) { applyVideoFitMode(v); }
@@ -1560,18 +2309,7 @@ enum DesktopWebScripts {
             if (v) { applyVideoFitMode(v, true); }
         }
         if (!ev || !ev.key || ev.key === "cinejoy_auto_update" || ev.key === "cinejoy_update_video_popups") {
-            var sec = document.getElementById("cinejoy-app-updates");
-            if (sec) {
-                var scope = sec.getAttribute("data-cj-has-scope") === "1";
-                var swAu = sec.querySelector("button[data-cj-switch='auto-update']");
-                if (swAu) {
-                    applyAutoUpdateSwitchState(swAu, isAutoUpdateEnabled(), scope);
-                }
-                var swVp = sec.querySelector("button[data-cj-switch='video-popups']");
-                if (swVp) {
-                    applyAutoUpdateSwitchState(swVp, isVideoUpdatePopupsEnabled(), scope);
-                }
-            }
+            syncAppUpdatesUI();
             if (window.__cinejoyRenderUpdateBanner) {
                 window.__cinejoyRenderUpdateBanner();
             }
@@ -1606,7 +2344,7 @@ enum DesktopWebScripts {
         if (typeof origPushState === "function") {
             window.history.pushState = function() {
                 var ret = origPushState.apply(this, arguments);
-                scheduleRefresh();
+                scheduleImmediateRefresh();
                 return ret;
             };
         }
@@ -1614,23 +2352,17 @@ enum DesktopWebScripts {
         if (typeof origReplaceState === "function") {
             window.history.replaceState = function() {
                 var ret = origReplaceState.apply(this, arguments);
-                scheduleRefresh();
+                scheduleImmediateRefresh();
                 return ret;
             };
         }
     }
-    window.addEventListener("popstate", scheduleRefresh);
+    window.addEventListener("popstate", scheduleImmediateRefresh);
 
     window.__cinejoyDesktopController = {
         initialized: true,
         refresh: refresh
     };
-
-    try {
-        if (localStorage.getItem("cinejoy_auto_update") === "false") {
-            postBridgeMessage({ type: "setAutoUpdateEnabled", enabled: false });
-        }
-    } catch (ePref) {}
 
     refresh();
 })();

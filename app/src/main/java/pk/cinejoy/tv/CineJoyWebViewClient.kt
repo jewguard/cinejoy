@@ -16,7 +16,7 @@ class CineJoyWebViewClient(
     private val onLoadError: (String, String) -> Unit,
     private val onPageReady: (WebView, String) -> Unit,
     private val onRouteChanged: (WebView, String) -> Unit,
-    private val onRenderProcessCrashed: () -> Unit
+    private val onRenderProcessCrashed: (WebView?, Boolean) -> Unit
 ) : WebViewClient() {
 
     companion object {
@@ -45,9 +45,11 @@ class CineJoyWebViewClient(
 
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        if (view != null && url != null && url != "about:blank") {
-            lastVisitedUrl = url
-            CineJoyApplication.saveLastUrl(view.context, url)
+        if (view != null && url != null) {
+            if (url != "about:blank") {
+                lastVisitedUrl = url
+                CineJoyApplication.saveLastUrl(view.context, url)
+            }
             onPageStart(view, url)
         }
     }
@@ -115,7 +117,8 @@ class CineJoyWebViewClient(
     }
 
     override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-        onRenderProcessCrashed()
+        val didCrash = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || detail?.didCrash() == true
+        onRenderProcessCrashed(view, didCrash)
         return true
     }
 

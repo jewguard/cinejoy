@@ -17,16 +17,27 @@ func assertEqual<T: Equatable>(_ a: T, _ b: T, _ msg: String) {
 @main
 enum IOSTestRunner {
     static func main() throws {
+        assertTrue(AdBlockerRules.isCineJoyHost("cinejoy.pk"), "cinejoy.pk strict host allowed")
+        assertTrue(AdBlockerRules.isCineJoyHost("www.cinejoy.pk"), "www.cinejoy.pk strict host allowed")
+        assertTrue(!AdBlockerRules.isCineJoyHost("sub.cinejoy.pk"), "sub.cinejoy.pk strict host rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/"), isMainFrame: true), "external main-frame HTTPS rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/embed"), isMainFrame: false), "external subframe HTTPS allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://127.0.0.1/"), isMainFrame: false), "loopback subframe rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[::1]/"), isMainFrame: false), "IPv6 loopback subframe rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[fc00::1]/"), isMainFrame: true), "IPv6 ULA nav rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[fe80::1]/"), isMainFrame: true), "IPv6 link-local nav rejected")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:blank"), isMainFrame: true), "about:blank allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: true), "about:srcdoc main frame rejected")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "about:srcdoc"), isMainFrame: false), "about:srcdoc subframe allowed")
         assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/")), "cinejoy https valid")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://user@cinejoy.pk/")), "userinfo rejected")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://@cinejoy.pk/")), "empty userinfo rejected")
+        assertTrue(AdBlockerRules.hasRawUserInfo(URL(string: "https://@cinejoy.pk/")!), "hasRawUserInfo detects empty userinfo")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk:8443/")), "non-443 cinejoy port rejected")
         assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk:443/")), "explicit 443 cinejoy port allowed")
 
         assertTrue(AdBlockerRules.isAllowedMediaURL("https://cdn.example.com/stream.m3u8"), "public HTTPS media URL allowed")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://@cdn.example.com/stream.m3u8"), "empty userinfo media URL rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("http://127.0.0.1/stream.m3u8"), "http loopback media URL rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://127.0.0.1/stream.m3u8"), "loopback IPv4 media URL rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://10.0.0.5/stream.m3u8"), "private IPv4 media URL rejected")
@@ -51,6 +62,7 @@ enum IOSTestRunner {
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "http://api.github.com/test")!), "http rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil.example/test")!), "evil host rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://evil@api.github.com/test")!), "userinfo rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://@api.github.com/test")!), "empty userinfo rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com:8443/test")!), "non-443 port rejected")
         assertTrue(GitHubUpdateNotifier.isAllowedAPIURL(URL(string: "https://api.github.com:443/test")!), "explicit 443 port allowed")
         assertTrue(GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/tag/v1.0.9")!), "iOS release tag page allowed")
@@ -58,6 +70,7 @@ enum IOSTestRunner {
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "http://github.com/jewguard/cinejoy/releases/latest")!), "http release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/evil/cinejoy/releases/latest")!), "wrong repo release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://user@github.com/jewguard/cinejoy/releases/latest")!), "userinfo release page rejected")
+        assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://@github.com/jewguard/cinejoy/releases/latest")!), "empty userinfo release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com:8443/jewguard/cinejoy/releases/latest")!), "non-443 release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/../evil")!), "dotdot release page rejected")
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/%2e./evil")!), "mixed encoded dotdot release page rejected")
@@ -66,6 +79,8 @@ enum IOSTestRunner {
         assertTrue(!GitHubUpdateNotifier.isAllowedReleasePageURL(URL(string: "https://github.com/jewguard/cinejoy/releases/latest%0a")!), "control char release page rejected")
 
         assertTrue(GitHubUpdateNotifier.isNewer(tag: "v1.0.8", than: "1.0.7"), "v1.0.8 > 1.0.7")
+        assertTrue(GitHubUpdateNotifier.isNewer(tag: "  v1.0.8\n", than: "1.0.7"), "trimmed v1.0.8 > 1.0.7")
+        assertEqual(IOSUpdateCheckStatus.downloading.rawValue, "downloading", "downloading status wire value")
         assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.7", than: "1.0.7"), "same version not newer")
         assertTrue(!GitHubUpdateNotifier.isNewer(tag: "v1.0.8-beta", than: "1.0.7"), "prerelease rejected")
         assertTrue(GitHubUpdateNotifier.periodicCheckIntervalSeconds == 1200.0, "iOS repeats every 20 min")
@@ -182,6 +197,18 @@ enum IOSTestRunner {
         let iosDocStart = CineJoyWebScripts.documentStartSource
         let iosDocEnd = CineJoyWebScripts.documentEndSource
         assertTrue(iosDocStart.contains("https://subs2.wing.st"), "iOS subs2 preconnect present")
+        assertTrue(iosDocStart.contains("dns-prefetch"), "iOS dns-prefetch present")
+        assertTrue(iosDocStart.contains("__cinejoyEnsureWatchPreconnects"), "iOS deferred watch preconnect present")
+        assertTrue(iosDocStart.contains("__cinejoyPruneSubtitleTracks"), "iOS subtitle track pruning present")
+        assertTrue(iosDocStart.contains("__cinejoyAttachVideoStallRecovery"), "iOS stall recovery present")
+        assertTrue(iosDocStart.contains("innerText"), "iOS blank check innerText present")
+        assertTrue(iosDocStart.contains("cinejoy-"), "iOS blank check cinejoy filter present")
+        assertTrue(iosDocStart.contains("XMLHttpRequest"), "iOS XHR media retry wrapper present")
+        assertTrue(iosDocStart.contains("retry-after"), "iOS retry-after header handling present")
+        assertTrue(iosDocEnd.contains("viewport-fit=cover"), "iOS viewport-fit=cover update present")
+        assertTrue(iosDocEnd.contains("#cinejoy-"), "iOS update overlay CSS selector present")
+        assertTrue(iosDocEnd.contains("\"Later\""), "iOS Later dismiss button present")
+        assertTrue(iosDocEnd.contains("180000"), "iOS 180s downloading timer present")
         assertTrue(iosDocStart.contains("https://recaps.wing.st"), "iOS recaps preconnect present")
         assertTrue(iosDocStart.contains("https://subs2.wing.st/sub/"), "iOS subs2 subtitle retry present")
         assertTrue(iosDocStart.contains(".login-panel"), "iOS .login-panel notice mount present")
@@ -225,15 +252,21 @@ enum IOSTestRunner {
         assertTrue(iosDocEnd.contains("retryAfterSeconds"), "iOS retryAfterSeconds UI handling present")
 
         assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist("\u{23}EXTM3U\n\u{23}EXT-X-VERSION:3".data(using: .utf8)!), "detects #EXTM3U")
+        assertTrue(ResilientMediaLoader.looksLikeM3U8Playlist(Data([0xEF, 0xBB, 0xBF]) + "\u{23}EXTM3U\n".data(using: .utf8)!), "detects UTF-8 BOM #EXTM3U")
         assertTrue(!ResilientMediaLoader.looksLikeM3U8Playlist(Data([0x47, 0x40, 0x11, 0x10, 0x00, 0x47, 0x00, 0x00])), "ignores TS packet")
         assertEqual(ResilientMediaLoader.extractTotalLength(contentRange: "bytes 0-1023/65536", expectedContentLength: 1024, fallbackCount: 0), 65536, "parses Content-Range total")
+        assertTrue(ResilientMediaLoader.extractTotalLength(contentRange: "bytes 0-1023/*", expectedContentLength: 1024, fallbackCount: 0) == nil, "unknown wildcard Content-Range returns nil")
         assertTrue(ResilientMediaLoader.maxManifestBytes == 4 * 1024 * 1024, "manifest cap set to 4 MB")
 
         let baseM3U8 = URL(string: "https://cdn.example.com/stream/playlist.m3u8")!
-        let samplePlaylist = "\u{23}EXTM3U\n\u{23}EXT-X-KEY:METHOD=AES-128,URI=\"keys/k1.key\"\nseg001.ts\n"
+        let samplePlaylist = "\u{23}EXTM3U\r\n\u{23}EXT-X-KEY:METHOD=AES-128,URI=\"keys/k1.key\"\r\n\u{23}EXT-X-KEY:METHOD=AES-128,URI=\"https://127.0.0.1/bad.key\"\r\nhttp://127.0.0.1/bad.ts\r\nfile:///etc/passwd\r\nseg001.ts\r\n"
         let rewritten = ResilientMediaLoader.rewritePlaylist(samplePlaylist, baseURL: baseM3U8)
         assertTrue(rewritten.contains("URI=\"cinejoy-resilient-https://cdn.example.com/stream/keys/k1.key\""), "rewrites URI attribute")
         assertTrue(rewritten.contains("cinejoy-resilient-https://cdn.example.com/stream/seg001.ts"), "rewrites relative segment URL")
+        assertTrue(!rewritten.contains("127.0.0.1") && !rewritten.contains("file:///"), "drops SSRF and non-HTTPS URIs from playlist")
+        let fullManifestData = "0123456789".data(using: .utf8)!
+        assertEqual(String(data: ResilientMediaLoader.sliceManifestPayload(fullManifestData, requestedOffset: 2, requestedLength: 4, requestsToEnd: false), encoding: .utf8), "2345", "slices bounded manifest range")
+        assertEqual(String(data: ResilientMediaLoader.sliceManifestPayload(fullManifestData, requestedOffset: 6, requestedLength: 0, requestsToEnd: true), encoding: .utf8), "6789", "slices suffix manifest range to end")
 
         let probeSlice = ResilientMediaLoader.sliceForRangeDelivery(
             chunkCount: 16384,

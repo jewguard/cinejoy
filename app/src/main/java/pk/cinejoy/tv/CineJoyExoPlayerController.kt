@@ -15,6 +15,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -34,8 +35,10 @@ class CineJoyExoPlayerController(
     private val activity: AppCompatActivity,
     private val playerView: PlayerView,
     private val fitToggleButton: Button?,
+    private val derivedUserAgent: String,
     private val isInPipProvider: () -> Boolean,
-    private val onStateChanged: (Boolean) -> Unit
+    private val onStateChanged: (Boolean) -> Unit,
+    private val on4kPlaybackChanged: (Boolean) -> Unit = {}
 ) : DefaultLifecycleObserver {
 
     companion object {
@@ -51,6 +54,9 @@ class CineJoyExoPlayerController(
     private var resumeAfterForeground = false
     private var retryCount = 0
     private var currentFitMode: String = "contain"
+    private var forceDisableTunneling = false
+    private var hasReachedReady = false
+    private var isPlaying4k = false
     private val bandwidthMeter: DefaultBandwidthMeter by lazy {
         DefaultBandwidthMeter.Builder(activity).build()
     }
@@ -117,17 +123,42 @@ class CineJoyExoPlayerController(
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
+                hasReachedReady = true
                 retryCount = 0
             }
         }
 
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            val now4k = videoSize.width >= 3840 || videoSize.height >= 2160
+            if (now4k != isPlaying4k) {
+                isPlaying4k = now4k
+                on4kPlaybackChanged(now4k)
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
+            if ((error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) &&
+                !forceDisableTunneling &&
+                BuildConfig.IS_TV_PLATFORM
+            ) {
+                val url = activeUrl
+                if (!url.isNullOrBlank()) {
+                    forceDisableTunneling = true
+                    if (hasReachedReady) {
+                        savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
+                    }
+                    prepareAndPlay(url, activeHeaders, savedPositionMs)
+                    return
+                }
+            }
             when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
                 PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
-                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> {
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> {
                     closePlayer()
                     return
                 }
@@ -140,8 +171,9 @@ class CineJoyExoPlayerController(
                 closePlayer()
                 return
             }
-            val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
-            savedPositionMs = pos
+            if (hasReachedReady) {
+                savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
+            }
             val delayMs = 500L shl min(retryCount, 3)
             retryCount++
             cancelPendingRetry()
@@ -169,6 +201,8 @@ class CineJoyExoPlayerController(
         activeHeaders = safeHeaders
         savedPositionMs = startPositionMs.coerceAtLeast(0L)
         retryCount = 0
+        forceDisableTunneling = false
+        hasReachedReady = false
         resumeAfterForeground = true
         applyFitMode(currentFitMode)
         hideExoFullscreenButton()
@@ -186,10 +220,16 @@ class CineJoyExoPlayerController(
         activeHeaders = emptyMap()
         savedPositionMs = 0L
         retryCount = 0
+        forceDisableTunneling = false
+        hasReachedReady = false
         resumeAfterForeground = false
         releasePlayerInstance()
         playerView.visibility = View.GONE
         fitToggleButton?.visibility = View.GONE
+        if (isPlaying4k) {
+            isPlaying4k = false
+            on4kPlaybackChanged(false)
+        }
         onStateChanged(false)
     }
 
@@ -200,7 +240,9 @@ class CineJoyExoPlayerController(
         cancelPendingRetry()
         val player = exoPlayer
         if (player != null) {
-            savedPositionMs = player.currentPosition.coerceAtLeast(0L)
+            if (hasReachedReady) {
+                savedPositionMs = player.currentPosition.coerceAtLeast(0L)
+            }
             resumeAfterForeground = activeUrl != null
             releasePlayerInstance()
         }
@@ -296,6 +338,7 @@ class CineJoyExoPlayerController(
 
     private fun prepareAndPlay(url: String, headers: Map<String, String>, positionMs: Long) {
         releasePlayerInstance()
+        hasReachedReady = false
 
         val isTv = BuildConfig.IS_TV_PLATFORM
         val renderersFactory = DefaultRenderersFactory(activity)
@@ -303,20 +346,20 @@ class CineJoyExoPlayerController(
             .setEnableDecoderFallback(true)
 
         val trackSelector = DefaultTrackSelector(activity).apply {
-            if (isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (isTv && !forceDisableTunneling && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 setParameters(buildUponParameters().setTunnelingEnabled(true))
             }
         }
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (isTv) 10_000 else 15_000,
-                if (isTv) 45_000 else 60_000,
-                if (isTv) 1_500 else 2_500,
-                if (isTv) 2_500 else 3_000
+                15_000,
+                if (isTv) 50_000 else 60_000,
+                1_000,
+                2_000
             )
-            .setTargetBufferBytes(if (isTv) 16 * 1024 * 1024 else 24 * 1024 * 1024)
-            .setBackBuffer(if (isTv) 0 else 3_000, false)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setTargetBufferBytes(if (isTv) 48 * 1024 * 1024 else 64 * 1024 * 1024)
+            .setBackBuffer(15_000, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(headers)
@@ -340,18 +383,16 @@ class CineJoyExoPlayerController(
                 val finalReq = if (sameOrigin) {
                     req
                 } else {
-                    val b = req.newBuilder()
+                    req.newBuilder()
                         .removeHeader("Authorization")
                         .removeHeader("Cookie")
-                    for (hdrKey in safeHeaders.keys) {
-                        b.removeHeader(hdrKey)
-                    }
-                    b.build()
+                        .build()
                 }
                 chain.proceed(finalReq)
             }
             .build()
         val httpFactory = OkHttpDataSource.Factory(mediaClient)
+            .setUserAgent(derivedUserAgent)
         if (safeHeaders.isNotEmpty()) {
             httpFactory.setDefaultRequestProperties(safeHeaders)
         }

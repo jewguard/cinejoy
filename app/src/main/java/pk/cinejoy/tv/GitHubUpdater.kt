@@ -38,6 +38,7 @@ data class ChangelogSummary(
 
 enum class UpdateCheckStatus(val wireValue: String) {
     AVAILABLE("available"),
+    DOWNLOADING("downloading"),
     UP_TO_DATE("up_to_date"),
     RATE_LIMITED("rate_limited"),
     ERROR("error")
@@ -180,7 +181,7 @@ class GitHubUpdater(
                 val uri = URI(rawUrl.trim())
                 val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
                 val host = uri.host?.lowercase(Locale.US) ?: return false
-                if (!uri.rawUserInfo.isNullOrEmpty()) {
+                if (!uri.rawUserInfo.isNullOrEmpty() || uri.rawAuthority?.contains("@") == true) {
                     return false
                 }
                 val port = uri.port
@@ -304,16 +305,38 @@ class GitHubUpdater(
     private val isApplying = AtomicBoolean(false)
     private val checkLock = Any()
     private var checkRunning = false
-    private var lastManualCheckMs = 0L
+    private var lastManualCheckMs: Long? = null
     private val pendingCheckCallbacks = mutableListOf<Pair<Boolean, (UpdateCheckResult) -> Unit>>()
-    private val httpClient: OkHttpClient = ResilientNetworkClient.okHttpClient.newBuilder()
-        .dispatcher(Dispatcher())
-        .callTimeout(180, TimeUnit.SECONDS)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+
+    @Volatile
+    private var metadataClientCreated = false
+
+    @Volatile
+    private var downloadClientCreated = false
+
+    private val metadataHttpClient: OkHttpClient by lazy {
+        metadataClientCreated = true
+        ResilientNetworkClient.okHttpClient.newBuilder()
+            .dispatcher(Dispatcher())
+            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private val downloadHttpClient: OkHttpClient by lazy {
+        downloadClientCreated = true
+        ResilientNetworkClient.okHttpClient.newBuilder()
+            .dispatcher(Dispatcher())
+            .callTimeout(180, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     @Volatile
     private var latestStaged: StagedUpdateInfo? = null
@@ -357,10 +380,19 @@ class GitHubUpdater(
                     }
                 }
             }
-            try {
-                httpClient.dispatcher.cancelAll()
-                httpClient.dispatcher.executorService.shutdown()
-            } catch (_: Throwable) {
+            if (metadataClientCreated) {
+                try {
+                    metadataHttpClient.dispatcher.cancelAll()
+                    metadataHttpClient.dispatcher.executorService.shutdown()
+                } catch (_: Throwable) {
+                }
+            }
+            if (downloadClientCreated) {
+                try {
+                    downloadHttpClient.dispatcher.cancelAll()
+                    downloadHttpClient.dispatcher.executorService.shutdown()
+                } catch (_: Throwable) {
+                }
             }
             checkExecutor.shutdownNow()
             applyExecutor.shutdownNow()
@@ -384,14 +416,17 @@ class GitHubUpdater(
         editor.apply()
     }
 
-    fun checkPendingDeferredInstallAsync(allowPermissionPrompt: Boolean) {
-        if (!isAutoUpdateEnabled() || isShutdown.get() || !isApplying.compareAndSet(false, true)) {
+    fun checkPendingDeferredInstallAsync(
+        allowPermissionPrompt: Boolean,
+        requireAutoUpdate: Boolean = true
+    ) {
+        if ((requireAutoUpdate && !isAutoUpdateEnabled()) || isShutdown.get() || !isApplying.compareAndSet(false, true)) {
             return
         }
         try {
             applyExecutor.execute {
                 try {
-                    if (!isAutoUpdateEnabled()) {
+                    if (requireAutoUpdate && !isAutoUpdateEnabled()) {
                         return@execute
                     }
                     val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -416,7 +451,7 @@ class GitHubUpdater(
                         return@execute
                     }
                     mainHandler.post {
-                        if (!isShutdown.get() && isAutoUpdateEnabled()) {
+                        if (!isShutdown.get() && (!requireAutoUpdate || isAutoUpdateEnabled())) {
                             launchApkInstallerOnMain(apkFile, allowPermissionPrompt)
                         }
                     }
@@ -433,7 +468,7 @@ class GitHubUpdater(
     fun onHostResumed() {
         if (awaitingInstallPermission) {
             awaitingInstallPermission = false
-            checkPendingDeferredInstallAsync(allowPermissionPrompt = false)
+            checkPendingDeferredInstallAsync(allowPermissionPrompt = false, requireAutoUpdate = false)
         }
     }
 
@@ -445,11 +480,31 @@ class GitHubUpdater(
         }
     }
 
+    private fun notifyManualDownloading(version: String) {
+        val cbs: List<(UpdateCheckResult) -> Unit>
+        synchronized(checkLock) {
+            cbs = pendingCheckCallbacks.filter { it.first }.map { it.second }
+        }
+        if (cbs.isEmpty() || isShutdown.get()) {
+            return
+        }
+        val prog = UpdateCheckResult(UpdateCheckStatus.DOWNLOADING, null, "Downloading update v$version...")
+        mainHandler.post {
+            if (!isShutdown.get()) {
+                for (cb in cbs) {
+                    cb(prog)
+                }
+            }
+        }
+    }
+
     fun checkForUpdateDetailedAsync(manual: Boolean, onResult: (UpdateCheckResult) -> Unit) {
         val nowMs = System.nanoTime() / 1_000_000L
         var immediateResult: UpdateCheckResult? = null
         var shouldStart = false
         synchronized(checkLock) {
+            val prevManualMs = lastManualCheckMs
+            val elapsedMs = if (prevManualMs != null) nowMs - prevManualMs else -1L
             if (isShutdown.get()) {
                 immediateResult = UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Update check unavailable.")
             } else if (!manual && !isAutoUpdateEnabled()) {
@@ -457,8 +512,8 @@ class GitHubUpdater(
             } else if (checkRunning) {
                 pendingCheckCallbacks.add(manual to onResult)
                 return
-            } else if (manual && lastManualCheckMs > 0L && (nowMs - lastManualCheckMs) in 0L until MANUAL_CHECK_COOLDOWN_MS) {
-                val remainingMs = MANUAL_CHECK_COOLDOWN_MS - (nowMs - lastManualCheckMs)
+            } else if (manual && prevManualMs != null && elapsedMs in 0L until MANUAL_CHECK_COOLDOWN_MS) {
+                val remainingMs = MANUAL_CHECK_COOLDOWN_MS - elapsedMs
                 val retrySec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
                 immediateResult = UpdateCheckResult(
                     UpdateCheckStatus.RATE_LIMITED,
@@ -627,7 +682,7 @@ class GitHubUpdater(
             reqBuilder.header("If-None-Match", activeEtag)
         }
         var responseEtag: String? = null
-        val releaseJson = httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        val releaseJson = metadataHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code == 304) {
                 val cached = latestStaged
                 return if (cached != null) {
@@ -654,7 +709,7 @@ class GitHubUpdater(
         if (releaseJson.optBoolean("draft", true) || releaseJson.optBoolean("prerelease", true)) {
             return UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
         }
-        val tagName = releaseJson.optString("tag_name", "")
+        val tagName = releaseJson.optString("tag_name", "").trim()
         if (tagName.isBlank()) {
             return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
         }
@@ -669,7 +724,7 @@ class GitHubUpdater(
             pruneStaleUpdates(null)
             return UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
         }
-        val cleanVersion = tagName.removePrefix("v")
+        val cleanVersion = tagName.drop(1)
         val existing = latestStaged
         if (existing != null && existing.version == cleanVersion &&
             isContainedRegularFile(File(existing.apkPath), updatesDirectory())
@@ -711,6 +766,7 @@ class GitHubUpdater(
         val tempFile = File(updatesDir, "cinejoy-$cleanVersion.tmp")
 
         if (!isContainedRegularFile(destFile, updatesDir) || !verifyStagedApk(destFile, expectedSha)) {
+            notifyManualDownloading(cleanVersion)
             if (tempFile.exists()) {
                 tempFile.delete()
             }
@@ -757,7 +813,7 @@ class GitHubUpdater(
         return UpdateCheckResult(UpdateCheckStatus.AVAILABLE, staged, "Update available.")
     }
 
-    private fun openValidatedStream(initialUrl: String): okhttp3.Response? {
+    private fun openValidatedStream(initialUrl: String, client: OkHttpClient): okhttp3.Response? {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             if (!isAllowedDownloadUrl(currentUrl)) {
@@ -767,7 +823,7 @@ class GitHubUpdater(
                 .url(currentUrl)
                 .header("User-Agent", "CineJoy-Android/$currentVersion")
                 .build()
-            val resp = httpClient.newCall(req).execute()
+            val resp = client.newCall(req).execute()
             if (resp.code in 301..308) {
                 val loc = resp.header("Location")
                 resp.close()
@@ -791,7 +847,7 @@ class GitHubUpdater(
     }
 
     private fun downloadSmallText(url: String): String? {
-        val resp = openValidatedStream(url) ?: return null
+        val resp = openValidatedStream(url, metadataHttpClient) ?: return null
         return resp.use { r ->
             val body = r.body ?: return null
             if (body.contentLength() > MAX_METADATA_BYTES) return null
@@ -801,7 +857,7 @@ class GitHubUpdater(
     }
 
     private fun downloadAndHash(url: String, outputFile: File): String? {
-        val resp = openValidatedStream(url) ?: return null
+        val resp = openValidatedStream(url, downloadHttpClient) ?: return null
         return resp.use { r ->
             val body = r.body ?: return null
             val contentLength = body.contentLength()
@@ -901,24 +957,48 @@ class GitHubUpdater(
                     return false
                 }
                 awaitingInstallPermission = true
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${appContext.packageName}")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val fallbackIntents = listOf(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${appContext.packageName}")
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                    Intent(Settings.ACTION_SECURITY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${appContext.packageName}")
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                    Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                )
+                for (permIntent in fallbackIntents) {
+                    try {
+                        appContext.startActivity(permIntent)
+                        return false
+                    } catch (_: Throwable) {
+                    }
                 }
-                appContext.startActivity(permIntent)
+                awaitingInstallPermission = false
                 return false
             }
-            val contentUri = FileProvider.getUriForFile(
-                appContext,
-                "${appContext.packageName}.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val installIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val contentUri = FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    apkFile
+                )
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                updatesDirectory().setExecutable(true, false)
+                apkFile.setReadable(true, false)
+                @Suppress("DEPRECATION")
+                Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = Uri.fromFile(apkFile)
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             appContext.startActivity(installIntent)
             appContext
@@ -928,12 +1008,14 @@ class GitHubUpdater(
                 .apply()
             true
         } catch (_: Throwable) {
+            awaitingInstallPermission = false
             false
         }
     }
 
     private fun clearStagedState() {
         latestStaged = null
+        sessionEtag = null
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val path = prefs.getString(KEY_STAGED_PATH, null)
         if (!path.isNullOrBlank()) {
@@ -949,6 +1031,8 @@ class GitHubUpdater(
             .remove(KEY_STAGED_VERSION)
             .remove(KEY_STAGED_PATH)
             .remove(KEY_STAGED_SHA)
+            .remove(KEY_ETAG_VERSION)
+            .remove(KEY_ETAG_VALUE)
             .putBoolean(KEY_APPLY_ON_NEXT_OPEN, false)
             .apply()
     }

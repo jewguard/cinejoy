@@ -46,10 +46,18 @@ int main() {
     expect(isAllowedNavigationUrl("https://cinejoy.pk/watch/1", true), "https cinejoy nav allowed");
     expect(isAllowedNavigationUrl("https://challenges.cloudflare.com/turnstile", true), "https turnstile nav allowed");
     expect(!isAllowedNavigationUrl("http://cinejoy.pk/", true), "http cinejoy nav rejected");
-    expect(isAllowedNavigationUrl("https://a.wing.st/", true), "https host nav allowed");
-    expect(isAllowedNavigationUrl("https://cdn.example/", true), "https host nav allowed");
+    expect(isCineJoyHost("cinejoy.pk"), "cinejoy.pk strict host allowed");
+    expect(isCineJoyHost("www.cinejoy.pk"), "www.cinejoy.pk strict host allowed");
+    expect(!isCineJoyHost("sub.cinejoy.pk"), "sub.cinejoy.pk strict host rejected");
+    expect(isAllowedNavigationUrl("https://a.wing.st/", true), "wing.st service host main-frame nav allowed");
+    expect(!isAllowedNavigationUrl("https://cdn.example/", true), "external host main-frame nav rejected");
     expect(isAllowedNavigationUrl("https://cdn.example/embed", false), "https subframe nav allowed");
     expect(!isAllowedNavigationUrl("http://cdn.example/embed", false), "http subframe nav rejected");
+    expect(!isAllowedNavigationUrl("https://127.0.0.1/", false), "loopback IPv4 subframe nav rejected");
+    expect(!isAllowedNavigationUrl("https://[::1]/", false), "loopback IPv6 subframe nav rejected");
+    expect(!isAllowedNavigationUrl("https://[fc00::1]/", true), "ULA IPv6 main-frame nav rejected");
+    expect(!isAllowedNavigationUrl("https://[fe80::1]/", true), "link-local IPv6 main-frame nav rejected");
+    expect(!isAllowedNavigationUrl("https://local.internal/", false), "internal host subframe nav rejected");
 
     expect(cinejoy::win_updater::isBenignCloudReparseTag(0x9000001Au), "cloud reparse tag allowed");
     expect(cinejoy::win_updater::isBenignCloudReparseTag(0x9000301Au), "cloud placeholder variant allowed");
@@ -87,6 +95,7 @@ int main() {
     );
 
     expect(isNewerVersion("v1.0.4", "1.0.3"), "v1.0.4 > 1.0.3");
+    expect(isNewerVersion("  v1.0.4\r\n", "1.0.3"), "trimmed v1.0.4 > 1.0.3");
     expect(isNewerVersion("v1.1.0", "1.0.9"), "v1.1.0 > 1.0.9");
     expect(!isNewerVersion("v1.0.3", "1.0.3"), "v1.0.3 not newer");
     expect(!isNewerVersion("v1.0.4-alpha", "1.0.3"), "prerelease rejected");
@@ -109,6 +118,7 @@ int main() {
     expect(!isAllowedDownloadUrl("http://github.com/a"), "http rejected");
     expect(!isAllowedDownloadUrl("https://attacker.test/a.exe"), "attacker host rejected");
     expect(!isAllowedDownloadUrl("https://evil.test@github.com/a.exe"), "userinfo rejected in download URL");
+    expect(!isAllowedDownloadUrl("https://@github.com/a.exe"), "empty userinfo rejected in download URL");
     expect(!isAllowedDownloadUrl("https://github.com:8443/a.exe"), "non-443 port rejected in download URL");
     expect(isAllowedDownloadUrl("https://github.com:443/a.exe"), "explicit 443 port allowed in download URL");
     expect(isAllowedReleasePageUrl("https://github.com/jewguard/cinejoy/releases/tag/v1.0.9"), "release tag URL allowed");
@@ -188,6 +198,14 @@ int main() {
         "path-relative redirect resolved"
     );
     expect(!resolveRedirectUrl("https://github.com/a", "https://evil@github.com/b").has_value(), "redirect userinfo rejected");
+    expect(!resolveRedirectUrl("https://github.com/a", "https://@github.com/b").has_value(), "redirect empty userinfo rejected");
+    expect(!resolveRedirectUrl("https://github.com/a", "javascript:alert(1)").has_value(), "javascript redirect rejected");
+    expect(!resolveRedirectUrl("https://github.com/a", "data:text/html,x").has_value(), "data redirect rejected");
+    expect(
+        resolveRedirectUrl("https://github.com/a/b", "/redirect?next=https://objects.githubusercontent.com/x")
+            == "https://github.com/redirect?next=https://objects.githubusercontent.com/x",
+        "relative redirect with query https URL resolves against base"
+    );
 
     std::string utf8Mixed(88, 'a');
     utf8Mixed += "\xE2\x80\x94\xF0\x9F\x9A\x80";
@@ -262,6 +280,13 @@ int main() {
     expect(checkResAvail.find("\"status\":\"available\"") != std::string::npos, "manual check available status serialized");
     expect(checkResAvail.find("\\u003cready\\u003e") != std::string::npos, "manual check message escapes < and >");
     expect(checkResAvail.find('<') == std::string::npos && checkResAvail.find('>') == std::string::npos && checkResAvail.find('&') == std::string::npos, "manual check result JSON has no raw < > &");
+    auto checkResDownloading = buildUpdateCheckResultJson(UpdateCheckStatus::Downloading, "Downloading update...", {});
+    expect(checkResDownloading.find("\"status\":\"downloading\"") != std::string::npos, "downloading status serialized");
+    auto meta = parseReleaseMetadata(releaseJson, "cinejoy-windows.exe", "SHA256SUMS.txt");
+    expect(meta.has_value(), "parseReleaseMetadata returns value");
+    expect(meta->tagName.has_value() && *meta->tagName == "v1.0.4" && !meta->isDraft && !meta->isPrerelease, "parseReleaseMetadata single pass");
+    expect(meta->body == "### Added\n- Lightweight Windows app\n### Fixed\n- Auth retry on 502\n### Removed\n- Fullscreen button", "parseReleaseMetadata body extracted");
+    expect(!meta->assets.binaryUrl.empty() && !meta->assets.checksumsUrl.empty(), "parseReleaseMetadata extracts assets");
     auto checkResLimited = buildUpdateCheckResultJson(UpdateCheckStatus::RateLimited, "Please wait", {}, 8u);
     expect(checkResLimited.find("\"status\":\"rate_limited\"") != std::string::npos, "rate_limited status serialized");
     expect(checkResLimited.find("\"retryAfterSeconds\":8") != std::string::npos, "retryAfterSeconds serialized");
@@ -277,7 +302,16 @@ int main() {
     std::wstring scriptView = cinejoy::scripts::buildDocumentStartScript();
     expect(scriptView.find(L"(function()") != std::wstring::npos, "script IIFE start present");
     expect(scriptView.find(L"})();") != std::wstring::npos, "script IIFE end present");
-    expect(scriptView.find(L"XMLHttpRequest") == std::wstring::npos, "no XHR replacement");
+    expect(scriptView.find(L"XMLHttpRequest") != std::wstring::npos, "XHR media retry wrapper present");
+    expect(scriptView.find(L"dns-prefetch") != std::wstring::npos, "dns-prefetch present");
+    expect(scriptView.find(L"__cinejoyEnsureWatchPreconnects") != std::wstring::npos, "deferred watch preconnect present");
+    expect(scriptView.find(L"__cinejoyPruneSubtitleTracks") != std::wstring::npos, "subtitle track pruning present");
+    expect(scriptView.find(L"__cinejoyAttachVideoStallRecovery") != std::wstring::npos, "video stall recovery present");
+    expect(scriptView.find(L"innerText") != std::wstring::npos, "blank check innerText present");
+    expect(scriptView.find(L"#cinejoy-") != std::wstring::npos, "blank check cinejoy filter present");
+    expect(scriptView.find(L"retry-after") != std::wstring::npos, "retry-after header handling present");
+    expect(scriptView.find(L"data-cj-toast") != std::wstring::npos, "Later toast present");
+    expect(scriptView.find(L"180000") != std::wstring::npos, "180s downloading timer present");
     expect(scriptView.find(L"__cinejoyShowUpdateBanner") != std::wstring::npos, "update banner present");
     expect(scriptView.find(L"applyVideoFitMode") != std::wstring::npos, "video fit mode present");
     expect(scriptView.find(L"isAuthRetryUrl") != std::wstring::npos, "auth retry helper present");

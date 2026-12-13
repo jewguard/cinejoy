@@ -25,6 +25,7 @@ inline constexpr uint32_t kManualUpdateCheckCooldownMs = 12000u;
 
 enum class UpdateCheckStatus {
     Available,
+    Downloading,
     UpToDate,
     RateLimited,
     Error
@@ -33,6 +34,7 @@ enum class UpdateCheckStatus {
 inline const char* updateCheckStatusToString(UpdateCheckStatus st) {
     switch (st) {
         case UpdateCheckStatus::Available: return "available";
+        case UpdateCheckStatus::Downloading: return "downloading";
         case UpdateCheckStatus::UpToDate: return "up_to_date";
         case UpdateCheckStatus::RateLimited: return "rate_limited";
         case UpdateCheckStatus::Error:
@@ -273,12 +275,44 @@ inline bool isAllowedReleasePageUrl(std::string_view rawUrl) {
     return parts.path.rfind("/jewguard/cinejoy/releases/", 0) == 0;
 }
 
+inline std::optional<size_t> parseLeadingUriSchemeEnd(std::string_view input) {
+    if (input.empty() || !std::isalpha(static_cast<unsigned char>(input[0]))) {
+        return std::nullopt;
+    }
+    for (size_t i = 1; i < input.size(); i++) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        if (input[i] == ':') {
+            return i;
+        }
+        if (!(std::isalnum(c) || c == '+' || c == '-' || c == '.')) {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 inline std::optional<std::string> resolveRedirectUrl(std::string_view baseUrl, std::string_view rawLocation) {
     std::string loc = trimWhitespace(rawLocation);
     if (loc.empty()) {
         return std::nullopt;
     }
-    if (loc.find("://") != std::string::npos) {
+    for (unsigned char uc : loc) {
+        if (uc <= 0x20u || uc == 0x7Fu) {
+            return std::nullopt;
+        }
+    }
+    if (loc[0] == '\\' || (loc.size() >= 2 && loc[0] == '/' && loc[1] == '\\')) {
+        return std::nullopt;
+    }
+    if (auto schemeEndPos = parseLeadingUriSchemeEnd(loc)) {
+        std::string locScheme = adblock::toLowerAscii(std::string_view(loc).substr(0, *schemeEndPos));
+        if (locScheme != "https") {
+            return std::nullopt;
+        }
+        std::string_view rest = std::string_view(loc).substr(*schemeEndPos + 1);
+        if (rest.rfind("//", 0) != 0) {
+            return std::nullopt;
+        }
         if (hasUrlUserInfo(loc)) {
             return std::nullopt;
         }
@@ -889,17 +923,24 @@ struct ReleaseAssets {
     std::string checksumsUrl;
 };
 
-inline ReleaseAssets extractReleaseAssetUrls(
-    std::string_view releaseJson,
+struct ParsedReleaseMetadata {
+    bool isDraft = true;
+    bool isPrerelease = true;
+    std::optional<std::string> tagName;
+    std::string body;
+    ReleaseAssets assets;
+};
+
+inline ReleaseAssets extractReleaseAssetUrlsFromRoot(
+    const JsonValue& root,
     std::string_view binaryAssetName,
     std::string_view checksumsAssetName
 ) {
     ReleaseAssets result;
-    auto root = parseJson(releaseJson);
-    if (!root || !root->isObject()) {
+    if (!root.isObject()) {
         return result;
     }
-    const JsonValue* assetsField = root->getField("assets");
+    const JsonValue* assetsField = root.getField("assets");
     if (!assetsField) {
         return result;
     }
@@ -928,6 +969,46 @@ inline ReleaseAssets extractReleaseAssetUrls(
         }
     }
     return result;
+}
+
+inline std::optional<ParsedReleaseMetadata> parseReleaseMetadata(
+    std::string_view releaseJson,
+    std::string_view binaryAssetName,
+    std::string_view checksumsAssetName
+) {
+    auto root = parseJson(releaseJson);
+    if (!root || !root->isObject()) {
+        return std::nullopt;
+    }
+    ParsedReleaseMetadata meta;
+    if (const auto* f = root->getField("draft")) {
+        meta.isDraft = f->asBool().value_or(true);
+    }
+    if (const auto* f = root->getField("prerelease")) {
+        meta.isPrerelease = f->asBool().value_or(true);
+    }
+    if (const auto* f = root->getField("tag_name")) {
+        if (auto rawTag = f->asString()) {
+            meta.tagName = trimWhitespace(*rawTag);
+        }
+    }
+    if (const auto* f = root->getField("body")) {
+        meta.body = f->asString().value_or("");
+    }
+    meta.assets = extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName);
+    return meta;
+}
+
+inline ReleaseAssets extractReleaseAssetUrls(
+    std::string_view releaseJson,
+    std::string_view binaryAssetName,
+    std::string_view checksumsAssetName
+) {
+    auto root = parseJson(releaseJson);
+    if (!root || !root->isObject()) {
+        return {};
+    }
+    return extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName);
 }
 
 }

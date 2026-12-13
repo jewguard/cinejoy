@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/nativePlayerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF050505"
+        android:visibility="gone"
+        app:auto_show="true"
+        app:hide_on_touch="true"
+        app:resize_mode="fit"
+        app:show_timeout="3000"
+        app:surface_type="surface_view"
+        app:use_controller="true" />
+
+    <Button
+        android:id="@+id/nativeFitToggleButton"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="18dp"
+        android:layout_marginEnd="18dp"
+        android:backgroundTint="#B3141418"
+        android:minWidth="0dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:text="Fit"
+        android:textAllCaps="false"
+        android:textColor="#FFFFFFFF"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+</FrameLayout>
