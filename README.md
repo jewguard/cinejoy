@@ -12,6 +12,7 @@
 [![Downloads](https://img.shields.io/github/downloads/jewguard/cinejoy/total?style=for-the-badge&color=1f1f1f)](https://github.com/jewguard/cinejoy/releases)
 [![Stars](https://img.shields.io/github/stars/jewguard/cinejoy?style=for-the-badge)](https://github.com/jewguard/cinejoy/stargazers)
 [![Website](https://img.shields.io/badge/cinejoy.pk-open-1f1f1f?style=for-the-badge)](https://cinejoy.pk)
+[![Discord](https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3yvFVcJMVF)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1f1f1f?style=for-the-badge)](LICENSE)
 
 <br>
@@ -165,6 +166,10 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 - Auto-hiding playback controls after 3 seconds of inactivity
 - Automatic reconnection on dropped or unstable networks
 - Built-in GitHub Releases updater with an Auto Update toggle in Settings
+
+## Community
+
+This is an unofficial open-source project. Support and updates are shared in the [Discord server](https://discord.gg/3yvFVcJMVF) and on [GitHub Releases](https://github.com/jewguard/cinejoy/releases).
 
 ## License
 
