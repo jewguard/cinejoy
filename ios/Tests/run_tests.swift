@@ -36,7 +36,20 @@ enum IOSTestRunner {
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: false), "Turnstile subframe allowed")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://check.ddos-guard.net/challenge"), isMainFrame: false), "challenge subframe allowed")
         let iosContentRules = AdBlockerRules.buildContentRuleListJSON() ?? ""
-        assertTrue(iosContentRules.contains("a\\.wing\\.st") && iosContentRules.contains("ignore-previous-rules"), "iOS content rule list built with tracker block and service exemptions")
+        let iosRuleObjects = (try? JSONSerialization.jsonObject(with: Data(iosContentRules.utf8))) as? [[String: Any]] ?? []
+        let iosBlocksTracker = iosRuleObjects.contains { rule in
+            let trigger = rule["trigger"] as? [String: Any]
+            let action = rule["action"] as? [String: Any]
+            return (trigger?["url-filter"] as? String)?.contains(NSRegularExpression.escapedPattern(for: "a.wing.st")) == true &&
+                (action?["type"] as? String) == "block"
+        }
+        let iosExemptsServices = iosRuleObjects.contains { rule in
+            let trigger = rule["trigger"] as? [String: Any]
+            let action = rule["action"] as? [String: Any]
+            return (trigger?["url-filter"] as? String)?.contains(NSRegularExpression.escapedPattern(for: "api2.wing.st")) == true &&
+                (action?["type"] as? String) == "ignore-previous-rules"
+        }
+        assertTrue(iosBlocksTracker && iosExemptsServices, "iOS content rule list built with tracker block and service exemptions")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://127.0.0.1/"), isMainFrame: false), "loopback subframe rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[::1]/"), isMainFrame: false), "IPv6 loopback subframe rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[fc00::1]/"), isMainFrame: true), "IPv6 ULA nav rejected")

@@ -476,7 +476,7 @@ int main() {
     for (unsigned long code : fallbackCodes) {
         int ghCalls = 0;
         std::string giteaEtagSent = "sentinel";
-        auto out = resolveReleaseFromSources(
+        auto out = resolveReleaseWithMirrorFallback(
             "1.0.7",
             "cinejoy-windows.exe",
             "SHA256SUMS.txt",
@@ -509,7 +509,7 @@ int main() {
     }
 
     {
-        auto offlineOut = resolveReleaseFromSources(
+        auto offlineOut = resolveReleaseWithMirrorFallback(
             "1.0.7",
             "cinejoy-windows.exe",
             "SHA256SUMS.txt",
@@ -524,7 +524,7 @@ int main() {
     }
 
     {
-        auto missingSumsOut = resolveReleaseFromSources(
+        auto missingSumsOut = resolveReleaseWithMirrorFallback(
             "1.0.7",
             "cinejoy-windows.exe",
             "SHA256SUMS.txt",
@@ -545,7 +545,7 @@ int main() {
 
     {
         std::string giteaDowngrade = R"JSON({"tag_name": "v1.0.5", "draft": false, "prerelease": false, "body": "", "assets": []})JSON";
-        auto downgradeOut = resolveReleaseFromSources(
+        auto downgradeOut = resolveReleaseWithMirrorFallback(
             "1.0.7",
             "cinejoy-windows.exe",
             "SHA256SUMS.txt",
