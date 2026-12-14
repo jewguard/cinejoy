@@ -269,7 +269,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         splashDismissed = true
         guard let overlay = splashOverlayView else { return }
         splashOverlayView = nil
-        UIView.animate(withDuration: 0.22, animations: {
+        UIView.animate(withDuration: 0.10, animations: {
             overlay.alpha = 0.0
         }, completion: { _ in
             overlay.removeFromSuperview()

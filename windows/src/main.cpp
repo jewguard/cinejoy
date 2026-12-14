@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -263,6 +265,8 @@ struct AppState {
     cinejoy::win_updater::UpdateCancelContext updateCancel;
     std::thread updateThread;
     std::thread pruneThread;
+    bool envCreateInFlight = false;
+    std::optional<HRESULT> pendingEnvInitErrorHr;
     int failedNavAttempts = 0;
     int crashRecoveryCount = 0;
     uint64_t crashWindowStartMs = 0;
@@ -274,6 +278,7 @@ struct AppState {
 
 std::shared_ptr<AppState> gState;
 
+void startWebView2Environment();
 void initWebView2(HWND hwnd);
 void teardownMainWebView();
 void triggerBackgroundUpdateCheck(HWND hwnd);
@@ -915,6 +920,8 @@ void teardownMainWebView() {
     cancelBlankWatchdog();
     gState->webViewGeneration++;
     gState->isWebViewSuspended = false;
+    gState->envCreateInFlight = false;
+    gState->pendingEnvInitErrorHr.reset();
     if (gState->webview) {
         gState->webview->remove_NavigationStarting(gState->navStartingToken);
         gState->webview->remove_FrameNavigationStarting(gState->frameNavStartingToken);
@@ -1657,11 +1664,208 @@ void handleMainProcessFailed(HWND hwnd, ICoreWebView2ProcessFailedEventArgs* arg
     }
 }
 
-void initWebView2(HWND hwnd) {
-    if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd)) {
+void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t expectedGen) {
+    if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd) || env == nullptr ||
+        expectedGen != gState->webViewGeneration) {
+        return;
+    }
+    HRESULT ctrlSyncHr = env->CreateCoreWebView2Controller(
+        hwnd,
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [hwnd, expectedGen](HRESULT ctrlHr, ICoreWebView2Controller* controller) -> HRESULT {
+                if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd) ||
+                    expectedGen != gState->webViewGeneration) {
+                    if (controller != nullptr) {
+                        controller->Close();
+                    }
+                    return S_OK;
+                }
+                if (FAILED(ctrlHr) || controller == nullptr) {
+                    if (controller != nullptr) {
+                        controller->Close();
+                    }
+                    handleWebView2InitFailure(hwnd, ctrlHr);
+                    return ctrlHr;
+                }
+                gState->controller = controller;
+                controller->get_CoreWebView2(&gState->webview);
+                if (!gState->webview) {
+                    controller->Close();
+                    gState->controller.Reset();
+                    handleWebView2InitFailure(hwnd, E_FAIL);
+                    return E_FAIL;
+                }
+
+                ComPtr<ICoreWebView2Controller2> controller2;
+                if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&controller2)))) {
+                    COREWEBVIEW2_COLOR bg{255, 5, 5, 5};
+                    controller2->put_DefaultBackgroundColor(bg);
+                }
+
+                controller->put_IsVisible(!gState->isWindowMinimized ? TRUE : FALSE);
+                attachAdblockAndNavPolicies(
+                    hwnd,
+                    gState->webview.Get(),
+                    false,
+                    gState->navStartingToken,
+                    gState->frameNavStartingToken,
+                    gState->permissionRequestedToken,
+                    gState->scriptDialogToken
+                );
+
+                const std::wstring docStartScript = cinejoy::scripts::buildDocumentStartScript();
+                gState->webview->AddScriptToExecuteOnDocumentCreated(
+                    docStartScript.c_str(),
+                    nullptr
+                );
+
+                gState->webview->add_ContainsFullScreenElementChanged(
+                    Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+                        [hwnd](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+                            BOOL containsFs = FALSE;
+                            if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&containsFs))) {
+                                setBorderlessFullscreen(hwnd, containsFs == TRUE);
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->fullScreenToken
+                );
+
+                gState->webview->add_NewWindowRequested(
+                    Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                            createScopedPopupWindow(args);
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->newWindowToken
+                );
+
+                gState->webview->add_NavigationCompleted(
+                    Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                        [hwnd](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                            BOOL isSuccess = FALSE;
+                            args->get_IsSuccess(&isSuccess);
+                            INT httpStatus = 0;
+#ifdef __ICoreWebView2NavigationCompletedEventArgs2_INTERFACE_DEFINED__
+                            ComPtr<ICoreWebView2NavigationCompletedEventArgs2> args2;
+                            if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))) && args2) {
+                                args2->get_HttpStatusCode(&httpStatus);
+                            }
+#endif
+                            std::wstring navUrl = kHomeUrl;
+                            LPWSTR rawSrc = nullptr;
+                            if (SUCCEEDED(sender->get_Source(&rawSrc)) && rawSrc != nullptr) {
+                                navUrl = rawSrc;
+                                CoTaskMemFree(rawSrc);
+                            }
+                            if (isSuccess) {
+                                if (!cinejoy::adblock::isCineJoyHttpsUrl(cinejoy::win_updater::wideToUtf8(navUrl))) {
+                                    dismissSplash();
+                                }
+                                hideErrorOverlay();
+                                syncNativeAutoUpdateStateToWeb();
+                                pushUpdateBannerIfReady();
+                                scheduleBlankWatchdog(hwnd, navUrl);
+                                return S_OK;
+                            }
+                            cancelBlankWatchdog();
+                            if ((httpStatus >= 400 && httpStatus < 500) || httpStatus == 503) {
+                                dismissSplash();
+                                hideErrorOverlay();
+                                return S_OK;
+                            }
+                            COREWEBVIEW2_WEB_ERROR_STATUS errStatus{};
+                            args->get_WebErrorStatus(&errStatus);
+                            if (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+                                return S_OK;
+                            }
+                            showErrorOverlay(navUrl, L"Unable to reach CineJoy. Check your connection.");
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->navCompletedToken
+                );
+
+                gState->webview->add_WebMessageReceived(
+                    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                            LPWSTR rawSrc = nullptr;
+                            if (FAILED(args->get_Source(&rawSrc)) || rawSrc == nullptr) {
+                                return S_OK;
+                            }
+                            std::string senderUrl = cinejoy::win_updater::wideToUtf8(rawSrc);
+                            CoTaskMemFree(rawSrc);
+
+                            LPWSTR rawMsg = nullptr;
+                            if (SUCCEEDED(args->TryGetWebMessageAsString(&rawMsg)) && rawMsg != nullptr) {
+                                std::string msgUtf8 = cinejoy::win_updater::wideToUtf8(rawMsg);
+                                CoTaskMemFree(rawMsg);
+                                handleWebMessage(senderUrl, msgUtf8);
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->webMessageToken
+                );
+
+                gState->webview->add_ProcessFailed(
+                    Callback<ICoreWebView2ProcessFailedEventHandler>(
+                        [hwnd](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                            handleMainProcessFailed(hwnd, args);
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->processFailedToken
+                );
+
+                controller->add_AcceleratorKeyPressed(
+                    Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                        [hwnd](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                            COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                            UINT vkey = 0;
+                            COREWEBVIEW2_PHYSICAL_KEY_STATUS keyStatus{};
+                            args->get_KeyEventKind(&kind);
+                            args->get_VirtualKey(&vkey);
+                            args->get_PhysicalKeyStatus(&keyStatus);
+                            if ((kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
+                                 kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) &&
+                                gState) {
+                                if (vkey == VK_F11 && !keyStatus.WasKeyDown) {
+                                    setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
+                                    args->put_Handled(TRUE);
+                                } else if (vkey == VK_ESCAPE && gState->isBorderlessFullscreen) {
+                                    setBorderlessFullscreen(hwnd, false);
+                                    args->put_Handled(TRUE);
+                                }
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->accelKeyToken
+                );
+
+                resizeWebView();
+                gState->webview->Navigate(kHomeUrl);
+                return S_OK;
+            }
+        ).Get()
+    );
+    if (FAILED(ctrlSyncHr)) {
+        handleWebView2InitFailure(hwnd, ctrlSyncHr);
+    }
+}
+
+void startWebView2Environment() {
+    if (!gState || gState->updateCancel.shuttingDown.load()) {
         return;
     }
     const uint64_t expectedGen = gState->webViewGeneration;
+    gState->envCreateInFlight = true;
+    gState->pendingEnvInitErrorHr.reset();
+    gState->env.Reset();
+
     std::wstring cinejoyDir = cinejoy::win_updater::getLocalAppDataCineJoyDir();
     std::wstring profileDir = cinejoyDir.empty() ? std::wstring() : (cinejoyDir + L"\\WebView2");
     auto envOptions = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
@@ -1684,209 +1888,111 @@ void initWebView2(HWND hwnd) {
         profileDir.empty() ? nullptr : profileDir.c_str(),
         envOptions.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [hwnd, expectedGen](HRESULT envHr, ICoreWebView2Environment* env) -> HRESULT {
-                if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd) ||
+            [expectedGen](HRESULT envHr, ICoreWebView2Environment* env) -> HRESULT {
+                if (!gState || gState->updateCancel.shuttingDown.load() ||
                     expectedGen != gState->webViewGeneration) {
                     return S_OK;
                 }
+                gState->envCreateInFlight = false;
                 if (FAILED(envHr) || env == nullptr) {
-                    handleWebView2InitFailure(hwnd, envHr);
+                    if (gState->hwnd && IsWindow(gState->hwnd)) {
+                        handleWebView2InitFailure(gState->hwnd, envHr);
+                    } else {
+                        gState->pendingEnvInitErrorHr = envHr;
+                    }
                     return envHr;
                 }
                 gState->env = env;
-                HRESULT ctrlSyncHr = env->CreateCoreWebView2Controller(
-                    hwnd,
-                    Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [hwnd, expectedGen](HRESULT ctrlHr, ICoreWebView2Controller* controller) -> HRESULT {
-                            if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd) ||
-                                expectedGen != gState->webViewGeneration) {
-                                if (controller != nullptr) {
-                                    controller->Close();
-                                }
-                                return S_OK;
-                            }
-                            if (FAILED(ctrlHr) || controller == nullptr) {
-                                if (controller != nullptr) {
-                                    controller->Close();
-                                }
-                                handleWebView2InitFailure(hwnd, ctrlHr);
-                                return ctrlHr;
-                            }
-                            gState->controller = controller;
-                            controller->get_CoreWebView2(&gState->webview);
-                            if (!gState->webview) {
-                                controller->Close();
-                                gState->controller.Reset();
-                                handleWebView2InitFailure(hwnd, E_FAIL);
-                                return E_FAIL;
-                            }
-
-                            ComPtr<ICoreWebView2Controller2> controller2;
-                            if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&controller2)))) {
-                                COREWEBVIEW2_COLOR bg{255, 5, 5, 5};
-                                controller2->put_DefaultBackgroundColor(bg);
-                            }
-
-                            controller->put_IsVisible(!gState->isWindowMinimized ? TRUE : FALSE);
-                            attachAdblockAndNavPolicies(
-                                hwnd,
-                                gState->webview.Get(),
-                                false,
-                                gState->navStartingToken,
-                                gState->frameNavStartingToken,
-                                gState->permissionRequestedToken,
-                                gState->scriptDialogToken
-                            );
-
-                            const std::wstring docStartScript = cinejoy::scripts::buildDocumentStartScript();
-                            gState->webview->AddScriptToExecuteOnDocumentCreated(
-                                docStartScript.c_str(),
-                                nullptr
-                            );
-
-                            gState->webview->add_ContainsFullScreenElementChanged(
-                                Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
-                                    [hwnd](ICoreWebView2* sender, IUnknown*) -> HRESULT {
-                                        BOOL containsFs = FALSE;
-                                        if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&containsFs))) {
-                                            setBorderlessFullscreen(hwnd, containsFs == TRUE);
-                                        }
-                                        return S_OK;
-                                    }
-                                ).Get(),
-                                &gState->fullScreenToken
-                            );
-
-                            gState->webview->add_NewWindowRequested(
-                                Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-                                    [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
-                                        createScopedPopupWindow(args);
-                                        return S_OK;
-                                    }
-                                ).Get(),
-                                &gState->newWindowToken
-                            );
-
-                            gState->webview->add_NavigationCompleted(
-                                Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                    [hwnd](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
-                                        BOOL isSuccess = FALSE;
-                                        args->get_IsSuccess(&isSuccess);
-                                        INT httpStatus = 0;
-#ifdef __ICoreWebView2NavigationCompletedEventArgs2_INTERFACE_DEFINED__
-                                        ComPtr<ICoreWebView2NavigationCompletedEventArgs2> args2;
-                                        if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))) && args2) {
-                                            args2->get_HttpStatusCode(&httpStatus);
-                                        }
-#endif
-                                        std::wstring navUrl = kHomeUrl;
-                                        LPWSTR rawSrc = nullptr;
-                                        if (SUCCEEDED(sender->get_Source(&rawSrc)) && rawSrc != nullptr) {
-                                            navUrl = rawSrc;
-                                            CoTaskMemFree(rawSrc);
-                                        }
-                                        if (isSuccess) {
-                                            if (!cinejoy::adblock::isCineJoyHttpsUrl(cinejoy::win_updater::wideToUtf8(navUrl))) {
-                                                dismissSplash();
-                                            }
-                                            hideErrorOverlay();
-                                            syncNativeAutoUpdateStateToWeb();
-                                            pushUpdateBannerIfReady();
-                                            scheduleBlankWatchdog(hwnd, navUrl);
-                                            return S_OK;
-                                        }
-                                        cancelBlankWatchdog();
-                                        if ((httpStatus >= 400 && httpStatus < 500) || httpStatus == 503) {
-                                            dismissSplash();
-                                            hideErrorOverlay();
-                                            return S_OK;
-                                        }
-                                        COREWEBVIEW2_WEB_ERROR_STATUS errStatus{};
-                                        args->get_WebErrorStatus(&errStatus);
-                                        if (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
-                                            return S_OK;
-                                        }
-                                        showErrorOverlay(navUrl, L"Unable to reach CineJoy. Check your connection.");
-                                        return S_OK;
-                                    }
-                                ).Get(),
-                                &gState->navCompletedToken
-                            );
-
-                            gState->webview->add_WebMessageReceived(
-                                Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                    [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                                        LPWSTR rawSrc = nullptr;
-                                        if (FAILED(args->get_Source(&rawSrc)) || rawSrc == nullptr) {
-                                            return S_OK;
-                                        }
-                                        std::string senderUrl = cinejoy::win_updater::wideToUtf8(rawSrc);
-                                        CoTaskMemFree(rawSrc);
-
-                                        LPWSTR rawMsg = nullptr;
-                                        if (SUCCEEDED(args->TryGetWebMessageAsString(&rawMsg)) && rawMsg != nullptr) {
-                                            std::string msgUtf8 = cinejoy::win_updater::wideToUtf8(rawMsg);
-                                            CoTaskMemFree(rawMsg);
-                                            handleWebMessage(senderUrl, msgUtf8);
-                                        }
-                                        return S_OK;
-                                    }
-                                ).Get(),
-                                &gState->webMessageToken
-                            );
-
-                            gState->webview->add_ProcessFailed(
-                                Callback<ICoreWebView2ProcessFailedEventHandler>(
-                                    [hwnd](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
-                                        handleMainProcessFailed(hwnd, args);
-                                        return S_OK;
-                                    }
-                                ).Get(),
-                                &gState->processFailedToken
-                            );
-
-                            controller->add_AcceleratorKeyPressed(
-                                Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                    [hwnd](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
-                                        COREWEBVIEW2_KEY_EVENT_KIND kind{};
-                                        UINT vkey = 0;
-                                        COREWEBVIEW2_PHYSICAL_KEY_STATUS keyStatus{};
-                                        args->get_KeyEventKind(&kind);
-                                        args->get_VirtualKey(&vkey);
-                                        args->get_PhysicalKeyStatus(&keyStatus);
-                                        if ((kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
-                                             kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) &&
-                                            gState) {
-                                            if (vkey == VK_F11 && !keyStatus.WasKeyDown) {
-                                                setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
-                                                args->put_Handled(TRUE);
-                                            } else if (vkey == VK_ESCAPE && gState->isBorderlessFullscreen) {
-                                                setBorderlessFullscreen(hwnd, false);
-                                                args->put_Handled(TRUE);
-                                            }
-                                        }
-                                        return S_OK;
-                                    }
-                                ).Get(),
-                                &gState->accelKeyToken
-                            );
-
-                            resizeWebView();
-                            gState->webview->Navigate(kHomeUrl);
-                            return S_OK;
-                        }
-                    ).Get()
-                );
-                if (FAILED(ctrlSyncHr)) {
-                    handleWebView2InitFailure(hwnd, ctrlSyncHr);
+                if (gState->hwnd && IsWindow(gState->hwnd)) {
+                    attachWebView2Controller(gState->hwnd, env, expectedGen);
                 }
                 return S_OK;
             }
         ).Get()
     );
     if (FAILED(hr)) {
-        handleWebView2InitFailure(hwnd, hr);
+        if (gState && expectedGen == gState->webViewGeneration) {
+            gState->envCreateInFlight = false;
+            if (gState->hwnd && IsWindow(gState->hwnd)) {
+                handleWebView2InitFailure(gState->hwnd, hr);
+            } else {
+                gState->pendingEnvInitErrorHr = hr;
+            }
+        }
     }
+}
+
+void initWebView2(HWND hwnd) {
+    if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd)) {
+        return;
+    }
+    if (gState->pendingEnvInitErrorHr.has_value()) {
+        HRESULT errHr = *gState->pendingEnvInitErrorHr;
+        gState->pendingEnvInitErrorHr.reset();
+        handleWebView2InitFailure(hwnd, errHr);
+        return;
+    }
+    if (gState->env) {
+        attachWebView2Controller(hwnd, gState->env.Get(), gState->webViewGeneration);
+        return;
+    }
+    if (!gState->envCreateInFlight) {
+        startWebView2Environment();
+    }
+}
+
+void spawnDnsPrewarmThread() {
+    std::thread([]() {
+        WSADATA wsaData{};
+        if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
+            return;
+        }
+        static constexpr const char* kPrewarmHosts[] = {
+            "cinejoy.pk",
+            "api.themoviedb.org",
+            "lists2.wing.st",
+            "server2.wing.st",
+            "image.tmdb.org",
+            "fonts.gstatic.com",
+            "api2.wing.st",
+            "subs2.wing.st",
+            "imdb2.wing.st",
+            "recaps.wing.st",
+            "trailers.wing.st",
+            "api.introdb.app",
+            "api.theintrodb.org",
+            "erebus.cursed.st",
+            "nebula.bright67.online"
+        };
+        constexpr size_t kHostCount = sizeof(kPrewarmHosts) / sizeof(kPrewarmHosts[0]);
+        std::atomic<size_t> nextIndex{0};
+        std::vector<std::thread> workers;
+        workers.reserve(4);
+        for (int i = 0; i < 4; ++i) {
+            workers.emplace_back([&nextIndex]() {
+                struct addrinfo hints{};
+                hints.ai_family = AF_UNSPEC;
+                hints.ai_socktype = SOCK_STREAM;
+                for (;;) {
+                    const size_t idx = nextIndex.fetch_add(1);
+                    if (idx >= kHostCount) {
+                        break;
+                    }
+                    struct addrinfo* res = nullptr;
+                    (void)getaddrinfo(kPrewarmHosts[idx], "443", &hints, &res);
+                    if (res != nullptr) {
+                        freeaddrinfo(res);
+                    }
+                }
+            });
+        }
+        for (auto& w : workers) {
+            if (w.joinable()) {
+                w.join();
+            }
+        }
+        WSACleanup();
+    }).detach();
 }
 
 LRESULT CALLBACK errorOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -2432,6 +2538,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     gState = std::make_shared<AppState>();
+    spawnDnsPrewarmThread();
+    startWebView2Environment();
     gState->pruneThread = std::thread([]() {
         cinejoy::win_updater::pruneLeftoverUpdateArtifacts(CINEJOY_VERSION);
     });
@@ -2549,6 +2657,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         nullptr
     );
     if (!hwnd) {
+        gState->updateCancel.shuttingDown.store(true);
+        gState->webViewGeneration++;
         if (gState->pruneThread.joinable()) gState->pruneThread.join();
         if (gState->splashBitmap) DeleteObject(gState->splashBitmap);
         if (gState->hBigIcon) DestroyIcon(gState->hBigIcon);

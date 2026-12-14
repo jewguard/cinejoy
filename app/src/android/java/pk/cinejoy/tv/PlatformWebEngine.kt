@@ -16,6 +16,8 @@ object PlatformWebEngine {
 
     fun buildDocumentStartScript(): String = documentStartScript
 
+    fun buildEarlyTvDocumentStartScript(): String = ""
+
     fun buildScript(bridgeToken: String): String {
         val safeToken = if (bridgeToken.matches(Regex("^[0-9a-f]{64}$"))) bridgeToken else ""
         return scriptTemplate.replace("__CJ_BRIDGE_TOKEN__", safeToken)
@@ -64,6 +66,7 @@ object PlatformWebEngine {
     var bodyMo = null;
     var stylesInjected = false;
     var contentReadySent = false;
+    var contentReadyRafId = null;
     var lastReportedWatch = null;
 
     function isWatchRoute() {
@@ -101,11 +104,32 @@ object PlatformWebEngine {
         var readyNodes = document.querySelectorAll('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"], button');
         if (readyNodes.length >= 4) {
             contentReadySent = true;
+            if (window.__cinejoyNotifyContentReady) {
+                window.__cinejoyNotifyContentReady();
+            }
             try {
                 if (!postNativeAction("onWebContentRendered") && window.__cinejoyNative && window.__cinejoyNative.onWebContentRendered) {
                     window.__cinejoyNative.onWebContentRendered(_tk);
                 }
             } catch (e) {}
+        }
+    }
+
+    function scheduleContentReadyCheck() {
+        if (contentReadySent || contentReadyRafId) {
+            return;
+        }
+        var run = function() {
+            contentReadyRafId = null;
+            emitContentReadyOnce();
+            if (contentReadySent) {
+                syncBodyObserver(isWatchRoute());
+            }
+        };
+        if (typeof requestAnimationFrame === "function") {
+            contentReadyRafId = requestAnimationFrame(run);
+        } else {
+            contentReadyRafId = setTimeout(run, 16);
         }
     }
 
@@ -132,9 +156,17 @@ object PlatformWebEngine {
             " }" +
             "html." + WATCH_CLASS + " .player-root {" +
             " position: fixed !important;" +
+            " top: 0 !important;" +
+            " left: 0 !important;" +
+            " right: 0 !important;" +
+            " bottom: 0 !important;" +
             " inset: 0 !important;" +
+            " width: 100vw !important;" +
+            " height: 100vh !important;" +
             " width: 100dvw !important;" +
             " height: 100dvh !important;" +
+            " max-width: 100vw !important;" +
+            " max-height: 100vh !important;" +
             " max-width: 100dvw !important;" +
             " max-height: 100dvh !important;" +
             " overflow: hidden !important;" +
@@ -162,20 +194,23 @@ object PlatformWebEngine {
         if (node === vid || (vid && node.contains(vid))) {
             return true;
         }
-        if (node.classList && (node.classList.contains("lp-subtitle") || node.classList.contains("animate-spin") || node.classList.contains("settings-popover"))) {
+        if (node.classList && (node.classList.contains("lp-subtitle") || node.classList.contains("animate-spin") || node.classList.contains("settings-popover") || node.classList.contains("server-panel"))) {
+            return true;
+        }
+        if (node.id === "cinejoy-update-card" || (node.closest && node.closest("#cinejoy-update-card"))) {
             return true;
         }
         if (node.getAttribute && (node.getAttribute("role") === "dialog" || node.getAttribute("aria-modal") === "true")) {
             return true;
         }
-        if (node.querySelector && node.querySelector('.lp-subtitle, .animate-spin, [role="dialog"], [aria-modal="true"], .settings-popover')) {
+        if (node.querySelector && node.querySelector('.lp-subtitle, .animate-spin, [role="dialog"], [aria-modal="true"], .settings-popover, .server-panel, #cinejoy-update-card')) {
             return true;
         }
         return false;
     }
 
     function hasActiveDialog() {
-        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel, .settings-popover');
+        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel, .settings-popover, .server-panel');
         for (var i = 0; i < nodes.length; i++) {
             var style = window.getComputedStyle(nodes[i]);
             if (style && style.display !== "none" && style.visibility !== "hidden") {
@@ -231,6 +266,7 @@ object PlatformWebEngine {
             ".add-menu",
             ".menu-panel",
             ".settings-popover",
+            ".server-panel",
             '[role="dialog"]',
             '[aria-modal="true"]',
             '[role="menu"]'
@@ -316,7 +352,12 @@ object PlatformWebEngine {
         var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
         var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && !boundVid);
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
-            bodyMo = new MutationObserver(scheduleDebouncedRefresh);
+            bodyMo = new MutationObserver(function() {
+                if (!contentReadySent) {
+                    scheduleContentReadyCheck();
+                }
+                scheduleDebouncedRefresh();
+            });
             bodyMo.observe(document.body, { childList: true, subtree: true });
         } else if (!shouldObserve && bodyMo) {
             bodyMo.disconnect();
@@ -553,6 +594,20 @@ object PlatformWebEngine {
     fun routeTransitionScript(): String = "if (window.__cinejoyMobileHud) { window.__cinejoyMobileHud.refresh(); }"
 
     fun navigateBackCleanlyScript(): String = "if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(false); }"
+
+    fun reconcileInputFocusScript(): String = ""
+
+    fun blurFocusedInputScript(): String = ""
+
+    fun exitInputDownScript(): String = ""
+
+    fun jumpToQuickNav(
+        webView: WebView,
+        mode: String,
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
+        onShowIme: () -> Unit = {}
+    ) {
+    }
 
     fun handleBackKey(
         webView: WebView,

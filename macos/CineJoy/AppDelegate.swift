@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
@@ -6,11 +7,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updater = GitHubUpdater()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        prewarmDNSAsync()
         buildMainMenu()
         let controller = MainWindowController(updater: updater)
         mainWindowController = controller
         controller.showWindow()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func prewarmDNSAsync() {
+        let hosts = [
+            "cinejoy.pk",
+            "api.themoviedb.org",
+            "image.tmdb.org",
+            "lists2.wing.st",
+            "server2.wing.st",
+            "fonts.gstatic.com",
+            "api2.wing.st",
+            "imdb2.wing.st",
+            "subs2.wing.st",
+            "recaps.wing.st",
+            "trailers.wing.st",
+            "api.introdb.app",
+            "api.theintrodb.org",
+            "erebus.cursed.st",
+            "nebula.bright67.online"
+        ]
+        let queue = DispatchQueue(label: "pk.cinejoy.macos.dnswarm", qos: .utility, attributes: .concurrent)
+        let limit = DispatchSemaphore(value: 4)
+        for host in hosts {
+            queue.async {
+                limit.wait()
+                defer { limit.signal() }
+                var hints = addrinfo()
+                hints.ai_family = AF_UNSPEC
+                hints.ai_socktype = SOCK_STREAM
+                var res: UnsafeMutablePointer<addrinfo>?
+                if getaddrinfo(host, "443", &hints, &res) == 0, let info = res {
+                    freeaddrinfo(info)
+                }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

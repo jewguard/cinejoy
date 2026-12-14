@@ -15,21 +15,82 @@ class CineJoyWebViewClient(
     private val onPageStart: (WebView, String) -> Unit,
     private val onLoadError: (String, String) -> Unit,
     private val onPageReady: (WebView, String) -> Unit,
-    private val onRouteChanged: (WebView, String) -> Unit,
+    private val onRouteChanged: (WebView, String, Boolean) -> Unit,
     private val onRenderProcessCrashed: (WebView?, Boolean) -> Unit
 ) : WebViewClient() {
 
     companion object {
         private const val HOME_URL = "https://cinejoy.pk"
+        private const val SAVE_URL_DEBOUNCE_MS = 800L
 
         fun shouldReportSslErrorAsFatal(errorUrl: String?, currentPageUrl: String?): Boolean {
             return errorUrl == null ||
                 errorUrl == currentPageUrl ||
                 AdBlockerFilter.isCineJoyHttpsUrl(errorUrl)
         }
+
+        fun extractNormalizedHostAndPath(url: String?): Pair<String, String> {
+            val trimmed = url?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed == "about:blank") {
+                return "" to ""
+            }
+            val uri = try {
+                Uri.parse(trimmed)
+            } catch (_: Throwable) {
+                null
+            }
+            val uriHost = uri?.host
+            if (!uriHost.isNullOrBlank()) {
+                val rawPath = uri.path ?: ""
+                return uriHost.lowercase() to rawPath.ifEmpty { "/" }
+            }
+            val noQuery = trimmed.substringBefore('#').substringBefore('?')
+            val schemeEnd = noQuery.indexOf("://")
+            if (schemeEnd < 0) {
+                return "" to noQuery.ifEmpty { "/" }
+            }
+            val afterScheme = noQuery.substring(schemeEnd + 3)
+            val slashIdx = afterScheme.indexOf('/')
+            val authority = if (slashIdx >= 0) afterScheme.substring(0, slashIdx) else afterScheme
+            val rawPath = if (slashIdx >= 0) afterScheme.substring(slashIdx) else "/"
+            val hostPart = authority.substringAfterLast('@')
+            val host = if (hostPart.startsWith("[")) {
+                val endBracket = hostPart.indexOf(']')
+                if (endBracket >= 0) hostPart.substring(0, endBracket + 1) else hostPart
+            } else {
+                hostPart.substringBefore(':')
+            }
+            return host.lowercase() to rawPath.ifEmpty { "/" }
+        }
+
+        fun isSamePathQueryOnlyUpdate(previousUrl: String?, nextUrl: String?): Boolean {
+            if (previousUrl.isNullOrBlank() || nextUrl.isNullOrBlank()) {
+                return false
+            }
+            val prev = extractNormalizedHostAndPath(previousUrl)
+            val next = extractNormalizedHostAndPath(nextUrl)
+            return prev.first.isNotEmpty() && prev.first == next.first && prev.second == next.second
+        }
     }
 
     private var lastVisitedUrl: String = ""
+    private var pendingSaveUrlRunnable: Runnable? = null
+
+    private fun cancelDebouncedSaveLastUrl(view: WebView) {
+        pendingSaveUrlRunnable?.let { view.removeCallbacks(it) }
+        pendingSaveUrlRunnable = null
+    }
+
+    private fun scheduleDebouncedSaveLastUrl(view: WebView, url: String) {
+        cancelDebouncedSaveLastUrl(view)
+        val appContext = view.context.applicationContext
+        val task = Runnable {
+            pendingSaveUrlRunnable = null
+            CineJoyApplication.saveLastUrl(appContext, url)
+        }
+        pendingSaveUrlRunnable = task
+        view.postDelayed(task, SAVE_URL_DEBOUNCE_MS)
+    }
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         return handleNavigation(request?.url, request?.isForMainFrame ?: true)
@@ -47,6 +108,7 @@ class CineJoyWebViewClient(
         super.onPageStarted(view, url, favicon)
         if (view != null && url != null) {
             if (url != "about:blank") {
+                cancelDebouncedSaveLastUrl(view)
                 lastVisitedUrl = url
                 CineJoyApplication.saveLastUrl(view.context, url)
             }
@@ -57,6 +119,7 @@ class CineJoyWebViewClient(
     override fun onPageFinished(view: WebView?, url: String?) {
         super.onPageFinished(view, url)
         if (view != null && url != null && url != "about:blank") {
+            cancelDebouncedSaveLastUrl(view)
             lastVisitedUrl = url
             CineJoyApplication.saveLastUrl(view.context, url)
             onPageReady(view, url)
@@ -68,12 +131,18 @@ class CineJoyWebViewClient(
         if (view != null && url != null && url != "about:blank") {
             val wasWatch = lastVisitedUrl.contains("/watch/")
             val isWatch = url.contains("/watch/")
+            val samePath = !isReload && isSamePathQueryOnlyUpdate(lastVisitedUrl, url)
             lastVisitedUrl = url
-            CineJoyApplication.saveLastUrl(view.context, url)
-            if (wasWatch || isWatch) {
-                SpatialNavigationEngine.notifyRouteTransition(view)
+            if (samePath) {
+                scheduleDebouncedSaveLastUrl(view, url)
+            } else {
+                cancelDebouncedSaveLastUrl(view)
+                CineJoyApplication.saveLastUrl(view.context, url)
+                if (wasWatch || isWatch) {
+                    SpatialNavigationEngine.notifyRouteTransition(view)
+                }
             }
-            onRouteChanged(view, url)
+            onRouteChanged(view, url, samePath)
         }
     }
 

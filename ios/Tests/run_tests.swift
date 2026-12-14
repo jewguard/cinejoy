@@ -201,6 +201,10 @@ enum IOSTestRunner {
         assertTrue(iosDocStart.contains("__cinejoyEnsureWatchPreconnects"), "iOS deferred watch preconnect present")
         assertTrue(iosDocStart.contains("__cinejoyPruneSubtitleTracks"), "iOS subtitle track pruning present")
         assertTrue(iosDocStart.contains("__cinejoyAttachVideoStallRecovery"), "iOS stall recovery present")
+        assertTrue(iosDocStart.contains("navigator.serviceWorker"), "iOS serviceWorker deferral present")
+        assertTrue(iosDocStart.contains("pointerover"), "iOS hover/focus watch preconnect trigger present")
+        assertTrue(iosDocStart.contains("__cjTrackHooked"), "iOS track mutation hook present")
+        assertTrue(iosDocEnd.contains("100vw"), "iOS viewport fallback present")
         assertTrue(iosDocStart.contains("innerText"), "iOS blank check innerText present")
         assertTrue(iosDocStart.contains("cinejoy-"), "iOS blank check cinejoy filter present")
         assertTrue(iosDocStart.contains("XMLHttpRequest"), "iOS XHR media retry wrapper present")
@@ -353,8 +357,20 @@ enum IOSTestRunner {
             "already forced full manifest does not loop refetch"
         )
 
-        let loader = ResilientMediaLoader()
-        loader.invalidate()
+        let loader1a = ResilientMediaLoader()
+        let loader1b = ResilientMediaLoader()
+        let loader2 = ResilientMediaLoader(customHeaders: ["Referer": "https://cinejoy.pk/"])
+        assertTrue(
+            loader1a.underlyingSessionForTesting === loader1b.underlyingSessionForTesting,
+            "identical sanitized headers reuse shared URLSession"
+        )
+        assertTrue(
+            loader1a.underlyingSessionForTesting !== loader2.underlyingSessionForTesting,
+            "distinct sanitized headers get separate pooled URLSession"
+        )
+        loader1a.invalidate()
+        loader1b.invalidate()
+        loader2.invalidate()
 
         print("ALL IOS SWIFT TESTS PASSED")
     }

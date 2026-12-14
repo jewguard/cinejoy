@@ -526,7 +526,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         guard let overlay = splashOverlay else { return }
         splashOverlay = nil
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.20
+            ctx.duration = 0.10
             overlay.animator().alphaValue = 0.0
         }, completionHandler: {
             overlay.removeFromSuperview()

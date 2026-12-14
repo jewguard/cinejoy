@@ -76,6 +76,7 @@ if(WEBVIEW2_DIR)
     target_link_libraries(cinejoy-windows PRIVATE
         "${WEBVIEW2_DIR}/build/native/${WEBVIEW2_ARCH}/WebView2LoaderStatic.lib"
         winhttp
+        ws2_32
         bcrypt
         ole32
         oleaut32
