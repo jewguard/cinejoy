@@ -26,8 +26,13 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.IOException
 import java.net.URI
+import java.net.UnknownHostException
 import kotlin.math.min
 
 @OptIn(UnstableApi::class)
@@ -45,6 +50,117 @@ class CineJoyExoPlayerController(
         private const val CONTROLLER_TIMEOUT_MS = 3000
         private const val MAX_PLAYBACK_RETRIES = 2
         private const val SEEK_INCREMENT_MS = 10_000L
+        const val MAX_MEDIA_REDIRECTS = 5
+
+        fun createValidatingDns(baseDns: Dns = Dns.SYSTEM): Dns {
+            return object : Dns {
+                override fun lookup(hostname: String): List<java.net.InetAddress> {
+                    val addresses = baseDns.lookup(hostname)
+                    if (!AdBlockerFilter.isAllowedResolvedAddresses(addresses)) {
+                        throw UnknownHostException("Blocked disallowed media address for $hostname")
+                    }
+                    return addresses
+                }
+            }
+        }
+
+        fun buildMediaOkHttpClient(
+            initialUrl: String,
+            customHeaderKeys: Set<String> = emptySet(),
+            baseClient: OkHttpClient = ResilientNetworkClient.okHttpClient,
+            dns: Dns = createValidatingDns()
+        ): OkHttpClient {
+            val initialUri = try {
+                URI(initialUrl)
+            } catch (_: Throwable) {
+                null
+            }
+            val initialPort = if (initialUri != null && initialUri.port > 0) initialUri.port else 443
+            val lowerStripHeaders = (customHeaderKeys.map { it.lowercase() } + listOf("authorization", "cookie"))
+                .filter { it != "range" && it != "accept" && it != "accept-language" }
+                .toSet()
+
+            fun isSameOrigin(target: HttpUrl): Boolean {
+                return initialUri != null &&
+                    target.scheme.equals(initialUri.scheme, ignoreCase = true) &&
+                    target.host.equals(initialUri.host, ignoreCase = true) &&
+                    target.port == initialPort
+            }
+
+            fun stripCrossOriginHeaders(req: Request, target: HttpUrl): Request {
+                if (isSameOrigin(target)) {
+                    return req
+                }
+                val builder = req.newBuilder()
+                for (name in req.headers.names()) {
+                    if (lowerStripHeaders.contains(name.lowercase())) {
+                        builder.removeHeader(name)
+                    }
+                }
+                return builder.build()
+            }
+
+            return baseClient.newBuilder()
+                .dns(dns)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .addInterceptor { chain ->
+                    var currentReq = chain.request()
+                    if (!AdBlockerFilter.isAllowedMediaUrl(currentReq.url.toString())) {
+                        throw IOException("Blocked media URL")
+                    }
+                    currentReq = stripCrossOriginHeaders(currentReq, currentReq.url)
+                    var response = chain.proceed(currentReq)
+                    var redirectCount = 0
+                    while (response.code in listOf(301, 302, 303, 307, 308)) {
+                        val location = response.header("Location")?.trim()
+                        if (location.isNullOrEmpty()) {
+                            return@addInterceptor response
+                        }
+                        redirectCount += 1
+                        if (redirectCount > MAX_MEDIA_REDIRECTS) {
+                            response.close()
+                            throw IOException("Too many media redirects")
+                        }
+                        val nextHttpUrl = currentReq.url.resolve(location)
+                        if (nextHttpUrl == null || !AdBlockerFilter.isAllowedMediaUrl(nextHttpUrl.toString())) {
+                            response.close()
+                            throw IOException("Blocked media redirect target")
+                        }
+                        val prevOriginSame = currentReq.url.scheme.equals(nextHttpUrl.scheme, ignoreCase = true) &&
+                            currentReq.url.host.equals(nextHttpUrl.host, ignoreCase = true) &&
+                            currentReq.url.port == nextHttpUrl.port
+                        val shouldDropBody = response.code == 303 ||
+                            ((response.code == 301 || response.code == 302) && currentReq.method == "POST")
+                        response.close()
+                        val nextBuilder = currentReq.newBuilder().url(nextHttpUrl)
+                        if (shouldDropBody) {
+                            nextBuilder.method("GET", null)
+                        }
+                        var rebuilt = nextBuilder.build()
+                        if (!prevOriginSame) {
+                            val crossBuilder = rebuilt.newBuilder()
+                            for (name in rebuilt.headers.names()) {
+                                if (lowerStripHeaders.contains(name.lowercase())) {
+                                    crossBuilder.removeHeader(name)
+                                }
+                            }
+                            rebuilt = crossBuilder.build()
+                        }
+                        currentReq = stripCrossOriginHeaders(rebuilt, nextHttpUrl)
+                        response = chain.proceed(currentReq)
+                    }
+                    response
+                }
+                .addNetworkInterceptor { chain ->
+                    val req = chain.request()
+                    if (!AdBlockerFilter.isAllowedMediaUrl(req.url.toString())) {
+                        throw IOException("Blocked media URL")
+                    }
+                    chain.proceed(stripCrossOriginHeaders(req, req.url))
+                }
+                .build()
+        }
     }
 
     private var exoPlayer: ExoPlayer? = null
@@ -363,34 +479,10 @@ class CineJoyExoPlayerController(
             .build()
 
         val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(headers)
-        val initialUri = try {
-            URI(url)
-        } catch (_: Throwable) {
-            null
-        }
-        val initialPort = if (initialUri != null && initialUri.port > 0) initialUri.port else 443
-        val mediaClient = ResilientNetworkClient.okHttpClient.newBuilder()
-            .addNetworkInterceptor { chain ->
-                val req = chain.request()
-                val reqUrlStr = req.url.toString()
-                if (!AdBlockerFilter.isAllowedMediaUrl(reqUrlStr)) {
-                    throw IOException("Blocked media URL")
-                }
-                val sameOrigin = initialUri != null &&
-                    req.url.scheme.equals(initialUri.scheme, ignoreCase = true) &&
-                    req.url.host.equals(initialUri.host, ignoreCase = true) &&
-                    req.url.port == initialPort
-                val finalReq = if (sameOrigin) {
-                    req
-                } else {
-                    req.newBuilder()
-                        .removeHeader("Authorization")
-                        .removeHeader("Cookie")
-                        .build()
-                }
-                chain.proceed(finalReq)
-            }
-            .build()
+        val mediaClient = buildMediaOkHttpClient(
+            initialUrl = url,
+            customHeaderKeys = safeHeaders.keys
+        )
         val httpFactory = OkHttpDataSource.Factory(mediaClient)
             .setUserAgent(derivedUserAgent)
         if (safeHeaders.isNotEmpty()) {

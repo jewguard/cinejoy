@@ -36,6 +36,16 @@ val releaseKeyPassword = (
         ?: System.getenv("ANDROID_KEY_PASSWORD")
         ?: ""
     )
+val defaultExpectedSignerSha256 = "64cb6f1e170601cc53e1a4b336e2b124fcb4d51a14ced46b1a328b13e9f82c90"
+val expectedSignerSha256 = (
+    project.findProperty("EXPECTED_SIGNER_SHA256")?.toString()
+        ?: System.getenv("EXPECTED_SIGNER_SHA256")
+        ?: defaultExpectedSignerSha256
+    ).trim().lowercase()
+if (!Regex("^[0-9a-f]{64}$").matches(expectedSignerSha256)) {
+    throw org.gradle.api.GradleException("EXPECTED_SIGNER_SHA256 must be a valid 64-character lowercase SHA-256 hex digest.")
+}
+
 val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
     File(releaseKeystorePath).isFile &&
     releaseKeystorePassword.isNotEmpty() &&
@@ -55,6 +65,7 @@ android {
         targetSdk = 36
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
+        buildConfigField("String", "EXPECTED_SIGNER_SHA256", "\"$expectedSignerSha256\"")
     }
 
     buildFeatures {
@@ -104,10 +115,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
@@ -119,6 +128,15 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val needsReleaseTask = allTasks.any { task ->
+        task.project == project && task.name.contains("Release")
+    }
+    if (needsReleaseTask && !hasReleaseSigning) {
+        throw org.gradle.api.GradleException("Release tasks require valid release keystore signing secrets.")
     }
 }
 

@@ -1484,6 +1484,56 @@ enum CineJoyWebScripts {
         } catch (e) {}
     };
 
+    if (typeof Storage !== "undefined" && Storage.prototype && typeof Storage.prototype.setItem === "function" && !Storage.prototype.__cinejoySetItemHooked) {
+        try {
+            Object.defineProperty(Storage.prototype, "__cinejoySetItemHooked", {
+                value: true,
+                writable: false,
+                enumerable: false,
+                configurable: false
+            });
+        } catch (eHook) {
+            Storage.prototype.__cinejoySetItemHooked = true;
+        }
+        var origStorageSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(k, val) {
+            var ret = origStorageSetItem.apply(this, arguments);
+            try {
+                if (this === window.localStorage && k === "cinejoy_settings" && typeof CustomEvent === "function") {
+                    document.dispatchEvent(new CustomEvent("__cj_settings_changed"));
+                }
+            } catch (eFit) {}
+            return ret;
+        };
+    }
+
+    if (window.history) {
+        var origPushState = window.history.pushState;
+        if (typeof origPushState === "function") {
+            window.history.pushState = function() {
+                var ret = origPushState.apply(this, arguments);
+                try {
+                    if (typeof CustomEvent === "function") {
+                        document.dispatchEvent(new CustomEvent("__cj_route_changed"));
+                    }
+                } catch (eEvt) {}
+                return ret;
+            };
+        }
+        var origReplaceState = window.history.replaceState;
+        if (typeof origReplaceState === "function") {
+            window.history.replaceState = function() {
+                var ret = origReplaceState.apply(this, arguments);
+                try {
+                    if (typeof CustomEvent === "function") {
+                        document.dispatchEvent(new CustomEvent("__cj_route_changed"));
+                    }
+                } catch (eEvt2) {}
+                return ret;
+            };
+        }
+    }
+
     try {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
     } catch (e) {}
@@ -1579,13 +1629,62 @@ enum CineJoyWebScripts {
         stylesInjected = true;
     }
 
+    var _bridgeToken = "";
+    var _pendingBridgeMsgs = [];
+
+    function isValidBridgeToken(tk) {
+        return typeof tk === "string" && /^[0-9a-f]{64}$/.test(tk);
+    }
+
+    function isTrustedUserGesture(ev) {
+        try {
+            if (!ev || ev.isTrusted !== true) {
+                return false;
+            }
+            if (typeof navigator !== "undefined" && navigator.userActivation && navigator.userActivation.isActive === false) {
+                return false;
+            }
+            return true;
+        } catch (eGest) {}
+        return false;
+    }
+
     function postBridgeMessage(payload) {
         try {
+            var msg = {};
+            if (payload && typeof payload === "object") {
+                for (var k in payload) {
+                    if (Object.prototype.hasOwnProperty.call(payload, k)) {
+                        msg[k] = payload[k];
+                    }
+                }
+            }
+            if (!isValidBridgeToken(_bridgeToken)) {
+                if (msg.type === "openUpdateDownload" || msg.type === "setAutoUpdateEnabled") {
+                    return;
+                }
+                _pendingBridgeMsgs.push(msg);
+                if (_pendingBridgeMsgs.length > 16) {
+                    _pendingBridgeMsgs.shift();
+                }
+                return;
+            }
+            msg.token = _bridgeToken;
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cinejoyNative) {
-                window.webkit.messageHandlers.cinejoyNative.postMessage(payload);
+                window.webkit.messageHandlers.cinejoyNative.postMessage(msg);
             }
         } catch (e) {}
     }
+
+    window.__cinejoySetBridgeToken = function(tk) {
+        _bridgeToken = isValidBridgeToken(tk) ? tk : "";
+        if (_bridgeToken && _pendingBridgeMsgs.length > 0) {
+            var pending = _pendingBridgeMsgs.splice(0, _pendingBridgeMsgs.length);
+            for (var pi = 0; pi < pending.length; pi++) {
+                postBridgeMessage(pending[pi]);
+            }
+        }
+    };
 
     function applyVideoFitMode(vid, preferStorage) {
         if (!vid || applyingVideoFit) {
@@ -1657,7 +1756,25 @@ enum CineJoyWebScripts {
         checkMessage: "",
         fixesOpen: false,
         applyingSince: 0,
-        checkTimer: null
+        checkTimer: null,
+        currentVersion: "",
+        latestVersion: null,
+        updateSource: "none",
+        updateSourceLabel: "Not checked yet",
+        lastCheckedAtMs: 0
+    };
+
+    window.__cinejoyResetApplyState = function() {
+        try {
+            if (applyResetTimer) {
+                clearTimeout(applyResetTimer);
+                applyResetTimer = null;
+            }
+            if (window.__cinejoyUpdateBannerState) {
+                window.__cinejoyUpdateBannerState.applyingSince = 0;
+            }
+            syncApplyingButtonsLive();
+        } catch (e) {}
     };
 
     function isAutoUpdateEnabled() {
@@ -1720,6 +1837,7 @@ enum CineJoyWebScripts {
             "#cinejoy-app-updates .cj-up-action-btn.is-primary{border:none;background:var(--cj-up-primary-bg);color:var(--cj-up-primary-fg);}" +
             "#cinejoy-app-updates .cj-up-action-btn:disabled{opacity:0.55;cursor:default;}" +
             "#cinejoy-app-updates .cj-up-status{margin-top:4px;font-size:12px;color:var(--cj-up-accent);}" +
+            "#cinejoy-app-updates .cj-up-meta-val{font-size:13px;font-weight:600;color:var(--cj-up-fg);white-space:nowrap;}" +
             "#cinejoy-app-updates .cj-up-fixes-panel{margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--cj-up-soft);border:1px solid var(--cj-up-soft-border);display:flex;flex-direction:column;gap:6px;}" +
             "#cinejoy-app-updates .cj-up-fixes-item{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:var(--cj-up-muted);}" +
             "#cinejoy-app-updates .cj-up-fixes-tag{flex-shrink:0;font-size:11px;font-weight:600;color:var(--cj-up-dim);min-width:52px;}" +
@@ -1764,7 +1882,49 @@ enum CineJoyWebScripts {
         }
     }
 
-    function triggerApplyUpdate() {
+    function formatUpdateSourceLabel(source, sourceLabel) {
+        if (sourceLabel && typeof sourceLabel === "string") {
+            return sourceLabel;
+        }
+        if (source === "github") {
+            return "GitHub";
+        }
+        if (source === "gitea") {
+            return "Mirror (git.jewguard.dev)";
+        }
+        if (source === "offline") {
+            return "Offline";
+        }
+        return "Not checked yet";
+    }
+
+    function formatLastCheckedLabel(tsMs) {
+        var n = Number(tsMs || 0);
+        if (!isFinite(n) || n <= 0) {
+            return "Never";
+        }
+        try {
+            return new Date(n).toLocaleString();
+        } catch (eDt) {
+            return "Recently";
+        }
+    }
+
+    function formatBannerSourceBadge(payload, st) {
+        var src = (payload && payload.source) ? String(payload.source) : (st && st.updateSource ? String(st.updateSource) : "");
+        if (src === "gitea") {
+            return "on Mirror (git.jewguard.dev)";
+        }
+        if (src === "github") {
+            return "via GitHub";
+        }
+        return "";
+    }
+
+    function triggerApplyUpdate(ev) {
+        if (!isTrustedUserGesture(ev)) {
+            return;
+        }
         var st = window.__cinejoyUpdateBannerState;
         if (!st || !st.payload || st.applyingSince > 0) {
             return;
@@ -1823,6 +1983,29 @@ enum CineJoyWebScripts {
         var st = window.__cinejoyUpdateBannerState;
         var payload = st ? st.payload : null;
         var mode = (payload && payload.mode) ? String(payload.mode) : "download";
+        var curVerEl = sec.querySelector('[data-cj-cur-ver="1"]');
+        if (curVerEl) {
+            curVerEl.textContent = (st && st.currentVersion) ? ("v" + String(st.currentVersion)) : "Unknown";
+        }
+        var latestVerEl = sec.querySelector('[data-cj-latest-ver="1"]');
+        if (latestVerEl) {
+            var latestVal = (st && st.latestVersion) ? st.latestVersion : (payload && payload.version ? String(payload.version) : "");
+            if (latestVal) {
+                latestVerEl.textContent = "v" + latestVal;
+            } else if (st && st.lastCheckedAtMs > 0) {
+                latestVerEl.textContent = (st.updateSource === "offline") ? "Offline" : "Up to date";
+            } else {
+                latestVerEl.textContent = "Not checked yet";
+            }
+        }
+        var sourceEl = sec.querySelector('[data-cj-source="1"]');
+        if (sourceEl) {
+            sourceEl.textContent = formatUpdateSourceLabel(st ? st.updateSource : "none", st ? st.updateSourceLabel : "");
+        }
+        var lastCheckedEl = sec.querySelector('[data-cj-last-checked="1"]');
+        if (lastCheckedEl) {
+            lastCheckedEl.textContent = formatLastCheckedLabel(st ? st.lastCheckedAtMs : 0);
+        }
         var statusEl = sec.querySelector('[data-cj-check-status="1"]');
         if (statusEl) {
             var msg = "";
@@ -1905,6 +2088,19 @@ enum CineJoyWebScripts {
             }
             var banner = res.payload || res.banner || (res.version ? res : null);
             st.checkStatus = String(res.status || "error");
+            if (typeof res.currentVersion === "string") {
+                st.currentVersion = res.currentVersion;
+            }
+            if (Object.prototype.hasOwnProperty.call(res, "latestVersion")) {
+                st.latestVersion = res.latestVersion ? String(res.latestVersion) : null;
+            }
+            if (typeof res.source === "string") {
+                st.updateSource = res.source;
+                st.updateSourceLabel = formatUpdateSourceLabel(res.source, res.sourceLabel);
+            }
+            if (typeof res.lastCheckedAtMs === "number" && res.lastCheckedAtMs > 0) {
+                st.lastCheckedAtMs = res.lastCheckedAtMs;
+            }
             if (res.status === "downloading") {
                 st.checkStatus = "downloading";
                 st.checkMessage = String(res.message || "Downloading update...");
@@ -1923,6 +2119,8 @@ enum CineJoyWebScripts {
             if (res.status === "rate_limited" && typeof res.retryAfterSeconds === "number" && res.retryAfterSeconds > 0) {
                 var waitSec = Math.ceil(res.retryAfterSeconds);
                 st.checkMessage = "Please wait " + waitSec + "s before checking again.";
+            } else if (res.status === "offline") {
+                st.checkMessage = String(res.message || "Unable to reach GitHub or Mirror (git.jewguard.dev). Try again later.");
             } else {
                 st.checkMessage = String(res.message || "");
             }
@@ -1949,6 +2147,69 @@ enum CineJoyWebScripts {
             }
         } catch (e) {}
     };
+
+    window.__cinejoySyncUpdateState = function(state) {
+        try {
+            if (!state || typeof state !== "object") {
+                return;
+            }
+            if (typeof state.autoUpdateEnabled === "boolean") {
+                try {
+                    localStorage.setItem("cinejoy_auto_update", state.autoUpdateEnabled ? "true" : "false");
+                } catch (eSet) {}
+            }
+            var st = window.__cinejoyUpdateBannerState;
+            if (typeof state.currentVersion === "string") {
+                st.currentVersion = state.currentVersion;
+            }
+            if (Object.prototype.hasOwnProperty.call(state, "latestVersion")) {
+                st.latestVersion = state.latestVersion ? String(state.latestVersion) : null;
+            }
+            if (typeof state.source === "string") {
+                st.updateSource = state.source;
+            }
+            if (typeof state.sourceLabel === "string") {
+                st.updateSourceLabel = state.sourceLabel;
+            } else if (typeof state.source === "string") {
+                st.updateSourceLabel = formatUpdateSourceLabel(state.source, "");
+            }
+            if (typeof state.lastCheckedAtMs === "number") {
+                st.lastCheckedAtMs = state.lastCheckedAtMs;
+            }
+            syncAppUpdatesUI();
+            if (window.__cinejoyRenderUpdateBanner) {
+                window.__cinejoyRenderUpdateBanner();
+            }
+        } catch (e) {}
+    };
+
+    function makeSettingsMetaRow(sc, hasScope, titleText, descText, attrName, valueText) {
+        var row = document.createElement("div");
+        row.className = "setting-row cj-up-row" + sc;
+        var meta = document.createElement("div");
+        meta.className = "setting-meta" + sc;
+        var rowTitle = document.createElement("span");
+        rowTitle.className = "setting-title" + sc;
+        rowTitle.textContent = titleText;
+        var rowDesc = document.createElement("span");
+        rowDesc.className = "setting-desc" + sc;
+        rowDesc.textContent = descText;
+        if (!hasScope) {
+            row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
+            meta.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+            rowTitle.style.cssText = "font-size:14.4px;font-weight:500;color:var(--cj-up-fg);";
+            rowDesc.style.cssText = "font-size:12.8px;color:var(--cj-up-muted);";
+        }
+        meta.appendChild(rowTitle);
+        meta.appendChild(rowDesc);
+        var val = document.createElement("span");
+        val.className = "cj-up-meta-val";
+        val.setAttribute(attrName, "1");
+        val.textContent = valueText;
+        row.appendChild(meta);
+        row.appendChild(val);
+        return row;
+    }
 
     function makeSettingsToggleRow(sc, hasScope, titleText, descText, attrName, checked, onToggle) {
         var row = document.createElement("div");
@@ -2127,7 +2388,10 @@ enum CineJoyWebScripts {
                 "Check for new CineJoy releases automatically and notify when an update is ready.",
                 "data-cj-auto-switch",
                 isAutoUpdateEnabled(),
-                function() {
+                function(ev) {
+                    if (!isTrustedUserGesture(ev)) {
+                        return;
+                    }
                     var next = !isAutoUpdateEnabled();
                     try {
                         localStorage.setItem("cinejoy_auto_update", next ? "true" : "false");
@@ -2177,7 +2441,7 @@ enum CineJoyWebScripts {
             }
             var checkDesc = document.createElement("span");
             checkDesc.className = "setting-desc" + sc;
-            checkDesc.textContent = "Manually check GitHub releases or review short release notes.";
+            checkDesc.textContent = "Check releases from GitHub or the git.jewguard.dev backup mirror, or review release notes.";
             if (!hasScope) {
                 checkDesc.style.cssText = "font-size:12.8px;color:var(--cj-up-muted);";
             }
@@ -2208,10 +2472,10 @@ enum CineJoyWebScripts {
             checkBtn.className = "cj-up-action-btn";
             checkBtn.setAttribute("data-cj-check-btn", "1");
             checkBtn.textContent = "Check for Updates";
-            checkBtn.addEventListener("click", function() {
+            checkBtn.addEventListener("click", function(ev) {
                 var st = window.__cinejoyUpdateBannerState;
                 if (checkBtn.getAttribute("data-cj-apply-btn") === "1" && st && st.payload) {
-                    triggerApplyUpdate();
+                    triggerApplyUpdate(ev);
                     return;
                 }
                 if (st && (st.checkStatus === "checking" || st.checkStatus === "downloading")) {
@@ -2244,8 +2508,17 @@ enum CineJoyWebScripts {
             fixesPanel.setAttribute("data-cj-fixes-panel", "1");
             fixesPanel.style.display = "none";
 
+            var curVerRow = makeSettingsMetaRow(sc, hasScope, "Current Version", "Installed app version.", "data-cj-cur-ver", "Unknown");
+            var latestVerRow = makeSettingsMetaRow(sc, hasScope, "Latest Version", "Newest detected release.", "data-cj-latest-ver", "Not checked yet");
+            var sourceRow = makeSettingsMetaRow(sc, hasScope, "Update Source", "Release feed used for checks and downloads.", "data-cj-source", "Not checked yet");
+            var lastCheckedRow = makeSettingsMetaRow(sc, hasScope, "Last Checked", "Most recent update check time.", "data-cj-last-checked", "Never");
+
             list.appendChild(autoRow);
             list.appendChild(popupRow);
+            list.appendChild(curVerRow);
+            list.appendChild(latestVerRow);
+            list.appendChild(sourceRow);
+            list.appendChild(lastCheckedRow);
             list.appendChild(checkRow);
             sec.appendChild(header);
             sec.appendChild(list);
@@ -2297,9 +2570,10 @@ enum CineJoyWebScripts {
                 var dot = document.createElement("span");
                 dot.className = "cj-up-dot";
 
+                var srcBadge = formatBannerSourceBadge(payload, st);
                 var pillText = document.createElement("span");
                 pillText.className = "cj-up-pill-label";
-                pillText.textContent = "Update now?";
+                pillText.textContent = srcBadge ? ("Update " + srcBadge + "?") : "Update now?";
 
                 var actBtn = document.createElement("button");
                 actBtn.type = "button";
@@ -2339,9 +2613,10 @@ enum CineJoyWebScripts {
             var title = document.createElement("span");
             title.className = "cj-up-title";
             title.textContent = "Update available";
+            var fullSrcBadge = formatBannerSourceBadge(payload, st);
             var pill = document.createElement("span");
             pill.className = "cj-up-ver";
-            pill.textContent = "v" + String(payload.version || "");
+            pill.textContent = "v" + String(payload.version || "") + (fullSrcBadge ? (" " + fullSrcBadge) : "");
             header.appendChild(title);
             header.appendChild(pill);
             card.appendChild(header);
@@ -2827,55 +3102,19 @@ enum CineJoyWebScripts {
             }
         }
     });
-    if (typeof Storage !== "undefined" && Storage.prototype && typeof Storage.prototype.setItem === "function" && !Storage.prototype.__cinejoySetItemHooked) {
-        try {
-            Object.defineProperty(Storage.prototype, "__cinejoySetItemHooked", {
-                value: true,
-                writable: false,
-                enumerable: false,
-                configurable: false
-            });
-        } catch (eHook) {
-            Storage.prototype.__cinejoySetItemHooked = true;
+    document.addEventListener("__cj_settings_changed", function() {
+        var v = document.querySelector("video");
+        if (v) {
+            applyVideoFitMode(v, true);
         }
-        var origStorageSetItem = Storage.prototype.setItem;
-        Storage.prototype.setItem = function(k, val) {
-            var ret = origStorageSetItem.apply(this, arguments);
-            try {
-                if (this === window.localStorage && k === "cinejoy_settings") {
-                    var v = document.querySelector("video");
-                    if (v) {
-                        applyVideoFitMode(v, true);
-                    }
-                }
-            } catch (eFit) {}
-            return ret;
-        };
-    }
+    });
+    document.addEventListener("__cj_route_changed", scheduleImmediateRefresh);
 
     if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", repositionModalsForKeyboard);
         window.visualViewport.addEventListener("scroll", repositionModalsForKeyboard);
     }
 
-    if (window.history) {
-        var origPushState = window.history.pushState;
-        if (typeof origPushState === "function") {
-            window.history.pushState = function() {
-                var ret = origPushState.apply(this, arguments);
-                scheduleImmediateRefresh();
-                return ret;
-            };
-        }
-        var origReplaceState = window.history.replaceState;
-        if (typeof origReplaceState === "function") {
-            window.history.replaceState = function() {
-                var ret = origReplaceState.apply(this, arguments);
-                scheduleImmediateRefresh();
-                return ret;
-            };
-        }
-    }
     window.addEventListener("popstate", scheduleImmediateRefresh);
 
     window.__cinejoyIosController = {

@@ -7,6 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CINEJOY_VERSION "1.0.9" CACHE STRING "Application semantic version")
 set(WEBVIEW2_DIR "" CACHE PATH "Path to extracted Microsoft.Web.WebView2 NuGet package")
+set(CINEJOY_EXPECTED_PUBLISHER_CN "" CACHE STRING "Expected Authenticode publisher CN")
+set(CINEJOY_EXPECTED_CERT_THUMBPRINT "" CACHE STRING "Expected Authenticode leaf certificate SHA-256 thumbprint")
 
 set(CINEJOY_VER_MAJOR 1)
 set(CINEJOY_VER_MINOR 0)
@@ -39,6 +41,8 @@ if(WEBVIEW2_DIR)
         CINEJOY_VER_MAJOR=${CINEJOY_VER_MAJOR}
         CINEJOY_VER_MINOR=${CINEJOY_VER_MINOR}
         CINEJOY_VER_PATCH=${CINEJOY_VER_PATCH}
+        CINEJOY_EXPECTED_PUBLISHER_CN="${CINEJOY_EXPECTED_PUBLISHER_CN}"
+        CINEJOY_EXPECTED_CERT_THUMBPRINT="${CINEJOY_EXPECTED_CERT_THUMBPRINT}"
     )
 
     target_include_directories(cinejoy-windows PRIVATE
@@ -89,6 +93,8 @@ if(WEBVIEW2_DIR)
         version
         windowscodecs
         msimg32
+        wintrust
+        crypt32
     )
 endif()
 
@@ -100,6 +106,8 @@ target_compile_definitions(cinejoy-win-tests PRIVATE
     _UNICODE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
+    CINEJOY_EXPECTED_PUBLISHER_CN="${CINEJOY_EXPECTED_PUBLISHER_CN}"
+    CINEJOY_EXPECTED_CERT_THUMBPRINT="${CINEJOY_EXPECTED_CERT_THUMBPRINT}"
 )
 target_include_directories(cinejoy-win-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -109,6 +117,8 @@ target_link_libraries(cinejoy-win-tests PRIVATE
     bcrypt
     ole32
     shell32
+    wintrust
+    crypt32
 )
 if(MSVC)
     target_compile_options(cinejoy-win-tests PRIVATE /W4 /WX /SDL /guard:cf /utf-8 /permissive- /EHsc)

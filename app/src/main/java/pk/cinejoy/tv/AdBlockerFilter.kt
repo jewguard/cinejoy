@@ -3,10 +3,112 @@ package pk.cinejoy.tv
 import android.net.Uri
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
 
 object AdBlockerFilter {
+
+    private val ALLOWED_WING_HOSTS = setOf(
+        "api2.wing.st",
+        "server2.wing.st",
+        "lists2.wing.st",
+        "subs2.wing.st",
+        "imdb2.wing.st",
+        "trailers.wing.st",
+        "recaps.wing.st"
+    )
+
+    private val BLOCKED_HOSTS = setOf(
+        "a.wing.st",
+        "plausible.io",
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "googletagservices.com",
+        "adservice.google.com",
+        "adnxs.com",
+        "adsrvr.org",
+        "amazon-adsystem.com",
+        "criteo.com",
+        "criteo.net",
+        "taboola.com",
+        "outbrain.com",
+        "mgid.com",
+        "revcontent.com",
+        "rubiconproject.com",
+        "pubmatic.com",
+        "openx.net",
+        "casalemedia.com",
+        "smartadserver.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "propellerclick.com",
+        "exoclick.com",
+        "exosrv.com",
+        "juicyads.com",
+        "trafficjunky.com",
+        "trafficstars.com",
+        "adsterra.com",
+        "highperformanceformat.com",
+        "highcpmgate.com",
+        "profitablegatecpm.com",
+        "effectivegatecpm.com",
+        "topcreativeformat.com",
+        "acscdn.com",
+        "onclickalgo.com",
+        "onclickmax.com",
+        "onclkds.com",
+        "adcash.com",
+        "admaven.com",
+        "hilltopads.net",
+        "clickadu.com",
+        "monetag.com",
+        "alwingulla.com",
+        "dolohen.com",
+        "histats.com",
+        "mc.yandex.ru",
+        "connect.facebook.net",
+        "hotjar.com",
+        "clarity.ms",
+        "sentry.io",
+        "mixpanel.com",
+        "segment.io",
+        "amplitude.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "chartbeat.com",
+        "bidgear.com",
+        "adskeeper.com",
+        "realsrv.com",
+        "tsyndicate.com",
+        "tsyndicate.net",
+        "adtng.com",
+        "wpadmngr.com"
+    )
+
+    private val BLOCKED_PATH_FRAGMENTS = listOf(
+        "/pagead/",
+        "/popunder",
+        "/adserver/",
+        "popads.js",
+        "/adframe",
+        "/vast.xml"
+    )
+
+    private val MEDIA_EXTENSIONS = listOf(
+        ".m3u8",
+        ".ts",
+        ".m4s",
+        ".mp4",
+        ".vtt",
+        ".srt",
+        ".aac",
+        ".key"
+    )
 
     fun isCineJoyHost(host: String?): Boolean {
         if (host.isNullOrBlank()) {
@@ -20,6 +122,21 @@ object AdBlockerFilter {
         return host == domain || host.endsWith(".$domain")
     }
 
+    private fun matchesBlockedDomain(host: String): Boolean {
+        var current = host
+        while (current.isNotEmpty()) {
+            if (BLOCKED_HOSTS.contains(current)) {
+                return true
+            }
+            val dotIdx = current.indexOf('.')
+            if (dotIdx < 0) {
+                break
+            }
+            current = current.substring(dotIdx + 1)
+        }
+        return false
+    }
+
     fun isAllowedServiceHost(host: String?): Boolean {
         if (host.isNullOrBlank()) {
             return false
@@ -28,9 +145,12 @@ object AdBlockerFilter {
         if (normalized.isEmpty() || isDisallowedMediaHost(normalized)) {
             return false
         }
+        if (hostMatchesDomain(normalized, "a.wing.st")) {
+            return false
+        }
         return normalized == "cinejoy.pk" ||
             normalized == "www.cinejoy.pk" ||
-            hostMatchesDomain(normalized, "wing.st") ||
+            ALLOWED_WING_HOSTS.contains(normalized) ||
             hostMatchesDomain(normalized, "themoviedb.org") ||
             hostMatchesDomain(normalized, "tmdb.org") ||
             hostMatchesDomain(normalized, "cloudflare.com") ||
@@ -46,6 +166,23 @@ object AdBlockerFilter {
             normalized == "cdn.discordapp.com" ||
             normalized == "api.introdb.app" ||
             normalized == "api.theintrodb.org"
+    }
+
+    fun isAllowedSubframeHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) {
+            return false
+        }
+        val normalized = host.trim().trimEnd('.').lowercase(Locale.US)
+        if (normalized.isEmpty() || isDisallowedMediaHost(normalized)) {
+            return false
+        }
+        return normalized == "cinejoy.pk" ||
+            normalized == "www.cinejoy.pk" ||
+            hostMatchesDomain(normalized, "challenges.cloudflare.com") ||
+            hostMatchesDomain(normalized, "cloudflarecaptcha.com") ||
+            hostMatchesDomain(normalized, "ddos-guard.net") ||
+            hostMatchesDomain(normalized, "hcaptcha.com") ||
+            hostMatchesDomain(normalized, "recaptcha.net")
     }
 
     private fun hasRawUserInfo(parsed: URI): Boolean {
@@ -217,6 +354,79 @@ object AdBlockerFilter {
         return bytes
     }
 
+    private fun isDisallowedIPv6Bytes(b: IntArray): Boolean {
+        if (b.size != 16) {
+            return true
+        }
+        if (b.all { it == 0 }) {
+            return true
+        }
+        val isLoopback = (0 until 15).all { b[it] == 0 } && b[15] == 1
+        if (isLoopback) {
+            return true
+        }
+        if ((b[0] and 0xFE) == 0xFC) {
+            return true
+        }
+        if (b[0] == 0xFE && (b[1] and 0xC0) == 0x80) {
+            return true
+        }
+        if (b[0] == 0xFE && (b[1] and 0xC0) == 0xC0) {
+            return true
+        }
+        if (b[0] == 0xFF) {
+            return true
+        }
+        if (b[0] == 0x01 && b[1] == 0x00 && (2 until 8).all { b[it] == 0 }) {
+            return true
+        }
+        if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) {
+            return true
+        }
+        if (b[0] == 0x20 && b[1] == 0x02) {
+            val sixToFourIp = ((b[2].toLong() and 0xFFL) shl 24) or
+                ((b[3].toLong() and 0xFFL) shl 16) or
+                ((b[4].toLong() and 0xFFL) shl 8) or
+                (b[5].toLong() and 0xFFL)
+            if (isDisallowedIPv4(sixToFourIp)) {
+                return true
+            }
+        }
+        val isV4Mapped = (0 until 10).all { b[it] == 0 } && b[10] == 0xFF && b[11] == 0xFF
+        val isV4Compat = (0 until 12).all { b[it] == 0 }
+        val isNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && (4 until 12).all { b[it] == 0 }
+        val isLocalNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 && (6 until 12).all { b[it] == 0 }
+        if (isV4Mapped || isV4Compat || isNat64 || isLocalNat64) {
+            val mappedIp = ((b[12].toLong() and 0xFFL) shl 24) or
+                ((b[13].toLong() and 0xFFL) shl 16) or
+                ((b[14].toLong() and 0xFFL) shl 8) or
+                (b[15].toLong() and 0xFFL)
+            return isDisallowedIPv4(mappedIp)
+        }
+        return false
+    }
+
+    fun isDisallowedIpBytes(bytes: ByteArray): Boolean {
+        return when (bytes.size) {
+            4 -> {
+                val ip = ((bytes[0].toLong() and 0xFFL) shl 24) or
+                    ((bytes[1].toLong() and 0xFFL) shl 16) or
+                    ((bytes[2].toLong() and 0xFFL) shl 8) or
+                    (bytes[3].toLong() and 0xFFL)
+                isDisallowedIPv4(ip)
+            }
+            16 -> {
+                val ints = IntArray(16) { idx -> bytes[idx].toInt() and 0xFF }
+                isDisallowedIPv6Bytes(ints)
+            }
+            else -> true
+        }
+    }
+
+    fun isAllowedResolvedAddresses(addresses: List<InetAddress>): Boolean {
+        return addresses.isNotEmpty() && addresses.all { addr -> !isDisallowedIpBytes(addr.address) }
+    }
+
     fun isDisallowedMediaHost(rawHost: String): Boolean {
         var host = rawHost.trim().lowercase(Locale.US)
         if (host.startsWith("[") && host.endsWith("]") && host.length >= 2) {
@@ -244,52 +454,7 @@ object AdBlockerFilter {
                 return true
             }
             val b = parseIPv6Bytes(host) ?: return true
-            if (b.all { it == 0 }) {
-                return true
-            }
-            val isLoopback = (0 until 15).all { b[it] == 0 } && b[15] == 1
-            if (isLoopback) {
-                return true
-            }
-            if ((b[0] and 0xFE) == 0xFC) {
-                return true
-            }
-            if (b[0] == 0xFE && (b[1] and 0xC0) == 0x80) {
-                return true
-            }
-            if (b[0] == 0xFE && (b[1] and 0xC0) == 0xC0) {
-                return true
-            }
-            if (b[0] == 0xFF) {
-                return true
-            }
-            if (b[0] == 0x01 && b[1] == 0x00 && (2 until 8).all { b[it] == 0 }) {
-                return true
-            }
-            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8) {
-                return true
-            }
-            if (b[0] == 0x20 && b[1] == 0x02) {
-                val sixToFourIp = ((b[2].toLong() and 0xFFL) shl 24) or
-                    ((b[3].toLong() and 0xFFL) shl 16) or
-                    ((b[4].toLong() and 0xFFL) shl 8) or
-                    (b[5].toLong() and 0xFFL)
-                if (isDisallowedIPv4(sixToFourIp)) {
-                    return true
-                }
-            }
-            val isV4Mapped = (0 until 10).all { b[it] == 0 } && b[10] == 0xFF && b[11] == 0xFF
-            val isV4Compat = (0 until 12).all { b[it] == 0 }
-            val isNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && (4 until 12).all { b[it] == 0 }
-            val isLocalNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01 && (6 until 12).all { b[it] == 0 }
-            if (isV4Mapped || isV4Compat || isNat64 || isLocalNat64) {
-                val mappedIp = ((b[12].toLong() and 0xFFL) shl 24) or
-                    ((b[13].toLong() and 0xFFL) shl 16) or
-                    ((b[14].toLong() and 0xFFL) shl 8) or
-                    (b[15].toLong() and 0xFFL)
-                return isDisallowedIPv4(mappedIp)
-            }
-            return false
+            return isDisallowedIPv6Bytes(b)
         }
         return false
     }
@@ -355,6 +520,9 @@ object AdBlockerFilter {
         if (hasRawUserInfo(parsed)) {
             return false
         }
+        if (parsed.port != -1 && parsed.port != 443) {
+            return false
+        }
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
         val host = parsed.host ?: return false
         if (scheme != "https" || host.isBlank() || isDisallowedMediaHost(host) || isBlockedUrl(trimmed)) {
@@ -363,12 +531,15 @@ object AdBlockerFilter {
         if (isMainFrame) {
             return isAllowedServiceHost(host)
         }
-        return true
+        return isAllowedSubframeHost(host)
     }
 
     fun isAllowedMediaUrl(rawUrl: String?): Boolean {
         val parsed = parseJavaUri(rawUrl) ?: return false
         if (hasRawUserInfo(parsed)) {
+            return false
+        }
+        if (parsed.port != -1 && parsed.port != 443) {
             return false
         }
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
@@ -379,12 +550,57 @@ object AdBlockerFilter {
         return host.isNotBlank() && !isDisallowedMediaHost(host) && !isBlockedUrl(rawUrl)
     }
 
+    fun isSubframeDocumentRequest(isForMainFrame: Boolean, headers: Map<String, String>?): Boolean {
+        if (isForMainFrame || headers.isNullOrEmpty()) {
+            return false
+        }
+        var dest = ""
+        var mode = ""
+        for ((k, v) in headers) {
+            if (k.equals("Sec-Fetch-Dest", ignoreCase = true)) {
+                dest = v.trim().lowercase(Locale.US)
+            } else if (k.equals("Sec-Fetch-Mode", ignoreCase = true)) {
+                mode = v.trim().lowercase(Locale.US)
+            }
+        }
+        if (dest == "iframe" || dest == "frame" || dest == "fencedframe") {
+            return true
+        }
+        return mode == "navigate"
+    }
+
     fun isBlockedUrl(rawUrl: String?): Boolean {
+        val parsed = parseJavaUri(rawUrl) ?: return false
+        val host = parsed.host?.trim()?.trimEnd('.')?.lowercase(Locale.US) ?: return false
+        if (host.isEmpty()) {
+            return false
+        }
+        if (hostMatchesDomain(host, "a.wing.st")) {
+            return true
+        }
+        if (isAllowedServiceHost(host)) {
+            return false
+        }
+        if (matchesBlockedDomain(host)) {
+            return true
+        }
+        val path = (parsed.rawPath ?: parsed.path ?: "").lowercase(Locale.US)
+        for (ext in MEDIA_EXTENSIONS) {
+            if (path.endsWith(ext)) {
+                return false
+            }
+        }
+        val fullTarget = rawUrl!!.trim().lowercase(Locale.US)
+        for (fragment in BLOCKED_PATH_FRAGMENTS) {
+            if (fullTarget.contains(fragment)) {
+                return true
+            }
+        }
         return false
     }
 
     fun isBlocked(uri: Uri?): Boolean {
-        return false
+        return isBlockedUrl(uri?.toString())
     }
 
     private fun parseJavaUri(rawUrl: String?): URI? {

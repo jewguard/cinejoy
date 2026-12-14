@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.text.TextUtils
@@ -26,6 +28,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -51,9 +54,12 @@ class CineJoyWebChromeClient(
     private data class PopupRecord(
         val dialog: Dialog,
         val webView: WebView,
-        val hostLabel: TextView
+        val hostLabel: TextView,
+        var isShown: Boolean = false,
+        var pendingTimeout: Runnable? = null
     )
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val activePopups = mutableListOf<PopupRecord>()
     private var lastPopupCreatedAtMs = 0L
     private var customView: View? = null
@@ -316,7 +322,7 @@ class CineJoyWebChromeClient(
         try {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(popupWebView, true)
+            cm.setAcceptThirdPartyCookies(popupWebView, false)
         } catch (_: Throwable) {
         }
 
@@ -376,17 +382,50 @@ class CineJoyWebChromeClient(
         }
 
         popupWebView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                popup: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url
+                if (uri != null) {
+                    if (AdBlockerFilter.isBlocked(uri)) {
+                        if (request.isForMainFrame) {
+                            mainHandler.post { closePopupRecord(record) }
+                        }
+                        return AdBlockerFilter.createEmptyResponse()
+                    }
+                    if (AdBlockerFilter.isSubframeDocumentRequest(request.isForMainFrame, request.requestHeaders) &&
+                        !AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame = false)
+                    ) {
+                        return AdBlockerFilter.createEmptyResponse()
+                    }
+                    val uriStr = uri.toString()
+                    if (request.isForMainFrame && uriStr != "about:blank" &&
+                        !AdBlockerFilter.isAllowedNavigationUrl(uriStr, isMainFrame = true)
+                    ) {
+                        mainHandler.post { closePopupRecord(record) }
+                        return AdBlockerFilter.createEmptyResponse()
+                    }
+                }
+                return super.shouldInterceptRequest(popup, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 popup: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
                 val uri = request?.url ?: return true
+                val urlStr = uri.toString()
                 val isMain = request.isForMainFrame
-                if (!AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame = isMain)) {
+                if (!AdBlockerFilter.isAllowedNavigationUrl(urlStr, isMainFrame = isMain)) {
                     if (isMain) {
+                        popup?.stopLoading()
                         closePopupRecord(record)
                     }
                     return true
+                }
+                if (isMain && urlStr != "about:blank") {
+                    showPopupIfPending(record, urlStr)
                 }
                 return false
             }
@@ -397,14 +436,26 @@ class CineJoyWebChromeClient(
                     return true
                 }
                 if (!AdBlockerFilter.isAllowedNavigationUrl(url, isMainFrame = true)) {
+                    popup?.stopLoading()
                     closePopupRecord(record)
                     return true
+                }
+                if (url != "about:blank") {
+                    showPopupIfPending(record, url)
                 }
                 return false
             }
 
             override fun onPageStarted(popup: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(popup, url, favicon)
+                if (!url.isNullOrBlank() && url != "about:blank") {
+                    if (!AdBlockerFilter.isAllowedNavigationUrl(url, isMainFrame = true)) {
+                        popup?.stopLoading()
+                        closePopupRecord(record)
+                        return
+                    }
+                    showPopupIfPending(record, url)
+                }
                 hostLabel.text = extractDisplayHost(url)
             }
 
@@ -494,11 +545,20 @@ class CineJoyWebChromeClient(
 
         lastPopupCreatedAtMs = nowElapsed
         activePopups.add(record)
-        try {
-            dialog.show()
-        } catch (_: Throwable) {
-            closePopupRecord(record)
-            return false
+        if (!hitUrl.isNullOrBlank() && hitUrl != "about:blank" &&
+            AdBlockerFilter.isAllowedNavigationUrl(hitUrl, isMainFrame = true)
+        ) {
+            if (!showPopupIfPending(record, hitUrl)) {
+                return false
+            }
+        } else {
+            val timeoutTask = Runnable {
+                if (!record.isShown && activePopups.contains(record)) {
+                    closePopupRecord(record)
+                }
+            }
+            record.pendingTimeout = timeoutTask
+            mainHandler.postDelayed(timeoutTask, 5_000L)
         }
 
         transport.webView = popupWebView
@@ -506,7 +566,35 @@ class CineJoyWebChromeClient(
         return true
     }
 
+    private fun showPopupIfPending(record: PopupRecord, url: String): Boolean {
+        if (!activePopups.contains(record)) {
+            return false
+        }
+        record.pendingTimeout?.let { mainHandler.removeCallbacks(it) }
+        record.pendingTimeout = null
+        record.hostLabel.text = extractDisplayHost(url)
+        if (record.isShown) {
+            return true
+        }
+        val hostActivity = context as? Activity
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
+            closePopupRecord(record)
+            return false
+        }
+        return try {
+            record.isShown = true
+            record.dialog.show()
+            true
+        } catch (_: Throwable) {
+            record.isShown = false
+            closePopupRecord(record)
+            false
+        }
+    }
+
     private fun closePopupRecord(record: PopupRecord) {
+        record.pendingTimeout?.let { mainHandler.removeCallbacks(it) }
+        record.pendingTimeout = null
         try {
             if (record.dialog.isShowing) {
                 record.dialog.dismiss()
@@ -517,6 +605,8 @@ class CineJoyWebChromeClient(
     }
 
     private fun removeAndDestroyPopupRecord(record: PopupRecord) {
+        record.pendingTimeout?.let { mainHandler.removeCallbacks(it) }
+        record.pendingTimeout = null
         if (!activePopups.remove(record)) {
             return
         }

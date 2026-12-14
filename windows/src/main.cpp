@@ -8,6 +8,7 @@
 #include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <wrl.h>
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
@@ -37,6 +38,8 @@ constexpr UINT WM_APP_UPDATE_READY = WM_APP + 1;
 constexpr UINT WM_APP_APPLY_UPDATE_RESTART = WM_APP + 2;
 constexpr UINT WM_APP_MANUAL_CHECK_DONE = WM_APP + 3;
 constexpr UINT WM_APP_RECREATE_WEBVIEW = WM_APP + 4;
+constexpr UINT WM_APP_CONFIRM_APPLY_UPDATE = WM_APP + 5;
+constexpr UINT WM_APP_CONFIRM_AUTO_UPDATE = WM_APP + 6;
 constexpr UINT_PTR kErrorRetryTimerId = 101;
 constexpr UINT_PTR kUpdateInitialTimerId = 102;
 constexpr UINT_PTR kUpdatePeriodicTimerId = 103;
@@ -200,6 +203,7 @@ struct PopupWindowState {
     ComPtr<ICoreWebView2> webview;
     EventRegistrationToken navStartingToken{};
     EventRegistrationToken frameNavStartingToken{};
+    EventRegistrationToken webResourceRequestedToken{};
     EventRegistrationToken permissionRequestedToken{};
     EventRegistrationToken scriptDialogToken{};
     EventRegistrationToken navCompletedToken{};
@@ -242,6 +246,7 @@ struct AppState {
     ComPtr<ICoreWebView2> webview;
     EventRegistrationToken navStartingToken{};
     EventRegistrationToken frameNavStartingToken{};
+    EventRegistrationToken webResourceRequestedToken{};
     EventRegistrationToken permissionRequestedToken{};
     EventRegistrationToken scriptDialogToken{};
     EventRegistrationToken fullScreenToken{};
@@ -250,6 +255,15 @@ struct AppState {
     EventRegistrationToken webMessageToken{};
     EventRegistrationToken processFailedToken{};
     EventRegistrationToken accelKeyToken{};
+    EventRegistrationToken sourceChangedToken{};
+    EventRegistrationToken domContentLoadedToken{};
+    std::string currentBridgeToken;
+    std::string currentMainFrameSource;
+    uint64_t lastNativeUserInputTickMs = 0;
+    bool isConfirmDialogOpen = false;
+    cinejoy::updater::UpdateSource lastUpdateSource = cinejoy::updater::UpdateSource::None;
+    std::string lastLatestVersion;
+    uint64_t lastUpdateCheckedAtMs = 0ULL;
     std::mutex updateMutex;
     std::optional<cinejoy::win_updater::StagedUpdate> stagedUpdate;
     std::string dismissedBannerVersion;
@@ -693,9 +707,15 @@ void syncNativeAutoUpdateStateToWeb() {
         return;
     }
     bool autoEnabled = true;
+    cinejoy::updater::UpdateSource src = cinejoy::updater::UpdateSource::None;
+    std::string latestVer;
+    uint64_t checkedMs = 0ULL;
     {
         std::lock_guard<std::mutex> lock(gState->updateMutex);
         autoEnabled = gState->autoUpdateEnabled;
+        src = gState->lastUpdateSource;
+        latestVer = gState->lastLatestVersion;
+        checkedMs = gState->lastUpdateCheckedAtMs;
     }
     LPWSTR rawSrc = nullptr;
     if (FAILED(gState->webview->get_Source(&rawSrc)) || rawSrc == nullptr) {
@@ -710,6 +730,17 @@ void syncNativeAutoUpdateStateToWeb() {
         ? L"if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(true); }"
         : L"if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(false); }";
     gState->webview->ExecuteScript(script, nullptr);
+    std::string stateJson = cinejoy::updater::buildSyncUpdateStateJson(
+        autoEnabled,
+        CINEJOY_VERSION,
+        latestVer,
+        src,
+        checkedMs
+    );
+    std::wstring stateScript = L"if (window.__cinejoySyncUpdateState) { window.__cinejoySyncUpdateState(";
+    stateScript += cinejoy::win_updater::utf8ToWide(stateJson);
+    stateScript += L"); }";
+    gState->webview->ExecuteScript(stateScript.c_str(), nullptr);
 }
 
 bool isCurrentWebViewCineJoyOrigin() {
@@ -733,6 +764,96 @@ void pushManualUpdateCheckResult(const std::string& resultJson) {
     script += cinejoy::win_updater::utf8ToWide(resultJson);
     script += L"); }";
     gState->webview->ExecuteScript(script.c_str(), nullptr);
+}
+
+std::string generateBridgeTokenHex() {
+    unsigned char bytes[32] = {};
+    if (BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(sizeof(bytes)), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        return {};
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for (unsigned char b : bytes) {
+        out.push_back(kHex[(b >> 4) & 0x0F]);
+        out.push_back(kHex[b & 0x0F]);
+    }
+    return out;
+}
+
+void pushBridgeTokenToWeb() {
+    if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load()) {
+        return;
+    }
+    if (gState->currentBridgeToken.size() != 64 || !isCurrentWebViewCineJoyOrigin()) {
+        return;
+    }
+    std::wstring script = L"if (window.__cinejoySetBridgeToken) { window.__cinejoySetBridgeToken(\"";
+    script += cinejoy::win_updater::utf8ToWide(gState->currentBridgeToken);
+    script += L"\"); }";
+    gState->webview->ExecuteScript(script.c_str(), nullptr);
+}
+
+void resetWebApplyState() {
+    if (!gState || !gState->webview || gState->updateCancel.shuttingDown.load() || !isCurrentWebViewCineJoyOrigin()) {
+        return;
+    }
+    gState->webview->ExecuteScript(
+        L"if (window.__cinejoyResetApplyState) { window.__cinejoyResetApplyState(); }",
+        nullptr
+    );
+}
+
+bool hasRecentNativeUserInput(HWND hwnd) {
+    if (!gState) {
+        return false;
+    }
+    uint64_t nowMs = GetTickCount64();
+    if (cinejoy::updater::BridgeAuthValidator::isRecentUserGesture(gState->lastNativeUserInputTickMs, nowMs)) {
+        return true;
+    }
+    if (!hwnd || !IsWindow(hwnd) || GetForegroundWindow() != hwnd) {
+        return false;
+    }
+    LASTINPUTINFO lii{};
+    lii.cbSize = sizeof(lii);
+    if (!GetLastInputInfo(&lii)) {
+        return false;
+    }
+    DWORD elapsedMs = GetTickCount() - lii.dwTime;
+    return elapsedMs <= 2500u;
+}
+
+void executeConfirmedApplyUpdate(HWND hwnd) {
+    if (!gState) {
+        return;
+    }
+    bool postRestart = false;
+    bool isDownloadMode = false;
+    std::wstring releaseUrl;
+    {
+        std::lock_guard<std::mutex> lock(gState->updateMutex);
+        if (!gState->isRestartingForUpdate && gState->stagedUpdate.has_value()) {
+            releaseUrl = gState->stagedUpdate->releaseUrl;
+            if (gState->stagedUpdate->canApplyInPlace) {
+                if (!gState->launchedUpdater &&
+                    !gState->stagedUpdate->stagedExePath.empty() &&
+                    !gState->stagedUpdate->expectedSha256.empty()) {
+                    gState->isRestartingForUpdate = true;
+                    postRestart = true;
+                }
+            } else {
+                isDownloadMode = true;
+            }
+        }
+    }
+    if (postRestart && hwnd && IsWindow(hwnd)) {
+        updateWindowTitle();
+        PostMessageW(hwnd, WM_APP_APPLY_UPDATE_RESTART, 0, 0);
+    } else if (isDownloadMode && !releaseUrl.empty() &&
+               cinejoy::updater::isAllowedReleasePageUrl(cinejoy::win_updater::wideToUtf8(releaseUrl))) {
+        ShellExecuteW(hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
 }
 
 void pushUpdateBannerIfReady() {
@@ -780,12 +901,22 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     if (rawJson.size() > 8192u) {
         return;
     }
-    if (!cinejoy::adblock::isCineJoyHttpsUrl(senderUrlUtf8)) {
-        return;
-    }
 
     auto parsedOpt = cinejoy::updater::parseJson(rawJson);
     if (!parsedOpt || !parsedOpt->isObject()) {
+        return;
+    }
+    const auto* tokenField = parsedOpt->getField("token");
+    auto providedToken = tokenField ? tokenField->asString() : std::nullopt;
+    std::string topSource = gState->currentMainFrameSource;
+    if (topSource.empty()) {
+        topSource = senderUrlUtf8;
+    }
+    if (!cinejoy::updater::BridgeAuthValidator::validateBridgeMessage(
+            providedToken ? std::string_view(*providedToken) : std::string_view{},
+            gState->currentBridgeToken,
+            topSource,
+            senderUrlUtf8)) {
         return;
     }
     const auto* typeField = parsedOpt->getField("type");
@@ -805,32 +936,20 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     } else if (*msgType == "checkForUpdatesNow") {
         triggerManualUpdateCheck(gState->hwnd);
     } else if (*msgType == "applyUpdateNow") {
-        bool postRestart = false;
-        bool isDownloadMode = false;
-        std::wstring releaseUrl;
+        if (!hasRecentNativeUserInput(gState->hwnd)) {
+            resetWebApplyState();
+            return;
+        }
+        bool busy = false;
         {
             std::lock_guard<std::mutex> lock(gState->updateMutex);
-            if (!gState->isRestartingForUpdate && gState->stagedUpdate.has_value()) {
-                releaseUrl = gState->stagedUpdate->releaseUrl;
-                if (gState->stagedUpdate->canApplyInPlace) {
-                    if (!gState->launchedUpdater &&
-                        !gState->stagedUpdate->stagedExePath.empty() &&
-                        !gState->stagedUpdate->expectedSha256.empty()) {
-                        gState->isRestartingForUpdate = true;
-                        postRestart = true;
-                    }
-                } else {
-                    isDownloadMode = true;
-                }
-            }
+            busy = gState->isConfirmDialogOpen || gState->isRestartingForUpdate;
         }
-        if (postRestart && gState->hwnd && IsWindow(gState->hwnd)) {
-            updateWindowTitle();
-            PostMessageW(gState->hwnd, WM_APP_APPLY_UPDATE_RESTART, 0, 0);
-        } else if (isDownloadMode && !releaseUrl.empty() &&
-                   cinejoy::updater::isAllowedReleasePageUrl(cinejoy::win_updater::wideToUtf8(releaseUrl))) {
-            ShellExecuteW(gState->hwnd, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (busy || !gState->hwnd || !IsWindow(gState->hwnd)) {
+            resetWebApplyState();
+            return;
         }
+        PostMessageW(gState->hwnd, WM_APP_CONFIRM_APPLY_UPDATE, 0, 0);
     } else if (*msgType == "dismissUpdateBanner") {
         std::string dismissedDownloadVer;
         {
@@ -855,33 +974,23 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     } else if (*msgType == "setAutoUpdateEnabled") {
         const auto* enabledField = parsedOpt->getField("enabled");
         auto enabledVal = enabledField ? enabledField->asBool() : std::nullopt;
-        if (enabledVal.has_value()) {
-            bool enabled = *enabledVal;
-            {
-                std::lock_guard<std::mutex> lock(gState->updateMutex);
-                gState->autoUpdateEnabled = enabled;
-                if (!enabled) {
-                    gState->deferredApplyArmed = false;
-                }
-            }
-            cinejoy::win_updater::writeAutoUpdateEnabled(
-                cinejoy::win_updater::getUpdatesRootDir(),
-                enabled
-            );
-            updateWindowTitle();
-            if (enabled) {
-                bool hasStaged = false;
-                {
-                    std::lock_guard<std::mutex> lock(gState->updateMutex);
-                    hasStaged = gState->stagedUpdate.has_value();
-                }
-                if (hasStaged) {
-                    pushUpdateBannerIfReady();
-                } else if (gState->hwnd && IsWindow(gState->hwnd)) {
-                    triggerBackgroundUpdateCheck(gState->hwnd);
-                }
-            }
+        if (!enabledVal.has_value()) {
+            return;
         }
+        if (!hasRecentNativeUserInput(gState->hwnd)) {
+            syncNativeAutoUpdateStateToWeb();
+            return;
+        }
+        bool busy = false;
+        {
+            std::lock_guard<std::mutex> lock(gState->updateMutex);
+            busy = gState->isConfirmDialogOpen;
+        }
+        if (busy || !gState->hwnd || !IsWindow(gState->hwnd)) {
+            syncNativeAutoUpdateStateToWeb();
+            return;
+        }
+        PostMessageW(gState->hwnd, WM_APP_CONFIRM_AUTO_UPDATE, *enabledVal ? 1 : 0, 0);
     } else if (*msgType == "toggleFullscreen") {
         setBorderlessFullscreen(gState->hwnd, !gState->isBorderlessFullscreen);
     }
@@ -925,6 +1034,7 @@ void teardownMainWebView() {
     if (gState->webview) {
         gState->webview->remove_NavigationStarting(gState->navStartingToken);
         gState->webview->remove_FrameNavigationStarting(gState->frameNavStartingToken);
+        gState->webview->remove_WebResourceRequested(gState->webResourceRequestedToken);
         gState->webview->remove_PermissionRequested(gState->permissionRequestedToken);
         gState->webview->remove_ScriptDialogOpening(gState->scriptDialogToken);
         gState->webview->remove_ContainsFullScreenElementChanged(gState->fullScreenToken);
@@ -932,8 +1042,17 @@ void teardownMainWebView() {
         gState->webview->remove_NavigationCompleted(gState->navCompletedToken);
         gState->webview->remove_WebMessageReceived(gState->webMessageToken);
         gState->webview->remove_ProcessFailed(gState->processFailedToken);
+        gState->webview->remove_SourceChanged(gState->sourceChangedToken);
+#ifdef __ICoreWebView2_2_INTERFACE_DEFINED__
+        ComPtr<ICoreWebView2_2> webview2;
+        if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&webview2))) && webview2) {
+            webview2->remove_DOMContentLoaded(gState->domContentLoadedToken);
+        }
+#endif
         gState->webview.Reset();
     }
+    gState->currentBridgeToken.clear();
+    gState->currentMainFrameSource.clear();
     if (gState->controller) {
         gState->controller->remove_AcceleratorKeyPressed(gState->accelKeyToken);
         gState->controller->Close();
@@ -1116,6 +1235,7 @@ LRESULT CALLBACK popupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 if (popup->webview) {
                     popup->webview->remove_NavigationStarting(popup->navStartingToken);
                     popup->webview->remove_FrameNavigationStarting(popup->frameNavStartingToken);
+                    popup->webview->remove_WebResourceRequested(popup->webResourceRequestedToken);
                     popup->webview->remove_PermissionRequested(popup->permissionRequestedToken);
                     popup->webview->remove_ScriptDialogOpening(popup->scriptDialogToken);
                     popup->webview->remove_NavigationCompleted(popup->navCompletedToken);
@@ -1271,10 +1391,12 @@ std::wstring extractDialogHostTitle(LPCWSTR rawUri) {
 
 void attachAdblockAndNavPolicies(
     HWND hostHwnd,
+    ICoreWebView2Environment* env,
     ICoreWebView2* wv,
     bool isPopup,
     EventRegistrationToken& outNavToken,
     EventRegistrationToken& outFrameNavToken,
+    EventRegistrationToken& outWebResourceToken,
     EventRegistrationToken& outPermissionToken,
     EventRegistrationToken& outScriptDialogToken,
     EventRegistrationToken* outNewWindowToken = nullptr
@@ -1310,6 +1432,77 @@ void attachAdblockAndNavPolicies(
 #endif
     }
 
+#ifdef __ICoreWebView2_13_INTERFACE_DEFINED__
+    ComPtr<ICoreWebView2_13> wv13;
+    if (SUCCEEDED(wv->QueryInterface(IID_PPV_ARGS(&wv13))) && wv13) {
+        ComPtr<ICoreWebView2Profile> profile;
+        if (SUCCEEDED(wv13->get_Profile(&profile)) && profile) {
+#ifdef __ICoreWebView2Profile3_INTERFACE_DEFINED__
+            ComPtr<ICoreWebView2Profile3> profile3;
+            if (SUCCEEDED(profile.As(&profile3)) && profile3) {
+                profile3->put_PreferredTrackingPreventionLevel(COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED);
+            }
+#endif
+        }
+    }
+#endif
+
+    wv->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    ComPtr<ICoreWebView2Environment> envRef(env);
+    wv->add_WebResourceRequested(
+        Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [envRef](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                if (!args || !envRef) {
+                    return S_OK;
+                }
+                ComPtr<ICoreWebView2WebResourceRequest> req;
+                if (FAILED(args->get_Request(&req)) || !req) {
+                    return S_OK;
+                }
+                LPWSTR rawUri = nullptr;
+                if (FAILED(req->get_Uri(&rawUri)) || rawUri == nullptr) {
+                    return S_OK;
+                }
+                std::string uriUtf8 = cinejoy::win_updater::wideToUtf8(rawUri);
+                CoTaskMemFree(rawUri);
+
+                bool shouldBlock = cinejoy::adblock::isBlockedUrl(uriUtf8);
+                if (!shouldBlock) {
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    if (SUCCEEDED(args->get_ResourceContext(&ctx)) && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
+                        ComPtr<ICoreWebView2HttpRequestHeaders> hdrs;
+                        if (SUCCEEDED(req->get_Headers(&hdrs)) && hdrs) {
+                            LPWSTR rawDest = nullptr;
+                            if (SUCCEEDED(hdrs->GetHeader(L"Sec-Fetch-Dest", &rawDest)) && rawDest != nullptr) {
+                                std::string dest = cinejoy::adblock::toLowerAscii(cinejoy::win_updater::wideToUtf8(rawDest));
+                                CoTaskMemFree(rawDest);
+                                if ((dest == "iframe" || dest == "frame" || dest == "fencedframe") &&
+                                    !cinejoy::adblock::isAllowedNavigationUrl(uriUtf8, false)) {
+                                    shouldBlock = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (shouldBlock) {
+                    ComPtr<IStream> emptyStream;
+                    emptyStream.Attach(SHCreateMemStream(nullptr, 0));
+                    ComPtr<ICoreWebView2WebResourceResponse> resp;
+                    if (SUCCEEDED(envRef->CreateWebResourceResponse(
+                            emptyStream.Get(),
+                            200,
+                            L"OK",
+                            L"Content-Type: text/plain; charset=utf-8",
+                            &resp)) && resp) {
+                        args->put_Response(resp.Get());
+                    }
+                }
+                return S_OK;
+            }
+        ).Get(),
+        &outWebResourceToken
+    );
+
     wv->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>(
             [isPopup](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
@@ -1324,6 +1517,12 @@ void attachAdblockAndNavPolicies(
                     args->put_Cancel(TRUE);
                 } else if (!isPopup) {
                     cancelBlankWatchdog();
+                    if (gState) {
+                        gState->currentMainFrameSource = uriUtf8;
+                        gState->currentBridgeToken = cinejoy::adblock::isCineJoyHttpsUrl(uriUtf8)
+                            ? generateBridgeTokenHex()
+                            : std::string{};
+                    }
                 }
                 return S_OK;
             }
@@ -1554,10 +1753,12 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
                 ctrl->put_Bounds(rc);
                 attachAdblockAndNavPolicies(
                     popupHwnd,
+                    gState->env.Get(),
                     livePopup->webview.Get(),
                     true,
                     livePopup->navStartingToken,
                     livePopup->frameNavStartingToken,
+                    livePopup->webResourceRequestedToken,
                     livePopup->permissionRequestedToken,
                     livePopup->scriptDialogToken,
                     &livePopup->newWindowToken
@@ -1705,10 +1906,12 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                 controller->put_IsVisible(!gState->isWindowMinimized ? TRUE : FALSE);
                 attachAdblockAndNavPolicies(
                     hwnd,
+                    gState->env.Get(),
                     gState->webview.Get(),
                     false,
                     gState->navStartingToken,
                     gState->frameNavStartingToken,
+                    gState->webResourceRequestedToken,
                     gState->permissionRequestedToken,
                     gState->scriptDialogToken
                 );
@@ -1760,11 +1963,21 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                                 navUrl = rawSrc;
                                 CoTaskMemFree(rawSrc);
                             }
+                            std::string navUrlUtf8 = cinejoy::win_updater::wideToUtf8(navUrl);
+                            if (gState) {
+                                gState->currentMainFrameSource = navUrlUtf8;
+                            }
                             if (isSuccess) {
-                                if (!cinejoy::adblock::isCineJoyHttpsUrl(cinejoy::win_updater::wideToUtf8(navUrl))) {
+                                if (!cinejoy::adblock::isCineJoyHttpsUrl(navUrlUtf8)) {
+                                    if (gState) {
+                                        gState->currentBridgeToken.clear();
+                                    }
                                     dismissSplash();
+                                } else if (gState && gState->currentBridgeToken.empty()) {
+                                    gState->currentBridgeToken = generateBridgeTokenHex();
                                 }
                                 hideErrorOverlay();
+                                pushBridgeTokenToWeb();
                                 syncNativeAutoUpdateStateToWeb();
                                 pushUpdateBannerIfReady();
                                 scheduleBlankWatchdog(hwnd, navUrl);
@@ -1787,6 +2000,49 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                     ).Get(),
                     &gState->navCompletedToken
                 );
+
+                gState->webview->add_SourceChanged(
+                    Callback<ICoreWebView2SourceChangedEventHandler>(
+                        [](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
+                            if (!gState || !sender) return S_OK;
+                            LPWSTR rawSrc = nullptr;
+                            if (SUCCEEDED(sender->get_Source(&rawSrc)) && rawSrc != nullptr) {
+                                gState->currentMainFrameSource = cinejoy::win_updater::wideToUtf8(rawSrc);
+                                CoTaskMemFree(rawSrc);
+                            }
+                            pushBridgeTokenToWeb();
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->sourceChangedToken
+                );
+
+#ifdef __ICoreWebView2_2_INTERFACE_DEFINED__
+                {
+                    ComPtr<ICoreWebView2_2> webview2;
+                    if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&webview2))) && webview2) {
+                        webview2->add_DOMContentLoaded(
+                            Callback<ICoreWebView2DOMContentLoadedEventHandler>(
+                                [](ICoreWebView2* sender, ICoreWebView2DOMContentLoadedEventArgs*) -> HRESULT {
+                                    if (!gState || !sender) return S_OK;
+                                    LPWSTR rawSrc = nullptr;
+                                    if (SUCCEEDED(sender->get_Source(&rawSrc)) && rawSrc != nullptr) {
+                                        std::string srcUtf8 = cinejoy::win_updater::wideToUtf8(rawSrc);
+                                        CoTaskMemFree(rawSrc);
+                                        gState->currentMainFrameSource = srcUtf8;
+                                        if (cinejoy::adblock::isCineJoyHttpsUrl(srcUtf8) && gState->currentBridgeToken.empty()) {
+                                            gState->currentBridgeToken = generateBridgeTokenHex();
+                                        }
+                                    }
+                                    pushBridgeTokenToWeb();
+                                    return S_OK;
+                                }
+                            ).Get(),
+                            &gState->domContentLoadedToken
+                        );
+                    }
+                }
+#endif
 
                 gState->webview->add_WebMessageReceived(
                     Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -1832,6 +2088,7 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                             if ((kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN ||
                                  kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) &&
                                 gState) {
+                                gState->lastNativeUserInputTickMs = GetTickCount64();
                                 if (vkey == VK_F11 && !keyStatus.WasKeyDown) {
                                     setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
                                     args->put_Handled(TRUE);
@@ -2072,6 +2329,13 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
             stateRef->updateWorkerRunning = false;
 
             if (!stateRef->updateCancel.shuttingDown.load()) {
+                stateRef->lastUpdateSource = outcome.source;
+                if (!outcome.latestVersion.empty()) {
+                    stateRef->lastLatestVersion = outcome.latestVersion;
+                }
+                if (outcome.lastCheckedAtMs > 0ULL) {
+                    stateRef->lastUpdateCheckedAtMs = outcome.lastCheckedAtMs;
+                }
                 if (outcome.status == cinejoy::updater::UpdateCheckStatus::Available) {
                     if (outcome.staged.has_value()) {
                         stateRef->stagedUpdate = std::move(*outcome.staged);
@@ -2088,13 +2352,24 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
                             manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
                                 cinejoy::updater::UpdateCheckStatus::Available,
                                 outcome.message.empty() ? "Update available." : outcome.message,
-                                stateRef->stagedUpdate->bannerJson
+                                stateRef->stagedUpdate->bannerJson,
+                                0u,
+                                outcome.source,
+                                CINEJOY_VERSION,
+                                stateRef->stagedUpdate->version,
+                                outcome.lastCheckedAtMs
                             );
                         }
                     } else if (wantManual) {
                         manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
                             cinejoy::updater::UpdateCheckStatus::Error,
-                            "Unable to read update information."
+                            "Unable to read update information.",
+                            {},
+                            0u,
+                            outcome.source,
+                            CINEJOY_VERSION,
+                            stateRef->lastLatestVersion,
+                            outcome.lastCheckedAtMs
                         );
                     }
                 } else if (wantManual) {
@@ -2109,12 +2384,23 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
                         manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
                             cinejoy::updater::UpdateCheckStatus::Available,
                             "Update available.",
-                            stateRef->stagedUpdate->bannerJson
+                            stateRef->stagedUpdate->bannerJson,
+                            0u,
+                            outcome.source,
+                            CINEJOY_VERSION,
+                            stateRef->stagedUpdate->version,
+                            outcome.lastCheckedAtMs
                         );
                     } else {
                         manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
                             outcome.status,
-                            outcome.message
+                            outcome.message,
+                            {},
+                            0u,
+                            outcome.source,
+                            CINEJOY_VERSION,
+                            stateRef->lastLatestVersion,
+                            outcome.lastCheckedAtMs
                         );
                     }
                 }
@@ -2122,9 +2408,7 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
         }
 
         if (!stateRef->updateCancel.shuttingDown.load() && IsWindow(hwnd)) {
-            if (postReady) {
-                PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
-            }
+            PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
             if (wantManual && !manualResultJson.empty()) {
                 auto* heapJson = new std::string(std::move(manualResultJson));
                 if (!PostMessageW(hwnd, WM_APP_MANUAL_CHECK_DONE, 0, reinterpret_cast<LPARAM>(heapJson))) {
@@ -2407,7 +2691,16 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             break;
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+            if (gState) {
+                gState->lastNativeUserInputTickMs = GetTickCount64();
+            }
+            break;
         case WM_KEYDOWN:
+            if (gState) {
+                gState->lastNativeUserInputTickMs = GetTickCount64();
+            }
             if (wParam == VK_F11 && gState && ((lParam & (1LL << 30)) == 0)) {
                 setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
                 return 0;
@@ -2427,11 +2720,107 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
             return 0;
+        case WM_APP_CONFIRM_APPLY_UPDATE: {
+            if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd)) {
+                return 0;
+            }
+            bool busy = false;
+            {
+                std::lock_guard<std::mutex> lock(gState->updateMutex);
+                busy = gState->isConfirmDialogOpen || gState->isRestartingForUpdate;
+                if (!busy) {
+                    gState->isConfirmDialogOpen = true;
+                }
+            }
+            if (busy) {
+                resetWebApplyState();
+                return 0;
+            }
+            int choice = MessageBoxW(
+                hwnd,
+                L"Restart CineJoy to install the available update?",
+                L"Install Update",
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
+            );
+            {
+                std::lock_guard<std::mutex> lock(gState->updateMutex);
+                gState->isConfirmDialogOpen = false;
+            }
+            if (choice == IDYES) {
+                executeConfirmedApplyUpdate(hwnd);
+            } else {
+                resetWebApplyState();
+            }
+            return 0;
+        }
+        case WM_APP_CONFIRM_AUTO_UPDATE: {
+            if (!gState || gState->updateCancel.shuttingDown.load() || !IsWindow(hwnd)) {
+                return 0;
+            }
+            bool busy = false;
+            {
+                std::lock_guard<std::mutex> lock(gState->updateMutex);
+                busy = gState->isConfirmDialogOpen;
+                if (!busy) {
+                    gState->isConfirmDialogOpen = true;
+                }
+            }
+            if (busy) {
+                syncNativeAutoUpdateStateToWeb();
+                return 0;
+            }
+            bool enabled = (wParam != 0);
+            int choice = MessageBoxW(
+                hwnd,
+                enabled
+                    ? L"Allow CineJoy to check for and download app updates automatically?"
+                    : L"Turn off automatic app update checks and downloads?",
+                enabled ? L"Enable Auto-Update?" : L"Disable Auto-Update?",
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
+            );
+            {
+                std::lock_guard<std::mutex> lock(gState->updateMutex);
+                gState->isConfirmDialogOpen = false;
+            }
+            if (choice == IDYES) {
+                bool hasBanner = false;
+                {
+                    std::lock_guard<std::mutex> lock(gState->updateMutex);
+                    gState->autoUpdateEnabled = enabled;
+                    if (!enabled) {
+                        gState->deferredApplyArmed = false;
+                    } else if (gState->stagedUpdate.has_value()) {
+                        hasBanner = true;
+                        if (gState->stagedUpdate->canApplyInPlace &&
+                            !gState->dismissedBannerVersion.empty()) {
+                            gState->deferredApplyArmed = true;
+                        }
+                    }
+                }
+                cinejoy::win_updater::writeAutoUpdateEnabled(
+                    cinejoy::win_updater::getUpdatesRootDir(),
+                    enabled
+                );
+                updateWindowTitle();
+                if (enabled) {
+                    if (hasBanner) {
+                        pushUpdateBannerIfReady();
+                    } else {
+                        triggerBackgroundUpdateCheck(hwnd);
+                    }
+                }
+            } else {
+                syncNativeAutoUpdateStateToWeb();
+            }
+            return 0;
+        }
         case WM_APP_UPDATE_READY:
+            syncNativeAutoUpdateStateToWeb();
             pushUpdateBannerIfReady();
             return 0;
         case WM_APP_MANUAL_CHECK_DONE: {
             std::unique_ptr<std::string> jsonPtr(reinterpret_cast<std::string*>(lParam));
+            syncNativeAutoUpdateStateToWeb();
             if (jsonPtr) {
                 pushManualUpdateCheckResult(*jsonPtr);
             }

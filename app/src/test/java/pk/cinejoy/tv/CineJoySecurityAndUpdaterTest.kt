@@ -1,6 +1,9 @@
 package pk.cinejoy.tv
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
+import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -10,7 +13,10 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.lang.reflect.Proxy
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.file.Files
+import java.security.MessageDigest
 
 class CineJoySecurityAndUpdaterTest {
 
@@ -28,9 +34,17 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(AdBlockerFilter.isAllowedServiceHost("check.ddos-guard.net"))
         assertTrue(AdBlockerFilter.isAllowedServiceHost("image.tmdb.org"))
 
-        assertTrue(AdBlockerFilter.isAllowedServiceHost("a.wing.st"))
+        assertFalse(AdBlockerFilter.isAllowedServiceHost("a.wing.st"))
+        assertFalse(AdBlockerFilter.isAllowedServiceHost("sub.a.wing.st"))
         assertFalse(AdBlockerFilter.isAllowedServiceHost(""))
-        assertFalse(AdBlockerFilter.isBlockedUrl("https://a.wing.st/script.js"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://a.wing.st/script.js"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://doubleclick.net/pixel"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://googlesyndication.com/pagead/js"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://popads.net/js/p.js"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://cdn.example.com/popunder/loader.js"))
+        assertFalse(AdBlockerFilter.isBlockedUrl("https://api2.wing.st/health"))
+        assertFalse(AdBlockerFilter.isBlockedUrl("https://subs2.wing.st/sub/1.vtt"))
+        assertFalse(AdBlockerFilter.isBlockedUrl("https://lightspeed.st/hls/x.m3u8"))
         assertFalse(AdBlockerFilter.isBlockedUrl("https://server2.wing.st/api/auth/login"))
         assertFalse(AdBlockerFilter.isBlockedUrl("https://challenges.cloudflare.com/turnstile/v0/api.js"))
         assertFalse(AdBlockerFilter.isBlockedUrl("https://cdn.stream.example/master.m3u8"))
@@ -53,8 +67,13 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://challenges.cloudflare.com/cdn-cgi/challenge", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://cinejoy.pk/", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://server2.wing.st/api/auth/login", isMainFrame = true))
+        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://a.wing.st/", isMainFrame = true))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://cdn.example/", isMainFrame = true))
-        assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://cdn.example/", isMainFrame = false))
+        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://cdn.example/", isMainFrame = false))
+        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://challenges.cloudflare.com:8443/turnstile", isMainFrame = false))
+        assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://challenges.cloudflare.com/turnstile", isMainFrame = false))
+        assertTrue(AdBlockerFilter.isAllowedNavigationUrl("https://check.ddos-guard.net/challenge", isMainFrame = false))
+        assertFalse(AdBlockerFilter.isAllowedMediaUrl("https://cdn.example.net:8443/video/index.m3u8"))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("http://cdn.example/frame", isMainFrame = false))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://127.0.0.1/", isMainFrame = false))
         assertFalse(AdBlockerFilter.isAllowedNavigationUrl("https://[::1]/", isMainFrame = false))
@@ -178,6 +197,98 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(GitHubUpdater.constantTimeEquals(hashA, "a".repeat(64)))
         assertFalse(GitHubUpdater.constantTimeEquals(hashA, hashB))
         assertFalse(GitHubUpdater.constantTimeEquals(hashA, "short"))
+
+        assertTrue(
+            GitHubUpdater.isAllowedDownloadUrlForSource(
+                "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-android.apk",
+                UpdateSource.GITEA
+            )
+        )
+        assertTrue(
+            GitHubUpdater.isAllowedDownloadUrlForSource(
+                "https://git.jewguard.dev/attachments/42",
+                UpdateSource.GITEA
+            )
+        )
+        assertFalse(
+            GitHubUpdater.isAllowedDownloadUrlForSource(
+                "https://github.com/jewguard/cinejoy/releases/download/v1.0.8/cinejoy-android.apk",
+                UpdateSource.GITEA
+            )
+        )
+        assertFalse(
+            GitHubUpdater.isAllowedDownloadUrlForSource(
+                "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-android.apk",
+                UpdateSource.GITHUB
+            )
+        )
+
+        val validPin = BuildConfig.EXPECTED_SIGNER_SHA256
+        val otherPin = "f".repeat(64)
+        assertTrue(
+            GitHubUpdater.verifySignerDigests(
+                installedDigests = listOf(validPin),
+                archiveDigests = listOf(validPin),
+                installedHasMultipleSigners = false,
+                archiveHasMultipleSigners = false,
+                expectedReleaseSha256 = validPin,
+                enforcePinnedSigner = true,
+                archiveSubjectDns = listOf("CN=CineJoy"),
+                rejectDebugSigner = true
+            )
+        )
+        assertFalse(
+            GitHubUpdater.verifySignerDigests(
+                installedDigests = listOf(otherPin),
+                archiveDigests = listOf(otherPin),
+                installedHasMultipleSigners = false,
+                archiveHasMultipleSigners = false,
+                expectedReleaseSha256 = validPin,
+                enforcePinnedSigner = true,
+                archiveSubjectDns = listOf("CN=CineJoy"),
+                rejectDebugSigner = true
+            )
+        )
+        assertFalse(
+            GitHubUpdater.verifySignerDigests(
+                installedDigests = listOf(validPin),
+                archiveDigests = listOf(otherPin),
+                installedHasMultipleSigners = false,
+                archiveHasMultipleSigners = false,
+                expectedReleaseSha256 = validPin,
+                enforcePinnedSigner = true,
+                archiveSubjectDns = listOf("CN=CineJoy"),
+                rejectDebugSigner = true
+            )
+        )
+        assertFalse(
+            GitHubUpdater.verifySignerDigests(
+                installedDigests = listOf(validPin),
+                archiveDigests = listOf(validPin),
+                installedHasMultipleSigners = false,
+                archiveHasMultipleSigners = true,
+                expectedReleaseSha256 = validPin,
+                enforcePinnedSigner = true,
+                archiveSubjectDns = listOf("CN=CineJoy"),
+                rejectDebugSigner = true
+            )
+        )
+        assertFalse(
+            GitHubUpdater.verifySignerDigests(
+                installedDigests = listOf(validPin),
+                archiveDigests = listOf(validPin),
+                installedHasMultipleSigners = false,
+                archiveHasMultipleSigners = false,
+                expectedReleaseSha256 = validPin,
+                enforcePinnedSigner = true,
+                archiveSubjectDns = listOf("CN=Android Debug,O=Android,C=US"),
+                rejectDebugSigner = true
+            )
+        )
+        assertTrue(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.8", "1.0.7"))
+        assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(10L, 10L, "1.0.8", "1.0.7"))
+        assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.7", "1.0.7"))
+        assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.6", "1.0.7"))
     }
 
     @Test
@@ -293,6 +404,46 @@ class CineJoySecurityAndUpdaterTest {
 
         manager.invalidate()
         assertFalse(manager.validateCall(t2, "https://www.cinejoy.pk/", isMainFrame = true))
+
+        assertTrue(manager.isRecentUserGesture(1000L, nowMs = 2000L))
+        assertFalse(manager.isRecentUserGesture(0L, nowMs = 2000L))
+        assertFalse(manager.isRecentUserGesture(1000L, nowMs = 4000L))
+
+        val blockedBytesList = listOf(
+            byteArrayOf(127, 0, 0, 1),
+            byteArrayOf(10, 0, 0, 1),
+            byteArrayOf(100, 64, 0, 1),
+            byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte()),
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            byteArrayOf(0xfe.toByte(), 0x80.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            byteArrayOf(0xfc.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+        )
+        for (ipBytes in blockedBytesList) {
+            assertTrue(AdBlockerFilter.isDisallowedIpBytes(ipBytes))
+            val addr = InetAddress.getByAddress("rebind.example", ipBytes)
+            assertFalse(AdBlockerFilter.isAllowedResolvedAddresses(listOf(addr)))
+            val validatingDns = CineJoyExoPlayerController.createValidatingDns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> = listOf(addr)
+            })
+            var threwUnknownHost = false
+            try {
+                validatingDns.lookup("rebind.example")
+            } catch (_: UnknownHostException) {
+                threwUnknownHost = true
+            }
+            assertTrue(threwUnknownHost)
+        }
+        val publicAddr = InetAddress.getByAddress("cdn.example", byteArrayOf(1, 1, 1, 1))
+        assertFalse(AdBlockerFilter.isDisallowedIpBytes(publicAddr.address))
+        assertTrue(AdBlockerFilter.isAllowedResolvedAddresses(listOf(publicAddr)))
+        val allowedResolved = CineJoyExoPlayerController.createValidatingDns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = listOf(publicAddr)
+        }).lookup("cdn.example")
+        assertEquals(1, allowedResolved.size)
+
+        val hardenedClient = CineJoyExoPlayerController.buildMediaOkHttpClient("https://cdn.example.net/v.m3u8")
+        assertFalse(hardenedClient.followRedirects)
+        assertFalse(hardenedClient.followSslRedirects)
     }
 
     @Test
@@ -329,6 +480,11 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("retry-after"))
         assertTrue(script.contains("data-cj-toast"))
         assertTrue(script.contains("180000"))
+        assertTrue(script.contains("isTrustedUserGesture"))
+        assertTrue(script.contains("__cinejoyResetApplyState"))
+        assertTrue(script.contains("__cinejoySyncUpdateState"))
+        assertTrue(script.contains("msg.token = _tk"))
+        assertTrue(script.contains("Mirror (git.jewguard.dev)"))
         assertFalse(script.contains("syncToken"))
         assertFalse(script.contains("window._tk"))
         assertFalse(script.contains("window.__cinejoyBridgeToken"))
@@ -538,6 +694,129 @@ class CineJoySecurityAndUpdaterTest {
             defaultUaProvider = { "UNUSED" }
         )
         assertTrue(refreshed.contains("131.0.2"))
+    }
+
+    @Test
+    fun updaterGiteaMirrorFallbackAndFailClosedVerification() {
+        val tempRoot = Files.createTempDirectory("cinejoy-upd-mirror-test").toFile()
+        val prefs = createInMemoryPrefs()
+        val mockCtx = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getPackageName(): String = "pk.cinejoy.tv"
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+        }
+        try {
+            val apkBytes = "mock-signed-apk-payload".toByteArray()
+            val apkSha = MessageDigest.getInstance("SHA-256")
+                .digest(apkBytes)
+                .joinToString("") { b -> "%02x".format(b) }
+            val mirrorApkUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-firestick.apk"
+            val mirrorSumsUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"
+            val validMirrorJson = """{"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\n- Mirror APK","assets":[{"name":"cinejoy-firestick.apk","browser_download_url":"$mirrorApkUrl"},{"name":"SHA256SUMS.txt","browser_download_url":"$mirrorSumsUrl"}]}""".toByteArray()
+            val validSumsBytes = "$apkSha  cinejoy-firestick.apk\n".toByteArray()
+
+            val triggerCodes = listOf(404, 410, 451, 403, -1, 503, 200)
+            for (trigger in triggerCodes) {
+                val testDir = File(tempRoot, "case-$trigger").apply { mkdirs() }
+                val subCtx = object : ContextWrapper(null) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getFilesDir(): File = testDir
+                    override fun getPackageName(): String = "pk.cinejoy.tv"
+                    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
+                }
+                val updater = GitHubUpdater(subCtx, "1.0.7", "cinejoy-firestick.apk")
+                updater.clockMsProvider = { 1_700_000_000_000L }
+                updater.apkSignatureVerifierOverride = { true }
+                var ghMetaCalls = 0
+                var giteaEtagHeader: String? = "unexpected"
+                updater.httpFetchExecutor = { url, hdrs ->
+                    when (url) {
+                        GitHubUpdater.LATEST_RELEASE_URL -> {
+                            ghMetaCalls += 1
+                            when (trigger) {
+                                -1 -> null
+                                200 -> HttpFetchResponse(200, emptyMap(), "{}".toByteArray())
+                                else -> HttpFetchResponse(trigger, emptyMap(), ByteArray(0))
+                            }
+                        }
+                        GitHubUpdater.LATEST_GITEA_RELEASE_URL -> {
+                            giteaEtagHeader = hdrs["If-None-Match"]
+                            HttpFetchResponse(200, mapOf("ETag" to "\"gitea-etag\""), validMirrorJson)
+                        }
+                        mirrorSumsUrl -> HttpFetchResponse(200, emptyMap(), validSumsBytes)
+                        mirrorApkUrl -> HttpFetchResponse(200, emptyMap(), apkBytes)
+                        else -> null
+                    }
+                }
+                val result = updater.checkForUpdateBlocking(manual = true)
+                assertEquals(UpdateCheckStatus.AVAILABLE, result.status)
+                assertEquals(UpdateSource.GITEA, result.source)
+                assertEquals("1.0.8", result.staged?.version)
+                assertEquals(UpdateSource.GITEA, result.staged?.source)
+                assertNull(giteaEtagHeader)
+                if (trigger == -1 || trigger >= 500) {
+                    assertEquals(2, ghMetaCalls)
+                }
+                updater.shutdown()
+            }
+
+            val offlineUpdater = GitHubUpdater(mockCtx, "1.0.7", "cinejoy-firestick.apk")
+            offlineUpdater.httpFetchExecutor = { _, _ -> null }
+            val offlineResult = offlineUpdater.checkForUpdateBlocking(manual = true)
+            assertEquals(UpdateCheckStatus.OFFLINE, offlineResult.status)
+            assertEquals(UpdateSource.OFFLINE, offlineResult.source)
+            offlineUpdater.shutdown()
+
+            val badShaDir = File(tempRoot, "case-bad-sha").apply { mkdirs() }
+            val badShaCtx = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = badShaDir
+                override fun getPackageName(): String = "pk.cinejoy.tv"
+                override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
+            }
+            val badShaUpdater = GitHubUpdater(badShaCtx, "1.0.7", "cinejoy-firestick.apk")
+            badShaUpdater.apkSignatureVerifierOverride = { true }
+            badShaUpdater.httpFetchExecutor = { url, _ ->
+                when (url) {
+                    GitHubUpdater.LATEST_RELEASE_URL -> HttpFetchResponse(404)
+                    GitHubUpdater.LATEST_GITEA_RELEASE_URL -> HttpFetchResponse(200, emptyMap(), validMirrorJson)
+                    mirrorSumsUrl -> HttpFetchResponse(200, emptyMap(), ("0".repeat(64) + "  cinejoy-firestick.apk\n").toByteArray())
+                    mirrorApkUrl -> HttpFetchResponse(200, emptyMap(), apkBytes)
+                    else -> null
+                }
+            }
+            val badShaResult = badShaUpdater.checkForUpdateBlocking(manual = true)
+            assertEquals(UpdateCheckStatus.ERROR, badShaResult.status)
+            assertNull(badShaResult.staged)
+            badShaUpdater.shutdown()
+
+            val downDir = File(tempRoot, "case-downgrade").apply { mkdirs() }
+            val downCtx = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = downDir
+                override fun getPackageName(): String = "pk.cinejoy.tv"
+                override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
+            }
+            val downUpdater = GitHubUpdater(downCtx, "1.0.7", "cinejoy-firestick.apk")
+            downUpdater.httpFetchExecutor = { url, _ ->
+                when (url) {
+                    GitHubUpdater.LATEST_RELEASE_URL -> HttpFetchResponse(404)
+                    GitHubUpdater.LATEST_GITEA_RELEASE_URL -> HttpFetchResponse(
+                        200,
+                        emptyMap(),
+                        """{"tag_name":"v1.0.5","draft":false,"prerelease":false,"body":"","assets":[]}""".toByteArray()
+                    )
+                    else -> null
+                }
+            }
+            val downResult = downUpdater.checkForUpdateBlocking(manual = true)
+            assertEquals(UpdateCheckStatus.UP_TO_DATE, downResult.status)
+            assertNull(downResult.staged)
+            downUpdater.shutdown()
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     private fun createInMemoryPrefs(): SharedPreferences {

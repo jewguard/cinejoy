@@ -28,6 +28,7 @@ enum class UpdateCheckStatus {
     Downloading,
     UpToDate,
     RateLimited,
+    Offline,
     Error
 };
 
@@ -37,9 +38,39 @@ inline const char* updateCheckStatusToString(UpdateCheckStatus st) {
         case UpdateCheckStatus::Downloading: return "downloading";
         case UpdateCheckStatus::UpToDate: return "up_to_date";
         case UpdateCheckStatus::RateLimited: return "rate_limited";
+        case UpdateCheckStatus::Offline: return "offline";
         case UpdateCheckStatus::Error:
         default:
             return "error";
+    }
+}
+
+enum class UpdateSource {
+    None,
+    Github,
+    Gitea,
+    Offline
+};
+
+inline const char* updateSourceToString(UpdateSource src) {
+    switch (src) {
+        case UpdateSource::Github: return "github";
+        case UpdateSource::Gitea: return "gitea";
+        case UpdateSource::Offline: return "offline";
+        case UpdateSource::None:
+        default:
+            return "";
+    }
+}
+
+inline const char* updateSourceToLabel(UpdateSource src) {
+    switch (src) {
+        case UpdateSource::Github: return "GitHub";
+        case UpdateSource::Gitea: return "Mirror (git.jewguard.dev)";
+        case UpdateSource::Offline: return "Offline";
+        case UpdateSource::None:
+        default:
+            return "Not checked yet";
     }
 }
 
@@ -197,7 +228,54 @@ inline bool hasUrlUserInfo(std::string_view rawUrl) {
     return authority.find('@') != std::string_view::npos;
 }
 
-inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
+inline bool containsDisallowedPercentEncoding(std::string_view raw);
+
+inline bool hasCleanPathCharacters(std::string_view rawUrl) {
+    if (rawUrl.empty()) {
+        return false;
+    }
+    for (unsigned char uc : rawUrl) {
+        if (uc <= 0x20u || uc == 0x7Fu || uc == '\\') {
+            return false;
+        }
+    }
+    if (rawUrl.find("..") != std::string_view::npos) {
+        return false;
+    }
+    std::string lowerRaw = adblock::toLowerAscii(rawUrl);
+    if (lowerRaw.find("%2e%2e") != std::string::npos ||
+        lowerRaw.find("%2e.") != std::string::npos ||
+        lowerRaw.find(".%2e") != std::string::npos ||
+        lowerRaw.find("%5c") != std::string::npos ||
+        containsDisallowedPercentEncoding(rawUrl)) {
+        return false;
+    }
+    return true;
+}
+
+inline bool isAllowedGiteaDownloadUrl(std::string_view rawUrl) {
+    if (!hasCleanPathCharacters(rawUrl)) {
+        return false;
+    }
+    adblock::ParsedUrlParts parts;
+    if (!adblock::parseUrlParts(rawUrl, parts)) {
+        return false;
+    }
+    if (parts.scheme != "https" || parts.hasUserInfo || parts.host != "git.jewguard.dev") {
+        return false;
+    }
+    if (parts.port != -1 && parts.port != 443) {
+        return false;
+    }
+    std::string lowerPath = adblock::toLowerAscii(parts.path);
+    return lowerPath.rfind("/admin/cinejoy/releases/download/", 0) == 0 ||
+        lowerPath.rfind("/attachments/", 0) == 0;
+}
+
+inline bool isAllowedDownloadUrlForSource(std::string_view rawUrl, UpdateSource source) {
+    if (source == UpdateSource::Gitea) {
+        return isAllowedGiteaDownloadUrl(rawUrl);
+    }
     adblock::ParsedUrlParts parts;
     if (!adblock::parseUrlParts(rawUrl, parts)) {
         return false;
@@ -211,6 +289,11 @@ inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
     return parts.host == "github.com" ||
         parts.host == "objects.githubusercontent.com" ||
         parts.host == "release-assets.githubusercontent.com";
+}
+
+inline bool isAllowedDownloadUrl(std::string_view rawUrl) {
+    return isAllowedDownloadUrlForSource(rawUrl, UpdateSource::Github) ||
+        isAllowedGiteaDownloadUrl(rawUrl);
 }
 
 inline int hexDigitValue(char ch) {
@@ -237,33 +320,14 @@ inline bool containsDisallowedPercentEncoding(std::string_view raw) {
 }
 
 inline bool isAllowedReleasePageUrl(std::string_view rawUrl) {
-    if (rawUrl.empty()) {
-        return false;
-    }
-    for (unsigned char uc : rawUrl) {
-        if (uc <= 0x20u || uc == 0x7Fu || uc == '\\') {
-            return false;
-        }
-    }
-    if (rawUrl.find("..") != std::string_view::npos) {
-        return false;
-    }
-    std::string lowerRaw = adblock::toLowerAscii(rawUrl);
-    if (lowerRaw.find("%2e%2e") != std::string::npos ||
-        lowerRaw.find("%2e.") != std::string::npos ||
-        lowerRaw.find(".%2e") != std::string::npos ||
-        lowerRaw.find("%5c") != std::string::npos ||
-        containsDisallowedPercentEncoding(rawUrl)) {
-        return false;
-    }
-    if (rawUrl.rfind("https://github.com/jewguard/cinejoy/releases/", 0) != 0) {
+    if (!hasCleanPathCharacters(rawUrl)) {
         return false;
     }
     adblock::ParsedUrlParts parts;
     if (!adblock::parseUrlParts(rawUrl, parts)) {
         return false;
     }
-    if (parts.scheme != "https" || parts.hasUserInfo || parts.host != "github.com") {
+    if (parts.scheme != "https" || parts.hasUserInfo) {
         return false;
     }
     if (parts.port != -1 && parts.port != 443) {
@@ -272,7 +336,15 @@ inline bool isAllowedReleasePageUrl(std::string_view rawUrl) {
     if (parts.path.find("..") != std::string::npos) {
         return false;
     }
-    return parts.path.rfind("/jewguard/cinejoy/releases/", 0) == 0;
+    if (parts.host == "github.com") {
+        return rawUrl.rfind("https://github.com/jewguard/cinejoy/releases/", 0) == 0 &&
+            parts.path.rfind("/jewguard/cinejoy/releases/", 0) == 0;
+    }
+    if (parts.host == "git.jewguard.dev") {
+        return rawUrl.rfind("https://git.jewguard.dev/admin/cinejoy/releases/", 0) == 0 &&
+            parts.path.rfind("/admin/cinejoy/releases/", 0) == 0;
+    }
+    return false;
 }
 
 inline std::optional<size_t> parseLeadingUriSchemeEnd(std::string_view input) {
@@ -501,13 +573,35 @@ inline std::string buildUpdateCheckResultJson(
     UpdateCheckStatus status,
     std::string_view message,
     std::string_view bannerJson = {},
-    uint32_t retryAfterSeconds = 0u
+    uint32_t retryAfterSeconds = 0u,
+    UpdateSource source = UpdateSource::None,
+    std::string_view currentVersion = {},
+    std::string_view latestVersion = {},
+    uint64_t lastCheckedAtMs = 0ULL
 ) {
     std::string out = "{\"status\":\"";
     out += updateCheckStatusToString(status);
     out += "\",\"message\":\"";
     out += escapeJsonString(message);
+    out += "\",\"source\":\"";
+    out += updateSourceToString(source);
+    out += "\",\"sourceLabel\":\"";
+    out += escapeJsonString(updateSourceToLabel(source));
     out += "\"";
+    if (!currentVersion.empty()) {
+        out += ",\"currentVersion\":\"";
+        out += escapeJsonString(currentVersion);
+        out += "\"";
+    }
+    if (!latestVersion.empty()) {
+        out += ",\"latestVersion\":\"";
+        out += escapeJsonString(latestVersion);
+        out += "\"";
+    }
+    if (lastCheckedAtMs > 0ULL) {
+        out += ",\"lastCheckedAtMs\":";
+        out += std::to_string(lastCheckedAtMs);
+    }
     if (retryAfterSeconds > 0u) {
         out += ",\"retryAfterSeconds\":";
         out += std::to_string(retryAfterSeconds);
@@ -520,7 +614,41 @@ inline std::string buildUpdateCheckResultJson(
     return out;
 }
 
-inline std::string buildBannerJson(std::string_view version, const ChangelogSummary& changelog, bool canApplyInPlace = true) {
+inline std::string buildSyncUpdateStateJson(
+    bool autoUpdateEnabled,
+    std::string_view currentVersion,
+    std::string_view latestVersion,
+    UpdateSource source,
+    uint64_t lastCheckedAtMs
+) {
+    std::string out = "{\"autoUpdateEnabled\":";
+    out += autoUpdateEnabled ? "true" : "false";
+    out += ",\"currentVersion\":\"";
+    out += escapeJsonString(currentVersion);
+    out += "\"";
+    if (!latestVersion.empty()) {
+        out += ",\"latestVersion\":\"";
+        out += escapeJsonString(latestVersion);
+        out += "\"";
+    } else {
+        out += ",\"latestVersion\":null";
+    }
+    out += ",\"source\":\"";
+    out += updateSourceToString(source);
+    out += "\",\"sourceLabel\":\"";
+    out += escapeJsonString(updateSourceToLabel(source));
+    out += "\",\"lastCheckedAtMs\":";
+    out += std::to_string(lastCheckedAtMs);
+    out += "}";
+    return out;
+}
+
+inline std::string buildBannerJson(
+    std::string_view version,
+    const ChangelogSummary& changelog,
+    bool canApplyInPlace = true,
+    UpdateSource source = UpdateSource::Github
+) {
     auto appendArr = [](std::string& dst, const std::vector<std::string>& items) {
         dst.push_back('[');
         for (size_t i = 0; i < items.size(); i++) {
@@ -535,6 +663,10 @@ inline std::string buildBannerJson(std::string_view version, const ChangelogSumm
     json += escapeJsonString(version);
     json += "\",\"mode\":\"";
     json += canApplyInPlace ? "apply" : "download";
+    json += "\",\"source\":\"";
+    json += updateSourceToString(source);
+    json += "\",\"sourceLabel\":\"";
+    json += escapeJsonString(updateSourceToLabel(source));
     json += "\",\"added\":";
     appendArr(json, changelog.added);
     json += ",\"fixed\":";
@@ -934,7 +1066,8 @@ struct ParsedReleaseMetadata {
 inline ReleaseAssets extractReleaseAssetUrlsFromRoot(
     const JsonValue& root,
     std::string_view binaryAssetName,
-    std::string_view checksumsAssetName
+    std::string_view checksumsAssetName,
+    std::optional<UpdateSource> requiredSource = std::nullopt
 ) {
     ReleaseAssets result;
     if (!root.isObject()) {
@@ -959,7 +1092,13 @@ inline ReleaseAssets extractReleaseAssetUrlsFromRoot(
         }
         auto nameVal = nameField->asString();
         auto urlVal = urlField->asString();
-        if (!nameVal || !urlVal || !isAllowedDownloadUrl(*urlVal)) {
+        if (!nameVal || !urlVal) {
+            continue;
+        }
+        bool allowed = requiredSource.has_value()
+            ? isAllowedDownloadUrlForSource(*urlVal, *requiredSource)
+            : isAllowedDownloadUrl(*urlVal);
+        if (!allowed) {
             continue;
         }
         if (*nameVal == binaryAssetName && result.binaryUrl.empty()) {
@@ -974,7 +1113,8 @@ inline ReleaseAssets extractReleaseAssetUrlsFromRoot(
 inline std::optional<ParsedReleaseMetadata> parseReleaseMetadata(
     std::string_view releaseJson,
     std::string_view binaryAssetName,
-    std::string_view checksumsAssetName
+    std::string_view checksumsAssetName,
+    std::optional<UpdateSource> requiredSource = std::nullopt
 ) {
     auto root = parseJson(releaseJson);
     if (!root || !root->isObject()) {
@@ -995,20 +1135,178 @@ inline std::optional<ParsedReleaseMetadata> parseReleaseMetadata(
     if (const auto* f = root->getField("body")) {
         meta.body = f->asString().value_or("");
     }
-    meta.assets = extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName);
+    meta.assets = extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName, requiredSource);
     return meta;
 }
 
 inline ReleaseAssets extractReleaseAssetUrls(
     std::string_view releaseJson,
     std::string_view binaryAssetName,
-    std::string_view checksumsAssetName
+    std::string_view checksumsAssetName,
+    std::optional<UpdateSource> requiredSource = std::nullopt
 ) {
     auto root = parseJson(releaseJson);
     if (!root || !root->isObject()) {
         return {};
     }
-    return extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName);
+    return extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName, requiredSource);
+}
+
+inline constexpr const char* kGithubLatestReleaseApiUrl = "https://api.github.com/repos/jewguard/cinejoy/releases/latest";
+inline constexpr const char* kGiteaLatestReleaseApiUrl = "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest";
+
+struct MockHttpResponse {
+    bool transportOk = false;
+    unsigned long statusCode = 0;
+    bool notModified = false;
+    std::string etag;
+    std::string body;
+};
+
+struct ReleaseResolutionOutcome {
+    UpdateCheckStatus status = UpdateCheckStatus::Offline;
+    UpdateSource source = UpdateSource::Offline;
+    std::string cleanVersion;
+    std::string tagName;
+    std::string responseEtag;
+    ChangelogSummary changelog;
+    ReleaseAssets assets;
+    std::string expectedSha256;
+    std::string message;
+};
+
+inline ReleaseResolutionOutcome resolveReleaseWithMirrorFallback(
+    std::string_view currentVersion,
+    std::string_view binaryAssetName,
+    std::string_view checksumsAssetName,
+    std::string_view activeGithubEtag,
+    bool manual,
+    const std::function<MockHttpResponse(std::string_view url, std::string_view etag, UpdateSource source)>& fetchMetadata,
+    const std::function<std::optional<std::string>(std::string_view url, UpdateSource source)>& fetchText = {}
+) {
+    auto trySource = [&](UpdateSource src) -> std::optional<ReleaseResolutionOutcome> {
+        const bool isGithub = (src == UpdateSource::Github);
+        const std::string_view apiUrl = isGithub ? kGithubLatestReleaseApiUrl : kGiteaLatestReleaseApiUrl;
+        const std::string_view sentEtag = (isGithub && !manual) ? activeGithubEtag : std::string_view{};
+
+        MockHttpResponse resp = fetchMetadata(apiUrl, sentEtag, src);
+        if (isGithub && (!resp.transportOk || resp.statusCode >= 500u)) {
+            resp = fetchMetadata(apiUrl, sentEtag, src);
+        }
+        if (!resp.transportOk) {
+            return std::nullopt;
+        }
+        if (isGithub && resp.notModified) {
+            ReleaseResolutionOutcome out;
+            out.status = UpdateCheckStatus::UpToDate;
+            out.source = UpdateSource::Github;
+            out.responseEtag = resp.etag;
+            out.message = "You're up to date.";
+            return out;
+        }
+        if (resp.statusCode != 200u) {
+            return std::nullopt;
+        }
+        auto meta = parseReleaseMetadata(resp.body, binaryAssetName, checksumsAssetName, src);
+        if (!meta || meta->isDraft || meta->isPrerelease || !meta->tagName || meta->tagName->empty()) {
+            return std::nullopt;
+        }
+        if (!parseSemVer(*meta->tagName, true).has_value()) {
+            return std::nullopt;
+        }
+        std::string cleanVer = meta->tagName->substr(1);
+        if (!isNewerVersion(*meta->tagName, currentVersion)) {
+            ReleaseResolutionOutcome out;
+            out.status = UpdateCheckStatus::UpToDate;
+            out.source = src;
+            out.cleanVersion = cleanVer;
+            out.tagName = *meta->tagName;
+            out.responseEtag = isGithub ? resp.etag : std::string{};
+            out.message = "You're up to date.";
+            return out;
+        }
+        if (meta->assets.binaryUrl.empty() || meta->assets.checksumsUrl.empty()) {
+            return std::nullopt;
+        }
+        std::string expectedSha;
+        if (fetchText) {
+            auto sumsOpt = fetchText(meta->assets.checksumsUrl, src);
+            if (!sumsOpt) {
+                return std::nullopt;
+            }
+            auto sumsMap = parseSha256Sums(*sumsOpt);
+            auto it = sumsMap.find(std::string(binaryAssetName));
+            if (it == sumsMap.end()) {
+                return std::nullopt;
+            }
+            expectedSha = it->second;
+        }
+        ReleaseResolutionOutcome out;
+        out.status = UpdateCheckStatus::Available;
+        out.source = src;
+        out.cleanVersion = cleanVer;
+        out.tagName = *meta->tagName;
+        out.responseEtag = isGithub ? resp.etag : std::string{};
+        out.changelog = parseShortChangelog(meta->body);
+        out.assets = meta->assets;
+        out.expectedSha256 = expectedSha;
+        out.message = "Update available.";
+        return out;
+    };
+
+    if (auto ghRes = trySource(UpdateSource::Github)) {
+        return *ghRes;
+    }
+    if (auto giteaRes = trySource(UpdateSource::Gitea)) {
+        return *giteaRes;
+    }
+    ReleaseResolutionOutcome offlineOut;
+    offlineOut.status = UpdateCheckStatus::Offline;
+    offlineOut.source = UpdateSource::Offline;
+    offlineOut.message = "Unable to reach update servers right now.";
+    return offlineOut;
+}
+
+namespace BridgeAuthValidator {
+
+inline bool isRecentUserGesture(
+    uint64_t lastInputTickMs,
+    uint64_t nowTickMs,
+    uint64_t maxAgeMs = 2500ULL
+) {
+    if (lastInputTickMs == 0ULL || maxAgeMs == 0ULL || nowTickMs < lastInputTickMs) {
+        return false;
+    }
+    return (nowTickMs - lastInputTickMs) <= maxAgeMs;
+}
+
+inline bool validateBridgeMessage(
+    std::string_view providedToken,
+    std::string_view expectedToken,
+    std::string_view topFrameUrl,
+    std::string_view senderUrl,
+    bool requireRecentGesture = false,
+    uint64_t lastInputTickMs = 0ULL,
+    uint64_t nowTickMs = 0ULL
+) {
+    if (expectedToken.empty() || providedToken.size() != 64) {
+        return false;
+    }
+    if (!constantTimeEquals(providedToken, expectedToken)) {
+        return false;
+    }
+    if (!adblock::isCineJoyHttpsUrl(topFrameUrl) || !adblock::isCineJoyHttpsUrl(senderUrl)) {
+        return false;
+    }
+    if (senderUrl != topFrameUrl) {
+        return false;
+    }
+    if (requireRecentGesture && !isRecentUserGesture(lastInputTickMs, nowTickMs)) {
+        return false;
+    }
+    return true;
+}
+
 }
 
 }

@@ -257,6 +257,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     private let updater: GitHubUpdater
     private var webView: WKWebView!
+    private var compiledContentRuleList: WKContentRuleList?
     private var splashOverlay: NSView?
     private var splashTimeoutTimer: Timer?
     private var splashDismissed = false
@@ -279,6 +280,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var dismissedBannerVersion: String?
     private var activePopups: [MacPopupWindowController] = []
     private var isRestartingForUpdate = false
+    private var currentBridgeToken: String?
+    private var lastNativeUserInputTime: TimeInterval = 0
+    private var inputEventMonitor: Any?
+    private var isConfirmationSheetOpen = false
 
     init(updater: GitHubUpdater) {
         self.updater = updater
@@ -305,6 +310,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         super.init(window: win)
         win.delegate = self
         setupWebView(in: win)
+        inputEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
+            if let self = self, event.window === self.window {
+                self.lastNativeUserInputTime = ProcessInfo.processInfo.systemUptime
+            }
+            return event
+        }
         scheduleUpdateChecks()
     }
 
@@ -313,6 +324,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     deinit {
+        if let monitor = inputEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            inputEventMonitor = nil
+        }
         splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
         blankWatchdogTimer?.invalidate()
@@ -320,7 +335,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         updatePeriodicTimer?.invalidate()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative", contentWorld: .defaultClient)
     }
 
     func showWindow() {
@@ -356,6 +371,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let monitor = inputEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            inputEventMonitor = nil
+        }
         splashTimeoutTimer?.invalidate()
         splashTimeoutTimer = nil
         errorRetryTimer?.invalidate()
@@ -421,19 +440,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         win.contentView = rootView
 
         let contentController = WKUserContentController()
-        contentController.add(WeakMacScriptHandler(delegate: self), name: "cinejoyNative")
+        contentController.add(WeakMacScriptHandler(delegate: self), contentWorld: .defaultClient, name: "cinejoyNative")
         contentController.addUserScript(
             WKUserScript(
                 source: DesktopWebScripts.documentStartSource,
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .page
             )
         )
         contentController.addUserScript(
             WKUserScript(
                 source: DesktopWebScripts.documentEndSource,
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .defaultClient
             )
         )
 
@@ -461,6 +482,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         AdBlockerRules.compileContentRuleList { [weak self] ruleList in
             guard let self = self, let list = ruleList else { return }
+            self.compiledContentRuleList = list
             self.webView.configuration.userContentController.add(list)
         }
 
@@ -568,15 +590,83 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         return Self.isAutoUpdatePreferenceEnabled()
     }
 
+    private func rotateBridgeToken(for url: URL?) {
+        if AdBlockerRules.isCineJoyHttpsURL(url) {
+            currentBridgeToken = BridgeTokenValidator.generateTokenHex()
+        } else {
+            currentBridgeToken = nil
+        }
+    }
+
+    private func evaluateInBridgeWorld(_ script: String) {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+            return
+        }
+        webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private func pushBridgeTokenToWeb() {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url),
+              let token = currentBridgeToken,
+              let data = try? JSONSerialization.data(withJSONObject: [token], options: []),
+              let arrStr = String(data: data, encoding: .utf8),
+              arrStr.count >= 4 else {
+            return
+        }
+        let tokenLiteral = String(arrStr.dropFirst().dropLast())
+        evaluateInBridgeWorld("if (window.__cinejoySetBridgeToken) { window.__cinejoySetBridgeToken(\(tokenLiteral)); }")
+    }
+
+    private func resetWebApplyState() {
+        evaluateInBridgeWorld("if (window.__cinejoyResetApplyState) { window.__cinejoyResetApplyState(); }")
+    }
+
+    private func presentBridgeSheetConfirmation(
+        title: String,
+        message: String,
+        confirmTitle: String,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        guard let win = window,
+              !isConfirmationSheetOpen,
+              win.attachedSheet == nil else {
+            onCancel()
+            return
+        }
+        isConfirmationSheetOpen = true
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .informational
+        let cancelBtn = alert.addButton(withTitle: "Cancel")
+        let confirmBtn = alert.addButton(withTitle: confirmTitle)
+        cancelBtn.keyEquivalent = "\u{1b}"
+        confirmBtn.keyEquivalent = ""
+        alert.beginSheetModal(for: win) { [weak self] response in
+            self?.isConfirmationSheetOpen = false
+            if response == .alertSecondButtonReturn {
+                onConfirm()
+            } else {
+                onCancel()
+            }
+        }
+    }
+
     private func syncNativeAutoUpdateStateToWeb() {
         guard AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
-        let enabled = isAutoUpdateEnabled() ? "true" : "false"
-        webView.evaluateJavaScript(
-            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(\(enabled)); }",
-            completionHandler: nil
+        let autoEnabled = isAutoUpdateEnabled()
+        let enabled = autoEnabled ? "true" : "false"
+        evaluateInBridgeWorld(
+            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(\(enabled)); }"
         )
+        if let stateJson = updater.buildSyncStateJSON(autoUpdateEnabled: autoEnabled) {
+            evaluateInBridgeWorld(
+                "if (window.__cinejoySyncUpdateState) { window.__cinejoySyncUpdateState(\(stateJson)); }"
+            )
+        }
     }
 
     private func updateWindowTitle() {
@@ -603,15 +693,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     private func runUpdateCheck() {
         guard isAutoUpdateEnabled(), !isRestartingForUpdate else { return }
-        updater.checkForUpdate { [weak self] staged in
-            guard let self = self,
-                  !self.isRestartingForUpdate,
-                  let staged = staged,
-                  let json = staged.toBannerJSON() else { return }
-            self.pendingUpdateBannerVersion = staged.version
-            self.pendingUpdateCanApplyInPlace = staged.canApplyInPlace
-            self.pendingUpdateBannerJSON = json
-            self.pushUpdateBannerIfReady()
+        updater.checkForUpdateDetailed(manual: false) { [weak self] result in
+            guard let self = self, !self.isRestartingForUpdate else { return }
+            self.syncNativeAutoUpdateStateToWeb()
+            if result.status == .available,
+               let staged = result.staged,
+               let json = staged.toBannerJSON() {
+                self.pendingUpdateBannerVersion = staged.version
+                self.pendingUpdateCanApplyInPlace = staged.canApplyInPlace
+                self.pendingUpdateBannerJSON = json
+                self.pushUpdateBannerIfReady()
+            }
         }
     }
 
@@ -628,9 +720,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
-        webView.evaluateJavaScript(
-            "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(\(json)); }",
-            completionHandler: nil
+        evaluateInBridgeWorld(
+            "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(\(json)); }"
         )
     }
 
@@ -654,10 +745,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             AdBlockerRules.isCineJoyHost(origin.host) &&
             (origin.port == 0 || origin.port == 443)
         guard message.name == "cinejoyNative",
-              message.frameInfo.isMainFrame,
               validOrigin,
-              AdBlockerRules.isCineJoyHttpsURL(message.frameInfo.request.url),
               let dict = message.body as? [String: Any],
+              BridgeTokenValidator.validateCall(
+                  providedToken: dict["token"] as? String,
+                  expectedToken: currentBridgeToken,
+                  topFrameURL: message.frameInfo.request.url,
+                  isMainFrame: message.frameInfo.isMainFrame
+              ),
               let msgType = dict["type"] as? String else {
             return
         }
@@ -675,43 +770,61 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             }
             pushUpdateBannerIfReady()
         case "applyUpdateNow":
-            guard !isRestartingForUpdate else { return }
-            isRestartingForUpdate = true
-            updateWindowTitle()
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                if self.updater.launchStagedUpdater(relaunch: true) {
-                    self.updater.disarmDeferredApply()
-                    self.splashTimeoutTimer?.invalidate()
-                    self.splashTimeoutTimer = nil
-                    self.errorRetryTimer?.invalidate()
-                    self.errorRetryTimer = nil
-                    self.cancelBlankWatchdog()
-                    self.updateInitialTimer?.invalidate()
-                    self.updateInitialTimer = nil
-                    self.updatePeriodicTimer?.invalidate()
-                    self.updatePeriodicTimer = nil
-                    let popups = self.activePopups
-                    self.activePopups.removeAll()
-                    for p in popups {
-                        p.close()
-                    }
-                    self.webView?.closeAllMediaPresentations(completionHandler: nil)
-                    self.webView?.stopLoading()
-                    self.window?.orderOut(nil)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                        _exit(0)
-                    }
-                    NSApp.terminate(nil)
-                } else {
-                    self.isRestartingForUpdate = false
-                    self.updateWindowTitle()
-                    if let releaseURL = self.updater.stagedUpdate?.releaseURL,
-                       GitHubUpdater.isAllowedReleasePageURL(releaseURL) {
-                        NSWorkspace.shared.open(releaseURL)
-                    }
-                }
+            guard !isRestartingForUpdate,
+                  BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
+                resetWebApplyState()
+                return
             }
+            let versionLabel = updater.stagedUpdate?.version
+            let confirmMsg = versionLabel.map { "Restart CineJoy to install update v\($0)?" }
+                ?? "Restart CineJoy to install the available update?"
+            presentBridgeSheetConfirmation(
+                title: "Install Update",
+                message: confirmMsg,
+                confirmTitle: "Restart & Install",
+                onConfirm: { [weak self] in
+                    guard let self = self, !self.isRestartingForUpdate else { return }
+                    self.isRestartingForUpdate = true
+                    self.updateWindowTitle()
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        if self.updater.launchStagedUpdater(relaunch: true) {
+                            self.updater.disarmDeferredApply()
+                            self.splashTimeoutTimer?.invalidate()
+                            self.splashTimeoutTimer = nil
+                            self.errorRetryTimer?.invalidate()
+                            self.errorRetryTimer = nil
+                            self.cancelBlankWatchdog()
+                            self.updateInitialTimer?.invalidate()
+                            self.updateInitialTimer = nil
+                            self.updatePeriodicTimer?.invalidate()
+                            self.updatePeriodicTimer = nil
+                            let popups = self.activePopups
+                            self.activePopups.removeAll()
+                            for p in popups {
+                                p.close()
+                            }
+                            self.webView?.closeAllMediaPresentations(completionHandler: nil)
+                            self.webView?.stopLoading()
+                            self.window?.orderOut(nil)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                                _exit(0)
+                            }
+                            NSApp.terminate(nil)
+                        } else {
+                            self.isRestartingForUpdate = false
+                            self.updateWindowTitle()
+                            if let releaseURL = self.updater.stagedUpdate?.releaseURL,
+                               GitHubUpdater.isAllowedReleasePageURL(releaseURL) {
+                                NSWorkspace.shared.open(releaseURL)
+                            }
+                        }
+                    }
+                },
+                onCancel: { [weak self] in
+                    self?.resetWebApplyState()
+                }
+            )
         case "dismissUpdateBanner":
             let canApply = pendingUpdateCanApplyInPlace || (updater.stagedUpdate?.canApplyInPlace ?? false)
             if let version = pendingUpdateBannerVersion ?? updater.stagedUpdate?.version {
@@ -730,28 +843,49 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             }
             updateWindowTitle()
         case "setAutoUpdateEnabled":
-            if let enabled = dict["enabled"] as? Bool {
-                UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
-                if !enabled {
-                    updater.disarmDeferredApply()
-                    updateWindowTitle()
-                } else {
-                    if updater.stagedUpdate?.canApplyInPlace == true && dismissedBannerVersion != nil {
-                        updater.armDeferredApply()
-                    }
-                    if pendingUpdateBannerJSON != nil {
-                        pushUpdateBannerIfReady()
-                    } else {
-                        updateWindowTitle()
-                        runUpdateCheck()
-                    }
-                }
+            guard let enabled = dict["enabled"] as? Bool else {
+                return
             }
+            guard BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
+                syncNativeAutoUpdateStateToWeb()
+                return
+            }
+            let title = enabled ? "Enable Auto-Update?" : "Disable Auto-Update?"
+            let msg = enabled
+                ? "Allow CineJoy to check for and download app updates automatically?"
+                : "Turn off automatic app update checks and downloads?"
+            presentBridgeSheetConfirmation(
+                title: title,
+                message: msg,
+                confirmTitle: enabled ? "Enable" : "Disable",
+                onConfirm: { [weak self] in
+                    guard let self = self else { return }
+                    UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
+                    if !enabled {
+                        self.updater.disarmDeferredApply()
+                        self.updateWindowTitle()
+                    } else {
+                        if self.updater.stagedUpdate?.canApplyInPlace == true && self.dismissedBannerVersion != nil {
+                            self.updater.armDeferredApply()
+                        }
+                        if self.pendingUpdateBannerJSON != nil {
+                            self.pushUpdateBannerIfReady()
+                        } else {
+                            self.updateWindowTitle()
+                            self.runUpdateCheck()
+                        }
+                    }
+                },
+                onCancel: { [weak self] in
+                    self?.syncNativeAutoUpdateStateToWeb()
+                }
+            )
         case "checkForUpdatesNow":
             UserDefaults.standard.removeObject(forKey: Self.dismissedDownloadVersionKey)
             dismissedBannerVersion = nil
             updater.checkForUpdateDetailed(manual: true) { [weak self] result in
                 guard let self = self else { return }
+                self.syncNativeAutoUpdateStateToWeb()
                 if result.status == .available,
                    let staged = result.staged,
                    let bannerJson = staged.toBannerJSON() {
@@ -769,9 +903,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                       AdBlockerRules.isCineJoyHttpsURL(self.webView?.url) else {
                     return
                 }
-                self.webView.evaluateJavaScript(
-                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJson)); }",
-                    completionHandler: nil
+                self.evaluateInBridgeWorld(
+                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJson)); }"
                 )
             }
         case "toggleFullscreen":
@@ -814,7 +947,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             return nil
         }
         let popupConfig = configuration
-        popupConfig.userContentController = WKUserContentController()
+        let popupController = WKUserContentController()
+        if let ruleList = compiledContentRuleList {
+            popupController.add(ruleList)
+        }
+        popupConfig.userContentController = popupController
         let popup = MacPopupWindowController(configuration: popupConfig, initialHost: url.host ?? "CineJoy")
         popup.onClose = { [weak self, weak popup] in
             if let self = self, let target = popup {
@@ -887,16 +1024,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         cancelBlankWatchdog()
         hideErrorOverlay()
         failedAttempts = 0
+        rotateBridgeToken(for: webView.url)
+        pushBridgeTokenToWeb()
         saveLastURL(webView.url)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if !AdBlockerRules.isCineJoyHttpsURL(webView.url) {
             dismissSplash()
+        } else if currentBridgeToken == nil {
+            rotateBridgeToken(for: webView.url)
         }
         hideErrorOverlay()
         failedAttempts = 0
         saveLastURL(webView.url)
+        pushBridgeTokenToWeb()
         syncNativeAutoUpdateStateToWeb()
         pushUpdateBannerIfReady()
         scheduleBlankWatchdog(for: webView.url)

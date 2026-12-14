@@ -63,7 +63,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
           yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_ROOT}" --licenses > /dev/null || true
 
-      - name: Configure optional release keystore
+      - name: Configure release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -79,21 +79,32 @@ jobs:
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
             chmod 600 "${KEYSTORE_FILE}"
             echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "HAS_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "::notice::ANDROID_KEYSTORE_BASE64 secret not available on pull_request; running debug tests and debug builds."
+            echo "HAS_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; release APKs will use debug signing."
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is required for release builds."
+            exit 1
           fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
 
-      - name: Test, lint, and build Android and Fire OS release APKs
+      - name: Test, lint, and build Android and Fire OS APKs
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: sh ./gradlew --no-daemon testFirestickDebugUnitTest testAndroidDebugUnitTest assembleFirestickRelease assembleAndroidRelease lintVitalFirestickRelease lintVitalAndroidRelease
+        run: |
+          if [ "${HAS_RELEASE_SIGNING}" = "true" ]; then
+            sh ./gradlew --no-daemon testFirestickDebugUnitTest testAndroidDebugUnitTest assembleFirestickRelease assembleAndroidRelease lintVitalFirestickRelease lintVitalAndroidRelease
+          else
+            sh ./gradlew --no-daemon testFirestickDebugUnitTest testAndroidDebugUnitTest assembleFirestickDebug assembleAndroidDebug
+          fi
 
       - name: Package and verify signed APKs
+        if: env.HAS_RELEASE_SIGNING == 'true'
         run: |
           mkdir -p "${RUNNER_TEMP}/dist"
           cp app/build/outputs/apk/firestick/release/app-firestick-release.apk "${RUNNER_TEMP}/dist/cinejoy-firestick.apk"
@@ -102,6 +113,15 @@ jobs:
           test -n "${APKSIGNER}"
           "${APKSIGNER}" verify "${RUNNER_TEMP}/dist/cinejoy-firestick.apk"
           "${APKSIGNER}" verify "${RUNNER_TEMP}/dist/cinejoy-android.apk"
+          for apk_file in "${RUNNER_TEMP}/dist/cinejoy-firestick.apk" "${RUNNER_TEMP}/dist/cinejoy-android.apk"; do
+            CERT_OUTPUT="$("${APKSIGNER}" verify --print-certs "${apk_file}")"
+            printf '%s\n' "${CERT_OUTPUT}"
+            printf '%s\n' "${CERT_OUTPUT}" | tr -d ':' | grep -qi "64cb6f1e170601cc53e1a4b336e2b124fcb4d51a14ced46b1a328b13e9f82c90"
+            if printf '%s\n' "${CERT_OUTPUT}" | grep -qi "Android Debug"; then
+              echo "::error::Release APK ${apk_file} uses debug certificate."
+              exit 1
+            fi
+          done
           AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
           test -n "${AAPT2}"
           python3 - "${AAPT2}" "${RUNNER_TEMP}/dist/cinejoy-firestick.apk" "${RUNNER_TEMP}/dist/cinejoy-android.apk" <<'PY'
@@ -127,6 +147,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/cinejoy-release.keystore"
 
       - name: Upload Android APKs
+        if: env.HAS_RELEASE_SIGNING == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cinejoy-android-apks
@@ -150,7 +171,7 @@ jobs:
       - name: Run iOS Swift unit tests
         run: |
           swiftc -target arm64-apple-macosx14.0 \
-            -framework Foundation -framework WebKit -framework AVFoundation -framework UniformTypeIdentifiers \
+            -framework Foundation -framework Security -framework WebKit -framework AVFoundation -framework UniformTypeIdentifiers \
             ios/Tests/run_tests.swift \
             ios/CineJoy/GitHubUpdateNotifier.swift \
             ios/CineJoy/ResilientMediaLoader.swift \
@@ -213,7 +234,7 @@ jobs:
       - name: Run macOS Swift unit tests
         run: |
           swiftc -target arm64-apple-macosx14.0 \
-            -framework AppKit -framework WebKit -framework CryptoKit \
+            -framework AppKit -framework Security -framework WebKit -framework CryptoKit \
             macos/Tests/run_tests.swift \
             macos/CineJoy/GitHubUpdater.swift \
             macos/CineJoy/DesktopWebScripts.swift \

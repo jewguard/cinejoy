@@ -45,9 +45,16 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedServiceHost("sub.cloudflarecaptcha.com"), "sub.cloudflarecaptcha.com allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("dnstest.dev"), "dnstest.dev allowed")
         assertTrue(AdBlockerRules.isAllowedServiceHost("check.ddos-guard.net"), "check.ddos-guard.net allowed")
-        assertTrue(AdBlockerRules.isAllowedServiceHost("a.wing.st"), "all non-empty hosts unblocked")
+        assertTrue(!AdBlockerRules.isAllowedServiceHost("a.wing.st"), "a.wing.st tracker rejected")
         assertTrue(!AdBlockerRules.isAllowedServiceHost(""), "empty host rejected")
-        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://a.wing.st/ad.js")), "domains unblocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://a.wing.st/ad.js")), "a.wing.st tracker blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://doubleclick.net/pixel")), "ad host blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://googlesyndication.com/pagead/js")), "googlesyndication blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://popads.net/js/p.js")), "popads blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://cdn.example.com/popunder/loader.js")), "popunder fragment blocked")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://api2.wing.st/health")), "api2.wing.st allowed")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://subs2.wing.st/sub/1.vtt")), "subs2.wing.st allowed")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://lightspeed.st/hls/x.m3u8")), "lightspeed.st hls stream allowed")
         assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://server2.wing.st/api/auth/login")), "auth login not blocked")
         assertTrue(AdBlockerRules.isCineJoyHttpsURL(URL(string: "https://cinejoy.pk/watch/1")), "cinejoy https valid")
         assertTrue(!AdBlockerRules.isCineJoyHttpsURL(URL(string: "http://cinejoy.pk/")), "cinejoy http rejected")
@@ -72,6 +79,27 @@ enum MacTestRunner {
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[::1]/video.mp4"), "IPv6 loopback rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fe80::1]/video.mp4"), "IPv6 link-local rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fd00::1]/video.mp4"), "IPv6 ULA rejected")
+        assertTrue(AdBlockerRules.isDisallowedIPAddress("100.64.0.1"), "CGNAT IP rejected")
+        assertTrue(!AdBlockerRules.isDisallowedIPAddress("1.1.1.1"), "public IP allowed")
+        assertTrue(AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["1.1.1.1"] }), "public DNS host allowed")
+        assertTrue(!AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["100.64.0.1"] }), "CGNAT DNS resolution rejected")
+        assertTrue(!AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["169.254.169.254"] }), "metadata DNS resolution rejected")
+        assertTrue(!AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["fe80::1"] }), "IPv6 link-local DNS resolution rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://cdn.example.com:8443/video.mp4"), "non-443 media URL rejected")
+        assertTrue(
+            !AdBlockerRules.isAllowedMediaURL("https://100.64.0.1/video.mp4") &&
+            !AdBlockerRules.isAllowedMediaURL("https://[fc00::1]/video.mp4"),
+            "CGNAT and fc00 media URLs rejected"
+        )
+        let validBridgeTok = String(repeating: "a1", count: 32)
+        let cjURL = URL(string: "https://cinejoy.pk/settings")!
+        assertTrue(BridgeTokenValidator.validateCall(providedToken: validBridgeTok, expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: true), "valid bridge call accepted")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: nil, expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: true), "missing token rejected")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: String(repeating: "b2", count: 32), expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: true), "wrong token rejected")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: validBridgeTok, expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: false), "non-main-frame bridge call rejected")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: validBridgeTok, expectedToken: validBridgeTok, topFrameURL: URL(string: "https://evil.example/"), isMainFrame: true), "non-cinejoy origin bridge call rejected")
+        assertTrue(BridgeTokenValidator.isRecentUserGesture(lastInputTime: 100.0, now: 101.0), "fresh user gesture accepted")
+        assertTrue(!BridgeTokenValidator.isRecentUserGesture(lastInputTime: 100.0, now: 105.0), "stale user gesture rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://2130706433/video.mp4"), "decimal loopback rejected")
         let cleanHdrs = AdBlockerRules.sanitizeMediaHeaders([
             "referer": "https://cinejoy.pk/",
@@ -91,15 +119,19 @@ enum MacTestRunner {
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: true), "https turnstile nav allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cinejoy.pk/"), isMainFrame: true), "http cinejoy nav rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/"), isMainFrame: true), "external main-frame HTTPS nav rejected")
-        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/embed"), isMainFrame: false), "external subframe HTTPS nav allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/embed"), isMainFrame: false), "arbitrary external subframe HTTPS rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com:8443/turnstile"), isMainFrame: false), "non-443 subframe rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: false), "Turnstile subframe allowed")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://check.ddos-guard.net/challenge"), isMainFrame: false), "challenge subframe allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://127.0.0.1/"), isMainFrame: false), "loopback IPv4 subframe rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[::1]/"), isMainFrame: false), "loopback IPv6 subframe rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[fc00::1]/"), isMainFrame: true), "ULA IPv6 nav rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[fe80::1]/"), isMainFrame: true), "link-local IPv6 nav rejected")
-        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://subs2.wing.st/subtitles"), isMainFrame: false), "subs2 subtitle subframe allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://subs2.wing.st/subtitles"), isMainFrame: false), "non-subframe service host rejected in subframe")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cdn.example/frame"), isMainFrame: false), "http subframe rejected")
 
-        assertTrue(AdBlockerRules.buildContentRuleListJSON() == nil, "content rule list disabled when domains unblocked")
+        let contentRules = AdBlockerRules.buildContentRuleListJSON() ?? ""
+        assertTrue(contentRules.contains("a\\.wing\\.st") && contentRules.contains("ignore-previous-rules"), "content rule list built with tracker block and service exemptions")
 
         assertTrue(GitHubUpdater.isNewerVersion(tag: "v1.0.4", currentVersion: "1.0.3"), "v1.0.4 > 1.0.3")
         assertTrue(GitHubUpdater.isNewerVersion(tag: "  v1.0.4\n", currentVersion: "1.0.3"), "trimmed v1.0.4 > 1.0.3")
@@ -169,6 +201,16 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.validateApplyUpdatePaths(sourceURL: stagedApp, targetURL: symContentsParent, updatesRootURL: updatesRoot), "symlinked Contents in target rejected")
 
         assertTrue(!GitHubUpdater.isTargetBundleWritable(URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/CineJoy.app")), "AppTranslocation rejected")
+
+        assertTrue(GitHubUpdater.isValidTeamIdentifier("ABCDE12345"), "valid Apple Team ID accepted")
+        assertTrue(!GitHubUpdater.isValidTeamIdentifier("abcde12345"), "lowercase Team ID rejected")
+        assertTrue(!GitHubUpdater.isValidTeamIdentifier(""), "empty Team ID rejected")
+        assertEqual(GitHubUpdater.expectedTeamIdentifier(from: ["CineJoyExpectedTeamID": "  TEAM123456 \n"]) ?? "", "TEAM123456", "team ID extracted from plist dict")
+        assertTrue(GitHubUpdater.expectedTeamIdentifier(from: ["CineJoyExpectedTeamID": ""]) == nil, "blank team ID fails closed")
+        assertTrue(GitHubUpdater.buildCodesignRequirementString(expectedTeamID: nil) == nil, "requirement fails closed without Team ID")
+        assertTrue((GitHubUpdater.buildCodesignRequirementString(expectedTeamID: "TEAM123456") ?? "").contains("subject.OU"), "requirement pins Team ID OU")
+        assertTrue(!GitHubUpdater.verifyCodesignStrict(stagedApp, expectedTeamIDOverride: "TEAM123456"), "unsigned app bundle rejected even with Team ID")
+        assertTrue(!GitHubUpdater.verifyCodesignStrict(stagedApp, expectedTeamIDOverride: nil), "missing Team ID fails closed")
 
         var launchCount = 0
         var shouldThrowOnLaunch = true
@@ -262,7 +304,13 @@ enum MacTestRunner {
         assertTrue(docStart.contains(".login-panel"), "macOS .login-panel notice mount present")
         assertTrue(docEnd.contains("webkitDisplayingFullscreen"), "macOS webkit fullscreen exit guard present")
         assertTrue(docEnd.contains("preferStorage"), "macOS storage zoom precedence present")
-        assertTrue(docEnd.contains("Storage.prototype.setItem"), "macOS same-tab setItem hook present")
+        assertTrue(docStart.contains("Storage.prototype.setItem"), "macOS same-tab setItem hook in page world")
+        assertTrue(docStart.contains("__cj_route_changed"), "macOS route event dispatched from page world")
+        assertTrue(docEnd.contains("__cinejoySetBridgeToken"), "macOS bridge token setter present")
+        assertTrue(docEnd.contains("__cinejoyResetApplyState"), "macOS apply reset hook present")
+        assertTrue(docEnd.contains("__cinejoySyncUpdateState"), "macOS unified update state hook present")
+        assertTrue(docEnd.contains("isTrustedUserGesture"), "macOS user gesture check present")
+        assertTrue(docEnd.contains("Mirror (git.jewguard.dev)"), "macOS mirror label present")
         assertTrue(docEnd.contains("vid.style.objectFit"), "macOS inline objectFit read present")
         assertTrue(docEnd.contains("attributeFilter: [\"class\", \"style\"]"), "macOS style mutation observer present")
         assertTrue(docEnd.contains("data-layout"), "macOS update banner data-layout present")
@@ -348,6 +396,175 @@ enum MacTestRunner {
         assertEqual(cl.added, ["Native macOS arm64 app"], "changelog added")
         assertEqual(cl.fixed, ["Turnstile signup"], "changelog fixed")
         assertEqual(cl.removed, ["Fullscreen toggle"], "changelog removed")
+
+        assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-macos-arm64.zip")!, source: .gitea), "gitea release download URL allowed")
+        assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/attachments/12345")!, source: .gitea), "gitea attachment URL allowed")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/other/repo/releases/download/v1.0.8/a.zip")!, source: .gitea), "gitea wrong repo rejected")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://github.com/jewguard/cinejoy/releases/download/v1.0.8/a.zip")!, source: .gitea), "cross-source GitHub URL rejected for Gitea")
+        assertTrue(!GitHubUpdater.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/a.zip")!, source: .github), "cross-source Gitea URL rejected for GitHub")
+
+        let mirrorZipSrc = tmpRoot.appendingPathComponent("MirrorPayload", isDirectory: true)
+        let mirrorBundleSrc = mirrorZipSrc.appendingPathComponent("CineJoy.app", isDirectory: true)
+        try createMockAppBundle(at: mirrorBundleSrc, bundleId: "pk.cinejoy.macos", includeExecutable: true)
+        let mirrorArchiveURL = tmpRoot.appendingPathComponent("cinejoy-macos-arm64.zip")
+        let dittoZipProc = Process()
+        dittoZipProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        dittoZipProc.arguments = ["-c", "-k", "--keepParent", mirrorBundleSrc.path, mirrorArchiveURL.path]
+        try dittoZipProc.run()
+        dittoZipProc.waitUntilExit()
+        assertEqual(dittoZipProc.terminationStatus, Int32(0), "created test macOS zip")
+        let archiveData = try Data(contentsOf: mirrorArchiveURL)
+        let archiveSha = GitHubUpdater.sha256Hex(fileURL: mirrorArchiveURL)!
+
+        func runMacCheck(_ updater: GitHubUpdater, manual: Bool = true) -> MacUpdateCheckResult {
+            var got: MacUpdateCheckResult?
+            updater.checkForUpdateDetailed(manual: manual) { res in
+                got = res
+            }
+            let deadline = Date().addingTimeInterval(5.0)
+            while got == nil && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+            }
+            assertTrue(got != nil, "macOS update check completed before timeout")
+            return got!
+        }
+
+        let mirrorAssetURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-macos-arm64.zip"
+        let mirrorSumsURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"
+        let validGiteaPayload = """
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\\n- Mirror update","assets":[{"name":"cinejoy-macos-arm64.zip","browser_download_url":"\(mirrorAssetURL)"},{"name":"SHA256SUMS.txt","browser_download_url":"\(mirrorSumsURL)"}]}
+        """.data(using: .utf8)!
+        let validSumsData = "\(archiveSha)  cinejoy-macos-arm64.zip\n".data(using: .utf8)!
+
+        let fallbackStatuses = [404, 410, 451, 403, 0, 502]
+        for (idx, ghCode) in fallbackStatuses.enumerated() {
+            let caseRoot = updatesRoot.appendingPathComponent("case-\(idx)", isDirectory: true)
+            var ghMetaHits = 0
+            var giteaSentEtag: String? = "unexpected"
+            let ghUpdater = GitHubUpdater(
+                currentVersion: "1.0.7",
+                updatesRootOverride: caseRoot,
+                targetBundleOverride: targetApp,
+                codesignVerifier: { _ in true },
+                mockTransport: { req in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                        ghMetaHits += 1
+                        if ghCode == 0 { return nil }
+                        return MacFetchResult(statusCode: ghCode)
+                    }
+                    if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                        giteaSentEtag = req.value(forHTTPHeaderField: "If-None-Match")
+                        return MacFetchResult(statusCode: 200, data: validGiteaPayload)
+                    }
+                    if abs == mirrorSumsURL {
+                        return MacFetchResult(statusCode: 200, data: validSumsData)
+                    }
+                    if abs == mirrorAssetURL {
+                        return MacFetchResult(statusCode: 200, data: archiveData)
+                    }
+                    return nil
+                }
+            )
+            let res = runMacCheck(ghUpdater, manual: false)
+            assertEqual(res.status, .available, "macOS fallback case \(ghCode) reaches Gitea available")
+            assertEqual(res.source, .gitea, "macOS fallback reports gitea source")
+            assertTrue(giteaSentEtag == nil, "GitHub ETag never sent to Gitea")
+            if ghCode == 0 || ghCode >= 500 {
+                assertEqual(ghMetaHits, 2, "macOS retries GitHub once before Gitea fallback")
+            }
+            ghUpdater.shutdown()
+        }
+
+        let emptyJsonRoot = updatesRoot.appendingPathComponent("case-empty-json", isDirectory: true)
+        let emptyJsonUpdater = GitHubUpdater(
+            currentVersion: "1.0.7",
+            updatesRootOverride: emptyJsonRoot,
+            targetBundleOverride: targetApp,
+            codesignVerifier: { _ in true },
+            mockTransport: { req in
+                let abs = req.url?.absoluteString ?? ""
+                if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 200, data: Data())
+                }
+                if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 200, data: validGiteaPayload)
+                }
+                if abs == mirrorSumsURL {
+                    return MacFetchResult(statusCode: 200, data: validSumsData)
+                }
+                if abs == mirrorAssetURL {
+                    return MacFetchResult(statusCode: 200, data: archiveData)
+                }
+                return nil
+            }
+        )
+        let emptyRes = runMacCheck(emptyJsonUpdater)
+        assertEqual(emptyRes.status, .available, "macOS empty GitHub JSON falls back to Gitea")
+        emptyJsonUpdater.shutdown()
+
+        let offlineUpdater = GitHubUpdater(
+            currentVersion: "1.0.7",
+            updatesRootOverride: updatesRoot.appendingPathComponent("case-offline", isDirectory: true),
+            targetBundleOverride: targetApp,
+            codesignVerifier: { _ in true },
+            mockTransport: { _ in nil }
+        )
+        let offlineRes = runMacCheck(offlineUpdater)
+        assertEqual(offlineRes.status, .offline, "macOS both sources down returns offline")
+        assertEqual(offlineRes.source, .offline, "macOS offline source preserved")
+        offlineUpdater.shutdown()
+
+        let badSumsUpdater = GitHubUpdater(
+            currentVersion: "1.0.7",
+            updatesRootOverride: updatesRoot.appendingPathComponent("case-bad-sha", isDirectory: true),
+            targetBundleOverride: targetApp,
+            codesignVerifier: { _ in true },
+            mockTransport: { req in
+                let abs = req.url?.absoluteString ?? ""
+                if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 404)
+                }
+                if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 200, data: validGiteaPayload)
+                }
+                if abs == mirrorSumsURL {
+                    return MacFetchResult(statusCode: 200, data: "\(String(repeating: "0", count: 64))  cinejoy-macos-arm64.zip\n".data(using: .utf8)!)
+                }
+                if abs == mirrorAssetURL {
+                    return MacFetchResult(statusCode: 200, data: archiveData)
+                }
+                return nil
+            }
+        )
+        let badShaRes = runMacCheck(badSumsUpdater)
+        assertEqual(badShaRes.status, .error, "macOS Gitea checksum mismatch fails closed")
+        assertTrue(badShaRes.staged == nil, "macOS Gitea checksum mismatch stages nothing")
+        badSumsUpdater.shutdown()
+
+        let downgradePayload = """
+        {"tag_name":"v1.0.2","draft":false,"prerelease":false,"body":"","assets":[]}
+        """.data(using: .utf8)!
+        let downgradeUpdater = GitHubUpdater(
+            currentVersion: "1.0.7",
+            updatesRootOverride: updatesRoot.appendingPathComponent("case-downgrade", isDirectory: true),
+            targetBundleOverride: targetApp,
+            codesignVerifier: { _ in true },
+            mockTransport: { req in
+                let abs = req.url?.absoluteString ?? ""
+                if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 404)
+                }
+                if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 200, data: downgradePayload)
+                }
+                return nil
+            }
+        )
+        let downRes = runMacCheck(downgradeUpdater)
+        assertEqual(downRes.status, .upToDate, "macOS Gitea downgrade tag rejected")
+        assertTrue(downRes.staged == nil, "macOS Gitea downgrade stages nothing")
+        downgradeUpdater.shutdown()
 
         print("ALL MACOS SWIFT TESTS PASSED")
     }

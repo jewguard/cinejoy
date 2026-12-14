@@ -123,16 +123,52 @@ object PlatformWebEngine {
         return;
     }
 
+    var _pendingNativeActions = [];
+    function isValidBridgeToken(tk) {
+        return typeof tk === "string" && /^[0-9a-f]{64}$/.test(tk);
+    }
+
     function postNativeAction(name, payload) {
         try {
+            if (!isValidBridgeToken(_tk)) {
+                _pendingNativeActions.push({ name: name, payload: payload });
+                if (_pendingNativeActions.length > 16) {
+                    _pendingNativeActions.shift();
+                }
+                return true;
+            }
             if (window.__cinejoyBridge && typeof window.__cinejoyBridge.postMessage === "function") {
                 var msg = payload ? payload : {};
                 msg.type = name;
+                msg.token = _tk;
                 window.__cinejoyBridge.postMessage(JSON.stringify(msg));
                 return true;
             }
         } catch (eMsg) {}
         return false;
+    }
+
+    function flushPendingNativeActions() {
+        if (!isValidBridgeToken(_tk) || _pendingNativeActions.length === 0) {
+            return;
+        }
+        var queued = _pendingNativeActions.splice(0, _pendingNativeActions.length);
+        for (var qi = 0; qi < queued.length; qi++) {
+            var item = queued[qi];
+            if (!postNativeAction(item.name, item.payload) && window.__cinejoyNative && window.__cinejoyNative[item.name]) {
+                try {
+                    if (item.name === "setWatchSurfaceTransparent") {
+                        window.__cinejoyNative.setWatchSurfaceTransparent(_tk, !!(item.payload && item.payload.transparent));
+                    } else if (item.name === "setWebVideoPlaying") {
+                        window.__cinejoyNative.setWebVideoPlaying(_tk, !!(item.payload && item.payload.playing));
+                    } else if (item.name === "setInputFocused") {
+                        window.__cinejoyNative.setInputFocused(_tk, !!(item.payload && item.payload.focused));
+                    } else {
+                        window.__cinejoyNative[item.name](_tk);
+                    }
+                } catch (eFb) {}
+            }
+        }
     }
 
     function ensureTvViewport() {
@@ -2138,6 +2174,10 @@ object PlatformWebEngine {
             return "tap:" + prepareTapCoords(el, false);
         }
 
+        if (el.closest && (el.closest("#cinejoy-update-card") || el.closest("#cinejoy-app-updates"))) {
+            return "tap:" + prepareTapCoords(el, false);
+        }
+
         var hasParentButton = !!(el.parentElement && el.parentElement.closest && el.parentElement.closest("button"));
         if (typeof el.click === "function") {
             if (hasParentButton) {
@@ -2659,6 +2699,7 @@ object PlatformWebEngine {
             value: function(nextTk, shouldRefresh) {
                 if (typeof nextTk === "string" && /^[0-9a-f]{64}$/.test(nextTk)) {
                     _tk = nextTk;
+                    flushPendingNativeActions();
                 }
                 if (shouldRefresh) {
                     refresh();
