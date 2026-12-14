@@ -36,6 +36,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -160,6 +161,8 @@ class MainActivity : AppCompatActivity() {
     private var updaterScheduled = false
     private var needsWebViewRecreation = false
     private val bridgeTokenManager = BridgeTokenManager()
+    private var lastNativeUserInputMs = 0L
+    private var activeConfirmDialog: AlertDialog? = null
     private val cookieFlushExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "CineJoyCookieFlush").apply {
             isDaemon = true
@@ -179,6 +182,73 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasRecentNativeUserGesture(): Boolean {
+        return bridgeTokenManager.isRecentUserGesture(lastNativeUserInputMs)
+    }
+
+    private fun resetWebApplyState() {
+        if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        cinejoyWebView.evaluateJavascript(
+            "if (window.__cinejoyResetApplyState) { window.__cinejoyResetApplyState(); }",
+            null
+        )
+    }
+
+    private fun showNativeConfirmationDialog(
+        title: String,
+        message: String,
+        positiveLabel: String,
+        onConfirm: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        if (isFinishing || isDestroyed || activeConfirmDialog?.isShowing == true) {
+            onCancel()
+            return
+        }
+        isWebInputFocused = false
+        var confirmed = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setCancelable(true)
+            .setPositiveButton(positiveLabel) { d, _ ->
+                confirmed = true
+                activeConfirmDialog = null
+                d.dismiss()
+                onConfirm()
+            }
+            .setNegativeButton("Cancel") { d, _ ->
+                d.cancel()
+            }
+            .create()
+        dialog.setOnCancelListener {
+            if (activeConfirmDialog === dialog) {
+                activeConfirmDialog = null
+            }
+        }
+        dialog.setOnDismissListener {
+            if (activeConfirmDialog === dialog) {
+                activeConfirmDialog = null
+            }
+            if (!confirmed) {
+                onCancel()
+            }
+        }
+        dialog.setOnShowListener {
+            val posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val negBtn = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            posBtn?.isFocusable = true
+            posBtn?.isFocusableInTouchMode = true
+            negBtn?.isFocusable = true
+            negBtn?.isFocusableInTouchMode = true
+            negBtn?.requestFocus()
+        }
+        activeConfirmDialog = dialog
+        dialog.show()
+    }
+
     private fun handleBridgeAction(type: String, obj: JSONObject?) {
         when (type) {
             "releaseVideoOverlay" -> isWebVideoPlaying = false
@@ -192,9 +262,21 @@ class MainActivity : AppCompatActivity() {
             }
             "onWebContentRendered" -> handleWebContentRendered()
             "applyUpdateNow" -> {
-                if (!isFinishing && !isDestroyed && ::updater.isInitialized) {
-                    updater.applyUpdateNowAsync()
+                if (!hasRecentNativeUserGesture()) {
+                    resetWebApplyState()
+                    return
                 }
+                showNativeConfirmationDialog(
+                    title = "Install Update",
+                    message = "Restart CineJoy to install the available update?",
+                    positiveLabel = "Restart & Install",
+                    onConfirm = {
+                        if (!isFinishing && !isDestroyed && ::updater.isInitialized) {
+                            updater.applyUpdateNowAsync()
+                        }
+                    },
+                    onCancel = { resetWebApplyState() }
+                )
             }
             "dismissUpdateBanner" -> {
                 pendingUpdateBannerJson = null
@@ -202,13 +284,46 @@ class MainActivity : AppCompatActivity() {
                     updater.deferUpdateOnClose()
                 }
             }
-            "setAutoUpdateEnabled" -> handleSetAutoUpdateEnabled(obj?.optBoolean("enabled", true) ?: true)
+            "setAutoUpdateEnabled" -> {
+                val enabled = obj?.optBoolean("enabled", true) ?: true
+                if (!hasRecentNativeUserGesture()) {
+                    syncNativeAutoUpdateStateToWeb()
+                    return
+                }
+                val title = if (enabled) "Enable Auto-Update?" else "Disable Auto-Update?"
+                val message = if (enabled) {
+                    "Allow CineJoy to check for and install app updates automatically?"
+                } else {
+                    "Turn off automatic app update checks and downloads?"
+                }
+                showNativeConfirmationDialog(
+                    title = title,
+                    message = message,
+                    positiveLabel = if (enabled) "Enable" else "Disable",
+                    onConfirm = { handleSetAutoUpdateEnabled(enabled) },
+                    onCancel = { syncNativeAutoUpdateStateToWeb() }
+                )
+            }
             "checkForUpdatesNow" -> handleCheckForUpdatesNow()
             "openNativePlayer" -> {
                 val url = obj?.optString("url", "")
+                if (url.isNullOrBlank() || !AdBlockerFilter.isAllowedMediaUrl(url) || !hasRecentNativeUserGesture()) {
+                    return
+                }
                 val hdrs = obj?.optString("headersJson", "")
                 val startPos = obj?.optLong("startPositionMs", 0L) ?: 0L
-                handleOpenNativePlayer(url, hdrs, startPos)
+                val hostLabel = try {
+                    android.net.Uri.parse(url).host?.takeIf { it.isNotBlank() } ?: "media stream"
+                } catch (_: Throwable) {
+                    "media stream"
+                }
+                showNativeConfirmationDialog(
+                    title = "Open Native Player?",
+                    message = "Switch to the native player for $hostLabel?",
+                    positiveLabel = "Open Player",
+                    onConfirm = { handleOpenNativePlayer(url, hdrs, startPos) },
+                    onCancel = {}
+                )
             }
             "pulseMouseHover" -> handlePulseMouseHover()
         }
@@ -220,12 +335,13 @@ class MainActivity : AppCompatActivity() {
                 return@runOnUiThread
             }
             val currentUrl = cinejoyWebView.url
-            if (!AdBlockerFilter.isCineJoyHttpsUrl(currentUrl)) {
-                return@runOnUiThread
-            }
             val obj = try {
                 JSONObject(raw)
             } catch (_: Throwable) {
+                return@runOnUiThread
+            }
+            val providedToken = if (obj.has("token")) obj.optString("token", "") else null
+            if (!bridgeTokenManager.validateCall(providedToken, currentUrl, isMainFrame = true)) {
                 return@runOnUiThread
             }
             val type = obj.optString("type", "")
@@ -279,6 +395,7 @@ class MainActivity : AppCompatActivity() {
             if (!AdBlockerFilter.isCineJoyHttpsUrl(currentUrl)) {
                 return@checkForUpdateDetailedAsync
             }
+            syncNativeAutoUpdateStateToWeb()
             SpatialNavigationEngine.deliverUpdateCheckResult(cinejoyWebView, result.toResultJson())
         }
     }
@@ -387,9 +504,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun applyUpdateNow(token: String?) {
             runIfTrustedOrigin(token) {
-                if (!isFinishing && !isDestroyed && ::updater.isInitialized) {
-                    updater.applyUpdateNowAsync()
-                }
+                handleBridgeAction("applyUpdateNow", null)
             }
         }
 
@@ -406,7 +521,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setAutoUpdateEnabled(token: String?, enabled: Boolean) {
             runIfTrustedOrigin(token) {
-                handleSetAutoUpdateEnabled(enabled)
+                val obj = JSONObject().put("enabled", enabled)
+                handleBridgeAction("setAutoUpdateEnabled", obj)
             }
         }
 
@@ -420,7 +536,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openNativePlayer(token: String?, streamUrl: String?, headersJson: String?, startPositionMs: Long) {
             runIfTrustedOrigin(token) {
-                handleOpenNativePlayer(streamUrl, headersJson, startPositionMs)
+                val obj = JSONObject()
+                    .put("url", streamUrl ?: "")
+                    .put("headersJson", headersJson ?: "")
+                    .put("startPositionMs", startPositionMs)
+                handleBridgeAction("openNativePlayer", obj)
             }
         }
 
@@ -603,12 +723,15 @@ class MainActivity : AppCompatActivity() {
         if (isWebViewDestroyed || !::updater.isInitialized || !updater.isAutoUpdateEnabled()) {
             return
         }
-        updater.checkForUpdateAsync { info ->
-            if (!::updater.isInitialized) {
-                return@checkForUpdateAsync
+        updater.checkForUpdateDetailedAsync(manual = false) { result ->
+            if (!::updater.isInitialized || isWebViewDestroyed) {
+                return@checkForUpdateDetailedAsync
             }
-            pendingUpdateBannerJson = info.toBannerJson()
-            pushUpdateBannerIfReady()
+            syncNativeAutoUpdateStateToWeb()
+            if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
+                pendingUpdateBannerJson = result.staged.toBannerJson()
+                pushUpdateBannerIfReady()
+            }
         }
     }
 
@@ -667,6 +790,12 @@ class MainActivity : AppCompatActivity() {
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
+                val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
+                    bridgeTokenManager.rotateToken(url)
+                } else {
+                    bridgeTokenManager.invalidate()
+                    null
+                }
                 if (!supportsModernWebViewBridge) {
                     if (BuildConfig.IS_TV_PLATFORM && AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                         val earlyTv = PlatformWebEngine.buildEarlyTvDocumentStartScript()
@@ -674,15 +803,9 @@ class MainActivity : AppCompatActivity() {
                             webView.evaluateJavascript(earlyTv, null)
                         }
                     }
-                    val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
-                        bridgeTokenManager.rotateToken(url)
-                    } else {
-                        bridgeTokenManager.invalidate()
-                        null
-                    }
                     SpatialNavigationEngine.applyNetworkAndPresets(webView, token)
-                } else if (!AdBlockerFilter.isCineJoyHttpsUrl(url)) {
-                    bridgeTokenManager.invalidate()
+                } else {
+                    SpatialNavigationEngine.syncBridgeTokens(webView, token)
                 }
             },
             onLoadError = { message, failedUrl ->
@@ -697,9 +820,17 @@ class MainActivity : AppCompatActivity() {
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
                 val isCineJoy = AdBlockerFilter.isCineJoyHttpsUrl(url)
+                val token = if (isCineJoy) {
+                    bridgeTokenManager.ensureToken(url)
+                } else {
+                    bridgeTokenManager.invalidate()
+                    null
+                }
                 if (supportsModernWebViewBridge) {
                     if (isCineJoy) {
+                        SpatialNavigationEngine.syncBridgeTokens(webView, token)
                         SpatialNavigationEngine.injectPlatformScript(webView) {
+                            SpatialNavigationEngine.syncBridgeTokens(webView, token)
                             syncNativeAutoUpdateStateToWeb()
                             pushUpdateBannerIfReady()
                         }
@@ -707,12 +838,6 @@ class MainActivity : AppCompatActivity() {
                         dismissSplashAfterRender(webView)
                     }
                 } else {
-                    val token = if (isCineJoy) {
-                        bridgeTokenManager.ensureToken(url)
-                    } else {
-                        bridgeTokenManager.invalidate()
-                        null
-                    }
                     SpatialNavigationEngine.injectIntoWebView(webView, token) {
                         syncNativeAutoUpdateStateToWeb()
                         pushUpdateBannerIfReady()
@@ -732,13 +857,13 @@ class MainActivity : AppCompatActivity() {
                 if (!onWatch) {
                     isWebVideoPlaying = false
                 }
-                if (!supportsModernWebViewBridge) {
-                    if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
-                        SpatialNavigationEngine.syncBridgeTokens(webView, bridgeTokenManager.ensureToken(url))
-                    } else {
-                        bridgeTokenManager.invalidate()
-                    }
+                val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
+                    bridgeTokenManager.ensureToken(url)
+                } else {
+                    bridgeTokenManager.invalidate()
+                    null
                 }
+                SpatialNavigationEngine.syncBridgeTokens(webView, token)
                 if (samePathOnly) {
                     SpatialNavigationEngine.reconcileInputFocus(webView)
                 } else {
@@ -857,6 +982,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         SpatialNavigationEngine.syncNativeAutoUpdateState(cinejoyWebView, updater.isAutoUpdateEnabled())
+        SpatialNavigationEngine.syncUpdateState(cinejoyWebView, updater.buildSyncStateJson())
     }
 
     private fun pushUpdateBannerIfReady() {
@@ -1253,7 +1379,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(targetWebView, true)
+            cookieManager.setAcceptThirdPartyCookies(targetWebView, false)
         } catch (_: Throwable) {
         }
 
@@ -1347,7 +1473,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_UP) {
+            lastNativeUserInputMs = SystemClock.uptimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            lastNativeUserInputMs = SystemClock.uptimeMillis()
+        }
         if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
             return super.dispatchKeyEvent(event)
         }
@@ -1691,6 +1827,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            activeConfirmDialog?.dismiss()
+        } catch (_: Throwable) {
+        }
+        activeConfirmDialog = null
         cancelBlankWatchdog()
         cancelPendingBackgroundPause()
         mainHandler.removeCallbacks(splashFallbackRunnable)

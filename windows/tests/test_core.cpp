@@ -29,9 +29,16 @@ int main() {
     expect(isAllowedServiceHost("cdn.cloudflarecaptcha.com"), "cdn.cloudflarecaptcha.com allowed");
     expect(isAllowedServiceHost("dnstest.dev"), "dnstest.dev allowed");
     expect(isAllowedServiceHost("check.ddos-guard.net"), "check.ddos-guard.net allowed");
-    expect(isAllowedServiceHost("a.wing.st"), "all non-empty hosts unblocked");
+    expect(!isAllowedServiceHost("a.wing.st"), "a.wing.st tracker rejected");
     expect(!isAllowedServiceHost(""), "empty host rejected");
-    expect(!isBlockedUrl("https://a.wing.st/ads.js"), "domains unblocked");
+    expect(isBlockedUrl("https://a.wing.st/ads.js"), "a.wing.st tracker blocked");
+    expect(isBlockedUrl("https://doubleclick.net/pixel"), "doubleclick blocked");
+    expect(isBlockedUrl("https://googlesyndication.com/pagead/js"), "googlesyndication blocked");
+    expect(isBlockedUrl("https://popads.net/js/p.js"), "popads blocked");
+    expect(isBlockedUrl("https://cdn.example.com/popunder/loader.js"), "popunder fragment blocked");
+    expect(!isBlockedUrl("https://api2.wing.st/health"), "api2.wing.st unblocked");
+    expect(!isBlockedUrl("https://subs2.wing.st/sub/1.vtt"), "subs2.wing.st unblocked");
+    expect(!isBlockedUrl("https://lightspeed.st/hls/x.m3u8"), "lightspeed.st hls stream unblocked");
     expect(!isBlockedUrl("https://server2.wing.st/api/auth/register"), "auth register not blocked");
     expect(isCineJoyHttpsUrl("https://cinejoy.pk/"), "https cinejoy valid");
     expect(!isCineJoyHttpsUrl("http://cinejoy.pk/"), "http cinejoy rejected");
@@ -49,9 +56,12 @@ int main() {
     expect(isCineJoyHost("cinejoy.pk"), "cinejoy.pk strict host allowed");
     expect(isCineJoyHost("www.cinejoy.pk"), "www.cinejoy.pk strict host allowed");
     expect(!isCineJoyHost("sub.cinejoy.pk"), "sub.cinejoy.pk strict host rejected");
-    expect(isAllowedNavigationUrl("https://a.wing.st/", true), "wing.st service host main-frame nav allowed");
+    expect(!isAllowedNavigationUrl("https://a.wing.st/", true), "tracker main-frame nav rejected");
     expect(!isAllowedNavigationUrl("https://cdn.example/", true), "external host main-frame nav rejected");
-    expect(isAllowedNavigationUrl("https://cdn.example/embed", false), "https subframe nav allowed");
+    expect(!isAllowedNavigationUrl("https://cdn.example/embed", false), "arbitrary external subframe nav rejected");
+    expect(!isAllowedNavigationUrl("https://challenges.cloudflare.com:8443/turnstile", false), "non-443 subframe nav rejected");
+    expect(isAllowedNavigationUrl("https://challenges.cloudflare.com/turnstile", false), "Turnstile subframe nav allowed");
+    expect(isAllowedNavigationUrl("https://check.ddos-guard.net/challenge", false), "challenge subframe nav allowed");
     expect(!isAllowedNavigationUrl("http://cdn.example/embed", false), "http subframe nav rejected");
     expect(!isAllowedNavigationUrl("https://127.0.0.1/", false), "loopback IPv4 subframe nav rejected");
     expect(!isAllowedNavigationUrl("https://[::1]/", false), "loopback IPv6 subframe nav rejected");
@@ -169,6 +179,14 @@ int main() {
             cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, existingTarget, updatesDir, &resolvedTarget) &&
                 !resolvedTarget.empty(),
             "existing regular exe target accepted with canonical path"
+        );
+        expect(
+            !cinejoy::win_updater::verifyAuthenticodeSignature(stagedExe, "CineJoy Publisher", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            "unsigned exe fails pinned Authenticode verification"
+        );
+        expect(
+            !cinejoy::win_updater::verifyAuthenticodeSignature(stagedExe, "", ""),
+            "unsigned exe fails Authenticode verification even with empty expectations"
         );
         expect(
             !cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, missingTarget, updatesDir),
@@ -358,6 +376,191 @@ int main() {
     expect(scriptView.find(L"z-index:25") != std::wstring::npos, "watch compact pill z-index present");
     expect(scriptView.find(L"var(--theme-global-accentA") != std::wstring::npos, "accent theme hook present");
     expect(scriptView.find(L"retryAfterSeconds") != std::wstring::npos, "retryAfterSeconds UI handling present");
+    expect(scriptView.find(L"__cinejoySetBridgeToken") != std::wstring::npos, "bridge token setter present");
+    expect(scriptView.find(L"__cinejoyResetApplyState") != std::wstring::npos, "apply reset hook present");
+    expect(scriptView.find(L"__cinejoySyncUpdateState") != std::wstring::npos, "unified update state sync present");
+    expect(scriptView.find(L"isTrustedUserGesture") != std::wstring::npos, "user gesture guard present");
+    expect(scriptView.find(L"Mirror (git.jewguard.dev)") != std::wstring::npos, "mirror source label present");
+
+    const std::string validTok(64, 'a');
+    expect(
+        BridgeAuthValidator::validateBridgeMessage(
+            validTok,
+            validTok,
+            "https://cinejoy.pk/settings",
+            "https://cinejoy.pk/settings",
+            true,
+            1000ULL,
+            2000ULL
+        ),
+        "valid bridge message accepted"
+    );
+    expect(
+        !BridgeAuthValidator::validateBridgeMessage(
+            "bad",
+            validTok,
+            "https://cinejoy.pk/settings",
+            "https://cinejoy.pk/settings",
+            false,
+            0ULL,
+            0ULL
+        ),
+        "wrong bridge token rejected"
+    );
+    expect(
+        !BridgeAuthValidator::validateBridgeMessage(
+            validTok,
+            validTok,
+            "https://cinejoy.pk/settings",
+            "https://evil.example/frame",
+            false,
+            0ULL,
+            0ULL
+        ),
+        "mismatched sender origin rejected"
+    );
+    expect(
+        !BridgeAuthValidator::validateBridgeMessage(
+            validTok,
+            validTok,
+            "https://cinejoy.pk/settings",
+            "https://cinejoy.pk/settings",
+            true,
+            1000ULL,
+            4000ULL
+        ),
+        "stale user gesture rejected"
+    );
+
+    expect(
+        isAllowedDownloadUrlForSource(
+            "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe",
+            UpdateSource::Gitea
+        ),
+        "gitea download url allowed"
+    );
+    expect(
+        isAllowedDownloadUrlForSource(
+            "https://git.jewguard.dev/attachments/99",
+            UpdateSource::Gitea
+        ),
+        "gitea attachment url allowed"
+    );
+    expect(
+        !isAllowedDownloadUrlForSource(
+            "https://github.com/jewguard/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe",
+            UpdateSource::Gitea
+        ),
+        "cross-source github url rejected for gitea"
+    );
+    expect(
+        !isAllowedDownloadUrlForSource(
+            "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe",
+            UpdateSource::Github
+        ),
+        "cross-source gitea url rejected for github"
+    );
+
+    const std::string giteaReleaseOk = R"JSON({
+        "tag_name": "v1.0.8",
+        "draft": false,
+        "prerelease": false,
+        "body": "### Fixed\n- Mirror release",
+        "assets": [
+            {"name": "cinejoy-windows.exe", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"}
+        ]
+    })JSON";
+    const std::string sumsOk = std::string(64, 'c') + "  cinejoy-windows.exe\n";
+
+    unsigned long fallbackCodes[] = {0u, 404u, 410u, 451u, 403u, 503u, 200u};
+    for (unsigned long code : fallbackCodes) {
+        int ghCalls = 0;
+        std::string giteaEtagSent = "sentinel";
+        auto out = resolveReleaseFromSources(
+            "1.0.7",
+            "cinejoy-windows.exe",
+            "SHA256SUMS.txt",
+            "\"gh-etag\"",
+            false,
+            [&](std::string_view, std::string_view etag, UpdateSource src) -> MockHttpResponse {
+                if (src == UpdateSource::Github) {
+                    ghCalls++;
+                    if (code == 0u) {
+                        return MockHttpResponse{false, 0u, false, "", ""};
+                    }
+                    if (code == 200u) {
+                        return MockHttpResponse{true, 200u, false, "", "{}"};
+                    }
+                    return MockHttpResponse{true, code, false, "", ""};
+                }
+                giteaEtagSent = std::string(etag);
+                return MockHttpResponse{true, 200u, false, "", giteaReleaseOk};
+            },
+            [&](std::string_view, UpdateSource) -> std::optional<std::string> {
+                return sumsOk;
+            }
+        );
+        expect(out.status == UpdateCheckStatus::Available, "Windows fallback reaches Gitea available");
+        expect(out.source == UpdateSource::Gitea, "Windows fallback records Gitea source");
+        expect(giteaEtagSent.empty(), "GitHub ETag not forwarded to Gitea");
+        if (code == 0u || code >= 500u) {
+            expect(ghCalls == 2, "Windows retries GitHub once before Gitea fallback");
+        }
+    }
+
+    {
+        auto offlineOut = resolveReleaseFromSources(
+            "1.0.7",
+            "cinejoy-windows.exe",
+            "SHA256SUMS.txt",
+            "",
+            true,
+            [](std::string_view, std::string_view, UpdateSource) -> MockHttpResponse {
+                return MockHttpResponse{false, 0u, false, "", ""};
+            }
+        );
+        expect(offlineOut.status == UpdateCheckStatus::Offline, "Windows both unreachable returns Offline");
+        expect(offlineOut.source == UpdateSource::Offline, "Windows offline source preserved");
+    }
+
+    {
+        auto missingSumsOut = resolveReleaseFromSources(
+            "1.0.7",
+            "cinejoy-windows.exe",
+            "SHA256SUMS.txt",
+            "",
+            true,
+            [&](std::string_view, std::string_view, UpdateSource src) -> MockHttpResponse {
+                if (src == UpdateSource::Github) {
+                    return MockHttpResponse{true, 404u, false, "", ""};
+                }
+                return MockHttpResponse{true, 200u, false, "", giteaReleaseOk};
+            },
+            [](std::string_view, UpdateSource) -> std::optional<std::string> {
+                return std::string(64, 'd') + "  other-file.exe\n";
+            }
+        );
+        expect(missingSumsOut.status == UpdateCheckStatus::Offline, "Windows Gitea missing binary checksum fails closed");
+    }
+
+    {
+        std::string giteaDowngrade = R"JSON({"tag_name": "v1.0.5", "draft": false, "prerelease": false, "body": "", "assets": []})JSON";
+        auto downgradeOut = resolveReleaseFromSources(
+            "1.0.7",
+            "cinejoy-windows.exe",
+            "SHA256SUMS.txt",
+            "",
+            true,
+            [&](std::string_view, std::string_view, UpdateSource src) -> MockHttpResponse {
+                if (src == UpdateSource::Github) {
+                    return MockHttpResponse{true, 404u, false, "", ""};
+                }
+                return MockHttpResponse{true, 200u, false, "", giteaDowngrade};
+            }
+        );
+        expect(downgradeOut.status == UpdateCheckStatus::UpToDate, "Windows Gitea downgrade tag rejected");
+    }
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;

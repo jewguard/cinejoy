@@ -168,6 +168,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         var shouldRetryInComplete = false
         var completedByRangeLimit = false
         var blocked = false
+        var redirectCount = 0
 
         init(
             loadingRequest: AVAssetResourceLoadingRequest,
@@ -190,6 +191,8 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     private let maxRetries = 4
+    static let maxRedirectHops = 5
+    typealias HostResolver = (String) -> [String]
     private let workQueue = DispatchQueue(label: "pk.cinejoy.ios.resilient-media", qos: .userInitiated)
     private let session: URLSession
     private let sessionRouter: SharedSessionRouter
@@ -198,6 +201,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
     private var pendingRetries: [ObjectIdentifier: PendingRetryEntry] = [:]
     private var isInvalidated = false
     private let customHeaders: [String: String]
+    private let hostResolver: HostResolver?
 
     internal var underlyingSessionForTesting: URLSession {
         return session
@@ -225,13 +229,23 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         return customURL
     }
 
-    init(customHeaders: [String: String] = [:]) {
+    init(customHeaders: [String: String] = [:], hostResolver: HostResolver? = nil) {
         let sanitized = AdBlockerRules.sanitizeMediaHeaders(customHeaders)
         self.customHeaders = sanitized
+        self.hostResolver = hostResolver
         let pooled = SharedMediaSessionPool.shared.acquire(headers: sanitized)
         self.session = pooled.0
         self.sessionRouter = pooled.1
         super.init()
+    }
+
+    static func validateHostForMediaURL(_ url: URL, resolver: HostResolver? = nil) -> Bool {
+        guard AdBlockerRules.isAllowedMediaURL(url.absoluteString),
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return AdBlockerRules.resolveAndValidatePublicHost(host, resolver: resolver)
     }
 
     deinit {
@@ -317,6 +331,11 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         }
         if loadingRequest.isCancelled {
             loadingRequest.finishLoading(with: URLError(.cancelled))
+            return
+        }
+
+        if !Self.validateHostForMediaURL(targetURL, resolver: hostResolver) {
+            loadingRequest.finishLoading(with: URLError(.cannotFindHost))
             return
         }
 
@@ -413,11 +432,19 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
     static func sanitizedRedirectRequest(
         from originalURL: URL?,
         to newRequest: URLRequest,
-        customHeaderKeys: [String]
+        customHeaderKeys: [String],
+        redirectCount: Int = 0,
+        resolver: HostResolver? = nil
     ) -> URLRequest? {
-        guard let newURL = newRequest.url,
+        guard redirectCount < maxRedirectHops,
+              let newURL = newRequest.url,
               AdBlockerRules.isAllowedMediaURL(newURL.absoluteString) else {
             return nil
+        }
+        if let customResolver = resolver {
+            guard validateHostForMediaURL(newURL, resolver: customResolver) else {
+                return nil
+            }
         }
         let sameOrigin: Bool
         if let orig = originalURL,
@@ -432,7 +459,10 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             return newRequest
         }
         var stripped = newRequest
-        let lowerBlocked = Set(customHeaderKeys.map { $0.lowercased() } + ["authorization", "cookie"])
+        let lowerBlocked = Set(
+            customHeaderKeys.map { $0.lowercased() }.filter { $0 != "range" && $0 != "accept" && $0 != "accept-language" } +
+                ["authorization", "cookie"]
+        )
         if let fields = stripped.allHTTPHeaderFields {
             for fieldKey in fields.keys {
                 if lowerBlocked.contains(fieldKey.lowercased()) {
@@ -450,11 +480,15 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        let currentRedirectCount = activeLoads[task.taskIdentifier]?.redirectCount ?? 0
+        let activeResolver = hostResolver ?? AdBlockerRules.resolveHostIPs
         guard !isInvalidated,
               let sanitized = Self.sanitizedRedirectRequest(
                   from: response.url ?? task.originalRequest?.url,
                   to: request,
-                  customHeaderKeys: Array(customHeaders.keys)
+                  customHeaderKeys: Array(customHeaders.keys),
+                  redirectCount: currentRedirectCount,
+                  resolver: activeResolver
               ) else {
             if let state = activeLoads[task.taskIdentifier] {
                 state.blocked = true
@@ -462,6 +496,9 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             task.cancel()
             completionHandler(nil)
             return
+        }
+        if let state = activeLoads[task.taskIdentifier] {
+            state.redirectCount += 1
         }
         completionHandler(sanitized)
     }

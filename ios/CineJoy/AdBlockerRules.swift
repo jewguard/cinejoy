@@ -1,11 +1,137 @@
 import Darwin
 import Foundation
+import Security
 import WebKit
 
 enum AdBlockerRules {
 
     private static let legacyRuleListIdentifier = "cinejoy-adblock-rules-v3"
+    private static let ruleListIdentifier = "cinejoy-adblock-rules-v4"
     private static let legacyMigrationKey = "cinejoy_removed_legacy_rules_v3"
+
+    static let blockedHosts: Set<String> = [
+        "a.wing.st",
+        "plausible.io",
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "googletagservices.com",
+        "adservice.google.com",
+        "adnxs.com",
+        "adsrvr.org",
+        "amazon-adsystem.com",
+        "criteo.com",
+        "criteo.net",
+        "taboola.com",
+        "outbrain.com",
+        "mgid.com",
+        "revcontent.com",
+        "rubiconproject.com",
+        "pubmatic.com",
+        "openx.net",
+        "casalemedia.com",
+        "smartadserver.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "propellerclick.com",
+        "exoclick.com",
+        "exosrv.com",
+        "juicyads.com",
+        "trafficjunky.com",
+        "trafficstars.com",
+        "adsterra.com",
+        "highperformanceformat.com",
+        "highcpmgate.com",
+        "profitablegatecpm.com",
+        "effectivegatecpm.com",
+        "topcreativeformat.com",
+        "acscdn.com",
+        "onclickalgo.com",
+        "onclickmax.com",
+        "onclkds.com",
+        "adcash.com",
+        "admaven.com",
+        "hilltopads.net",
+        "clickadu.com",
+        "monetag.com",
+        "alwingulla.com",
+        "dolohen.com",
+        "histats.com",
+        "mc.yandex.ru",
+        "connect.facebook.net",
+        "hotjar.com",
+        "clarity.ms",
+        "sentry.io",
+        "mixpanel.com",
+        "segment.io",
+        "amplitude.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "chartbeat.com",
+        "bidgear.com",
+        "adskeeper.com",
+        "realsrv.com",
+        "tsyndicate.com",
+        "tsyndicate.net",
+        "adtng.com",
+        "wpadmngr.com"
+    ]
+
+    static let blockedPathFragments: [String] = [
+        "/pagead/",
+        "/popunder",
+        "/adserver/",
+        "popads.js",
+        "/adframe",
+        "/vast.xml"
+    ]
+
+    static let mediaExtensions: [String] = [
+        ".m3u8",
+        ".ts",
+        ".m4s",
+        ".mp4",
+        ".vtt",
+        ".srt",
+        ".aac",
+        ".key"
+    ]
+
+    static let allowedServiceExactHosts: [String] = [
+        "cinejoy.pk",
+        "www.cinejoy.pk",
+        "api2.wing.st",
+        "server2.wing.st",
+        "lists2.wing.st",
+        "subs2.wing.st",
+        "imdb2.wing.st",
+        "trailers.wing.st",
+        "recaps.wing.st",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "github.com",
+        "discord.com",
+        "cdn.discordapp.com",
+        "api.introdb.app",
+        "api.theintrodb.org"
+    ]
+
+    static let allowedServiceSuffixHosts: [String] = [
+        "themoviedb.org",
+        "tmdb.org",
+        "cloudflare.com",
+        "cloudflarecaptcha.com",
+        "dnstest.dev",
+        "ddos-guard.net",
+        "hcaptcha.com",
+        "recaptcha.net"
+    ]
+
+    private static let allowedServiceExactHostSet: Set<String> = Set(allowedServiceExactHosts)
+
     private static let allowedMediaHeaderKeys: [String: String] = [
         "referer": "Referer",
         "origin": "Origin",
@@ -137,44 +263,135 @@ enum AdBlockerRules {
         var addr6 = in6_addr()
         if inet_pton(AF_INET6, host, &addr6) == 1 {
             let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
-            if bytes.count != 16 {
-                return true
-            }
-            let isUnspecified = bytes.allSatisfy { $0 == 0 }
-            let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
-            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
-            let isSiteLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0xC0
-            let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
-            let isMulticast = bytes[0] == 0xFF
-            let isDiscard = bytes[0] == 0x01 && bytes[1] == 0x00 && bytes[2..<8].allSatisfy { $0 == 0 }
-            let isDoc = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8
-            if isUnspecified || isLoopback || isLinkLocal || isSiteLocal || isUniqueLocal || isMulticast || isDiscard || isDoc {
-                return true
-            }
-            if bytes[0] == 0x20 && bytes[1] == 0x02 {
-                let sixToFour = (UInt32(bytes[2]) << 24) |
-                    (UInt32(bytes[3]) << 16) |
-                    (UInt32(bytes[4]) << 8) |
-                    UInt32(bytes[5])
-                if isDisallowedIPv4(sixToFour) {
-                    return true
-                }
-            }
-            let isV4Mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
-            let isV4Compat = bytes[0..<12].allSatisfy { $0 == 0 }
-            let isNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
-                bytes[4..<12].allSatisfy { $0 == 0 }
-            let isLocalNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
-                bytes[4] == 0x00 && bytes[5] == 0x01 && bytes[6..<12].allSatisfy { $0 == 0 }
-            if isV4Mapped || isV4Compat || isNat64 || isLocalNat64 {
-                let mapped = (UInt32(bytes[12]) << 24) |
-                    (UInt32(bytes[13]) << 16) |
-                    (UInt32(bytes[14]) << 8) |
-                    UInt32(bytes[15])
-                return isDisallowedIPv4(mapped)
-            }
+            return isDisallowedIPv6Bytes(bytes)
         }
         return false
+    }
+
+    private static func isDisallowedIPv6Bytes(_ bytes: [UInt8]) -> Bool {
+        if bytes.count != 16 {
+            return true
+        }
+        let isUnspecified = bytes.allSatisfy { $0 == 0 }
+        let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+        let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+        let isSiteLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0xC0
+        let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
+        let isMulticast = bytes[0] == 0xFF
+        let isDiscard = bytes[0] == 0x01 && bytes[1] == 0x00 && bytes[2..<8].allSatisfy { $0 == 0 }
+        let isDoc = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8
+        if isUnspecified || isLoopback || isLinkLocal || isSiteLocal || isUniqueLocal || isMulticast || isDiscard || isDoc {
+            return true
+        }
+        if bytes[0] == 0x20 && bytes[1] == 0x02 {
+            let sixToFour = (UInt32(bytes[2]) << 24) |
+                (UInt32(bytes[3]) << 16) |
+                (UInt32(bytes[4]) << 8) |
+                UInt32(bytes[5])
+            if isDisallowedIPv4(sixToFour) {
+                return true
+            }
+        }
+        let isV4Mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
+        let isV4Compat = bytes[0..<12].allSatisfy { $0 == 0 }
+        let isNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
+            bytes[4..<12].allSatisfy { $0 == 0 }
+        let isLocalNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B &&
+            bytes[4] == 0x00 && bytes[5] == 0x01 && bytes[6..<12].allSatisfy { $0 == 0 }
+        if isV4Mapped || isV4Compat || isNat64 || isLocalNat64 {
+            let mapped = (UInt32(bytes[12]) << 24) |
+                (UInt32(bytes[13]) << 16) |
+                (UInt32(bytes[14]) << 8) |
+                UInt32(bytes[15])
+            return isDisallowedIPv4(mapped)
+        }
+        return false
+    }
+
+    static func isDisallowedIPAddress(_ address: String) -> Bool {
+        var host = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
+            host = String(host.dropFirst().dropLast())
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        if host.isEmpty || host.contains("%") {
+            return true
+        }
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, host, &addr4) == 1 {
+            return isDisallowedIPv4(UInt32(bigEndian: addr4.s_addr))
+        }
+        if let shorthandIp = parseNonStandardIPv4(host) {
+            return isDisallowedIPv4(shorthandIp)
+        }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, host, &addr6) == 1 {
+            let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+            return isDisallowedIPv6Bytes(bytes)
+        }
+        return true
+    }
+
+    static func resolveHostIPs(_ host: String) -> [String] {
+        var clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("[") && clean.hasSuffix("]") && clean.count >= 2 {
+            clean = String(clean.dropFirst().dropLast())
+        }
+        while clean.hasSuffix(".") {
+            clean.removeLast()
+        }
+        guard !clean.isEmpty, !clean.contains("%") else {
+            return []
+        }
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(clean, nil, &hints, &res) == 0, let first = res else {
+            return []
+        }
+        defer { freeaddrinfo(res) }
+        var out: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let current = cursor {
+            if let sa = current.pointee.ai_addr {
+                if sa.pointee.sa_family == sa_family_t(AF_INET) {
+                    var addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    if inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        out.append(String(cString: buf))
+                    }
+                } else if sa.pointee.sa_family == sa_family_t(AF_INET6) {
+                    let scopeId = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_scope_id }
+                    if scopeId != 0 {
+                        return ["fe80::1%scoped"]
+                    }
+                    var addr6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                    var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                    if inet_ntop(AF_INET6, &addr6, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil {
+                        out.append(String(cString: buf))
+                    }
+                }
+            }
+            cursor = current.pointee.ai_next
+        }
+        return out
+    }
+
+    static func resolveAndValidatePublicHost(
+        _ host: String,
+        resolver: ((String) -> [String])? = nil
+    ) -> Bool {
+        guard !isDisallowedMediaHost(host) else {
+            return false
+        }
+        let ips = (resolver ?? resolveHostIPs)(host)
+        guard !ips.isEmpty else {
+            return false
+        }
+        return ips.allSatisfy { !isDisallowedIPAddress($0) }
     }
 
     static func sanitizeMediaHeaders(_ raw: [String: String]) -> [String: String] {
@@ -230,24 +447,38 @@ enum AdBlockerRules {
         guard !normalized.isEmpty, !isDisallowedMediaHost(normalized) else {
             return false
         }
+        if hostMatchesDomain(normalized, domain: "a.wing.st") {
+            return false
+        }
+        if allowedServiceExactHostSet.contains(normalized) {
+            return true
+        }
+        for domain in allowedServiceSuffixHosts {
+            if hostMatchesDomain(normalized, domain: domain) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func isAllowedSubframeHost(_ host: String?) -> Bool {
+        guard let rawHost = host else {
+            return false
+        }
+        var normalized = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while normalized.hasSuffix(".") {
+            normalized.removeLast()
+        }
+        guard !normalized.isEmpty, !isDisallowedMediaHost(normalized) else {
+            return false
+        }
         return normalized == "cinejoy.pk" ||
             normalized == "www.cinejoy.pk" ||
-            hostMatchesDomain(normalized, domain: "wing.st") ||
-            hostMatchesDomain(normalized, domain: "themoviedb.org") ||
-            hostMatchesDomain(normalized, domain: "tmdb.org") ||
-            hostMatchesDomain(normalized, domain: "cloudflare.com") ||
+            hostMatchesDomain(normalized, domain: "challenges.cloudflare.com") ||
             hostMatchesDomain(normalized, domain: "cloudflarecaptcha.com") ||
-            hostMatchesDomain(normalized, domain: "dnstest.dev") ||
             hostMatchesDomain(normalized, domain: "ddos-guard.net") ||
             hostMatchesDomain(normalized, domain: "hcaptcha.com") ||
-            hostMatchesDomain(normalized, domain: "recaptcha.net") ||
-            normalized == "accounts.google.com" ||
-            normalized == "appleid.apple.com" ||
-            normalized == "github.com" ||
-            normalized == "discord.com" ||
-            normalized == "cdn.discordapp.com" ||
-            normalized == "api.introdb.app" ||
-            normalized == "api.theintrodb.org"
+            hostMatchesDomain(normalized, domain: "recaptcha.net")
     }
 
     static func isCineJoyHttpsURL(_ url: URL?) -> Bool {
@@ -282,10 +513,13 @@ enum AdBlockerRules {
               !isBlocked(url) else {
             return false
         }
+        if let port = url.port, port != 443 {
+            return false
+        }
         if isMainFrame {
             return isAllowedServiceHost(host)
         }
-        return true
+        return isAllowedSubframeHost(host)
     }
 
     static func isAllowedMediaURL(_ urlString: String) -> Bool {
@@ -299,29 +533,192 @@ enum AdBlockerRules {
               !isBlocked(url) else {
             return false
         }
+        if let port = url.port, port != 443 {
+            return false
+        }
         return true
     }
 
+    private static func matchesBlockedDomain(_ host: String) -> Bool {
+        var current = host
+        while !current.isEmpty {
+            if blockedHosts.contains(current) {
+                return true
+            }
+            guard let dotIndex = current.firstIndex(of: ".") else {
+                break
+            }
+            current = String(current[current.index(after: dotIndex)...])
+        }
+        return false
+    }
+
     static func isBlocked(_ url: URL?) -> Bool {
+        guard let url = url, let rawHost = url.host else {
+            return false
+        }
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else {
+            return false
+        }
+        if hostMatchesDomain(host, domain: "a.wing.st") {
+            return true
+        }
+        if isAllowedServiceHost(host) {
+            return false
+        }
+        if matchesBlockedDomain(host) {
+            return true
+        }
+        let path = url.path.lowercased()
+        for ext in mediaExtensions where path.hasSuffix(ext) {
+            return false
+        }
+        let fullTarget = url.absoluteString.lowercased()
+        for fragment in blockedPathFragments where fullTarget.contains(fragment) {
+            return true
+        }
         return false
     }
 
     static func buildContentRuleListJSON() -> String? {
-        return nil
+        var rules: [[String: Any]] = []
+        for domain in blockedHosts.sorted() {
+            let escaped = NSRegularExpression.escapedPattern(for: domain)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
+                ],
+                "action": [
+                    "type": "block"
+                ]
+            ]
+            rules.append(rule)
+        }
+        for fragment in blockedPathFragments {
+            let escaped = NSRegularExpression.escapedPattern(for: fragment)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": escaped
+                ],
+                "action": [
+                    "type": "block"
+                ]
+            ]
+            rules.append(rule)
+        }
+        for exact in allowedServiceExactHosts {
+            let escaped = NSRegularExpression.escapedPattern(for: exact)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": "^https?://" + escaped + "([/:?#]|$)"
+                ],
+                "action": [
+                    "type": "ignore-previous-rules"
+                ]
+            ]
+            rules.append(rule)
+        }
+        for base in allowedServiceSuffixHosts {
+            let escaped = NSRegularExpression.escapedPattern(for: base)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
+                ],
+                "action": [
+                    "type": "ignore-previous-rules"
+                ]
+            ]
+            rules.append(rule)
+        }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: rules, options: []) else {
+            return nil
+        }
+        return String(data: jsonData, encoding: .utf8)
     }
 
     static func compileContentRuleList(completion: @escaping (WKContentRuleList?) -> Void) {
-        if UserDefaults.standard.bool(forKey: legacyMigrationKey) {
-            DispatchQueue.main.async {
-                completion(nil)
+        let compileV4 = {
+            guard let jsonString = buildContentRuleListJSON() else {
+                DispatchQueue.main.async {
+                    completion(nil)
+                }
+                return
             }
-            return
-        }
-        WKContentRuleListStore.default().removeContentRuleList(forIdentifier: legacyRuleListIdentifier) { _ in
-            UserDefaults.standard.set(true, forKey: legacyMigrationKey)
-            DispatchQueue.main.async {
-                completion(nil)
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: ruleListIdentifier,
+                encodedContentRuleList: jsonString
+            ) { list, error in
+                DispatchQueue.main.async {
+                    if error != nil {
+                        completion(nil)
+                    } else {
+                        completion(list)
+                    }
+                }
             }
         }
+        if !UserDefaults.standard.bool(forKey: legacyMigrationKey) {
+            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: legacyRuleListIdentifier) { _ in
+                UserDefaults.standard.set(true, forKey: legacyMigrationKey)
+                compileV4()
+            }
+        } else {
+            compileV4()
+        }
+    }
+}
+
+enum BridgeTokenValidator {
+
+    static func generateTokenHex() -> String? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return nil
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let aBytes = Array(a.utf8)
+        let bBytes = Array(b.utf8)
+        guard aBytes.count == bBytes.count else {
+            return false
+        }
+        var diff: UInt8 = 0
+        for idx in 0..<aBytes.count {
+            diff |= (aBytes[idx] ^ bBytes[idx])
+        }
+        return diff == 0
+    }
+
+    static func validateCall(
+        providedToken: String?,
+        expectedToken: String?,
+        topFrameURL: URL?,
+        isMainFrame: Bool
+    ) -> Bool {
+        guard isMainFrame,
+              AdBlockerRules.isCineJoyHttpsURL(topFrameURL),
+              let expected = expectedToken, !expected.isEmpty,
+              let provided = providedToken, !provided.isEmpty else {
+            return false
+        }
+        return constantTimeEquals(provided, expected)
+    }
+
+    static func isRecentUserGesture(
+        lastInputTime: TimeInterval,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        maxAge: TimeInterval = 2.5
+    ) -> Bool {
+        guard lastInputTime > 0, maxAge > 0 else {
+            return false
+        }
+        let elapsed = now - lastInputTime
+        return elapsed >= 0 && elapsed <= maxAge
     }
 }

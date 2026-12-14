@@ -20,8 +20,23 @@ enum IOSTestRunner {
         assertTrue(AdBlockerRules.isCineJoyHost("cinejoy.pk"), "cinejoy.pk strict host allowed")
         assertTrue(AdBlockerRules.isCineJoyHost("www.cinejoy.pk"), "www.cinejoy.pk strict host allowed")
         assertTrue(!AdBlockerRules.isCineJoyHost("sub.cinejoy.pk"), "sub.cinejoy.pk strict host rejected")
+        assertTrue(!AdBlockerRules.isAllowedServiceHost("a.wing.st"), "a.wing.st tracker rejected")
+        assertTrue(!AdBlockerRules.isAllowedServiceHost("sub.a.wing.st"), "sub.a.wing.st tracker rejected")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://a.wing.st/ad.js")), "a.wing.st tracker blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://doubleclick.net/pixel")), "doubleclick blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://googlesyndication.com/pagead/js")), "googlesyndication blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://popads.net/js/p.js")), "popads blocked")
+        assertTrue(AdBlockerRules.isBlocked(URL(string: "https://cdn.example.com/popunder/loader.js")), "popunder fragment blocked")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://api2.wing.st/health")), "api2.wing.st allowed")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://subs2.wing.st/sub/1.vtt")), "subs2.wing.st allowed")
+        assertTrue(!AdBlockerRules.isBlocked(URL(string: "https://lightspeed.st/hls/x.m3u8")), "lightspeed.st hls stream allowed")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/"), isMainFrame: true), "external main-frame HTTPS rejected")
-        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/embed"), isMainFrame: false), "external subframe HTTPS allowed")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://cdn.example/embed"), isMainFrame: false), "arbitrary external subframe HTTPS rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com:8443/turnstile"), isMainFrame: false), "non-443 subframe rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: false), "Turnstile subframe allowed")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://check.ddos-guard.net/challenge"), isMainFrame: false), "challenge subframe allowed")
+        let iosContentRules = AdBlockerRules.buildContentRuleListJSON() ?? ""
+        assertTrue(iosContentRules.contains("a\\.wing\\.st") && iosContentRules.contains("ignore-previous-rules"), "iOS content rule list built with tracker block and service exemptions")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://127.0.0.1/"), isMainFrame: false), "loopback subframe rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[::1]/"), isMainFrame: false), "IPv6 loopback subframe rejected")
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://[fc00::1]/"), isMainFrame: true), "IPv6 ULA nav rejected")
@@ -45,7 +60,25 @@ enum IOSTestRunner {
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://localhost/stream.m3u8"), "localhost media URL rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[::1]/stream.m3u8"), "IPv6 loopback media URL rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fc00::1]/stream.m3u8"), "IPv6 ULA media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://cdn.example.com:8443/stream.m3u8"), "non-443 media URL rejected")
+        assertTrue(!AdBlockerRules.isAllowedMediaURL("https://100.64.0.1/stream.m3u8"), "CGNAT media URL rejected")
         assertTrue(!AdBlockerRules.isAllowedMediaURL("https://[fe80::1]/stream.m3u8"), "IPv6 link-local media URL rejected")
+        assertTrue(AdBlockerRules.isDisallowedIPAddress("100.64.0.1"), "CGNAT IP rejected")
+        assertTrue(!AdBlockerRules.isDisallowedIPAddress("1.1.1.1"), "public IP allowed")
+        assertTrue(AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["1.1.1.1"] }), "public DNS host allowed")
+        assertTrue(!AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["100.64.0.1"] }), "CGNAT DNS resolution rejected")
+        assertTrue(!AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["169.254.169.254"] }), "metadata DNS resolution rejected")
+        assertTrue(!AdBlockerRules.resolveAndValidatePublicHost("cdn.example.com", resolver: { _ in ["fe80::1"] }), "IPv6 link-local DNS resolution rejected")
+
+        let validBridgeTok = String(repeating: "c3", count: 32)
+        let cjURL = URL(string: "https://cinejoy.pk/watch/1")!
+        assertTrue(BridgeTokenValidator.validateCall(providedToken: validBridgeTok, expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: true), "iOS valid bridge call accepted")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: nil, expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: true), "iOS missing token rejected")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: String(repeating: "d4", count: 32), expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: true), "iOS wrong token rejected")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: validBridgeTok, expectedToken: validBridgeTok, topFrameURL: cjURL, isMainFrame: false), "iOS non-main-frame rejected")
+        assertTrue(!BridgeTokenValidator.validateCall(providedToken: validBridgeTok, expectedToken: validBridgeTok, topFrameURL: URL(string: "https://evil.example/"), isMainFrame: true), "iOS non-cinejoy origin rejected")
+        assertTrue(BridgeTokenValidator.isRecentUserGesture(lastInputTime: 100.0, now: 101.0), "iOS fresh gesture accepted")
+        assertTrue(!BridgeTokenValidator.isRecentUserGesture(lastInputTime: 100.0, now: 105.0), "iOS stale gesture rejected")
         let cleanHeaders = AdBlockerRules.sanitizeMediaHeaders([
             "Referer": "https://cinejoy.pk/",
             "Origin": "https://cinejoy.pk",
@@ -184,14 +217,34 @@ enum IOSTestRunner {
         )
         assertEqual(preservedRedirect?.value(forHTTPHeaderField: "Referer"), "https://cinejoy.pk/", "same-origin redirect preserves custom header")
 
-        let ssrfRedirectReq = URLRequest(url: URL(string: "https://127.0.0.1/seg.ts")!)
+        let ssrfRedirectURLs = [
+            "https://127.0.0.1/seg.ts",
+            "https://10.0.0.1/seg.ts",
+            "https://100.64.0.1/seg.ts",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[::1]/seg.ts",
+            "https://[fe80::1]/seg.ts",
+            "https://[fc00::1]/seg.ts",
+            "https://mirror.othercdn.net:8443/seg.ts"
+        ]
+        for rawRedirect in ssrfRedirectURLs {
+            assertTrue(
+                ResilientMediaLoader.sanitizedRedirectRequest(
+                    from: origHTTPS,
+                    to: URLRequest(url: URL(string: rawRedirect)!),
+                    customHeaderKeys: ["Referer"]
+                ) == nil,
+                "SSRF or non-443 redirect blocked: \(rawRedirect)"
+            )
+        }
         assertTrue(
             ResilientMediaLoader.sanitizedRedirectRequest(
                 from: origHTTPS,
-                to: ssrfRedirectReq,
-                customHeaderKeys: ["Referer"]
+                to: crossOriginReq,
+                customHeaderKeys: ["Referer"],
+                resolver: { _ in ["169.254.169.254"] }
             ) == nil,
-            "SSRF loopback redirect blocked"
+            "redirect target resolving to IMDS IP blocked via DNS validation"
         )
 
         let iosDocStart = CineJoyWebScripts.documentStartSource
@@ -218,7 +271,13 @@ enum IOSTestRunner {
         assertTrue(iosDocStart.contains(".login-panel"), "iOS .login-panel notice mount present")
         assertTrue(iosDocStart.contains("webkitCurrentPlaybackTargetIsWireless"), "iOS AirPlay release guard present")
         assertTrue(iosDocEnd.contains("preferStorage"), "iOS storage zoom precedence present")
-        assertTrue(iosDocEnd.contains("Storage.prototype.setItem"), "iOS same-tab setItem hook present")
+        assertTrue(iosDocStart.contains("Storage.prototype.setItem"), "iOS same-tab setItem hook in page world")
+        assertTrue(iosDocStart.contains("__cj_route_changed"), "iOS route event dispatched from page world")
+        assertTrue(iosDocEnd.contains("__cinejoySetBridgeToken"), "iOS bridge token setter present")
+        assertTrue(iosDocEnd.contains("__cinejoyResetApplyState"), "iOS apply reset hook present")
+        assertTrue(iosDocEnd.contains("__cinejoySyncUpdateState"), "iOS unified update state hook present")
+        assertTrue(iosDocEnd.contains("isTrustedUserGesture"), "iOS user gesture check present")
+        assertTrue(iosDocEnd.contains("Mirror (git.jewguard.dev)"), "iOS mirror label present")
         assertTrue(iosDocEnd.contains("vid.style.objectFit"), "iOS inline objectFit read present")
         assertTrue(iosDocEnd.contains("attributeFilter: [\"class\", \"style\"]"), "iOS style mutation observer present")
         assertTrue(iosDocEnd.contains(".settings-popover"), "iOS .settings-popover HUD dialog guard present")
@@ -371,6 +430,119 @@ enum IOSTestRunner {
         loader1a.invalidate()
         loader1b.invalidate()
         loader2.invalidate()
+
+        assertTrue(GitHubUpdateNotifier.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa")!, source: .gitea), "iOS gitea download allowed")
+        assertTrue(GitHubUpdateNotifier.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/attachments/77")!, source: .gitea), "iOS gitea attachment allowed")
+        assertTrue(!GitHubUpdateNotifier.isAllowedDownloadURL(URL(string: "https://github.com/jewguard/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa")!, source: .gitea), "iOS cross-source GitHub rejected for Gitea")
+        assertTrue(!GitHubUpdateNotifier.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa")!, source: .github), "iOS cross-source Gitea rejected for GitHub")
+
+        func runIOSCheck(_ n: GitHubUpdateNotifier, manual: Bool = false) -> IOSUpdateCheckResult {
+            var got: IOSUpdateCheckResult?
+            n.checkForUpdateDetailed(manual: manual) { res in
+                got = res
+            }
+            let deadline = Date().addingTimeInterval(5.0)
+            while got == nil && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+            }
+            assertTrue(got != nil, "iOS update check completed before timeout")
+            return got!
+        }
+
+        let validIOSGiteaPayload = """
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\\n- Mirror iOS build","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"}]}
+        """.data(using: .utf8)!
+
+        let iosFallbackCodes = [404, 410, 451, 403, 0, 503, 200]
+        for ghCode in iosFallbackCodes {
+            let sName = "pk.cinejoy.ios.mirror.\(UUID().uuidString)"
+            let sDefs = UserDefaults(suiteName: sName)!
+            var ghAttempts = 0
+            var giteaSentEtag: String? = "unexpected"
+            let mirrorNotifier = GitHubUpdateNotifier(
+                currentVersion: "1.0.7",
+                defaults: sDefs,
+                metadataFetcher: { req, completion in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                        ghAttempts += 1
+                        if ghCode == 200 {
+                            completion(200, Data("{}".utf8), nil)
+                        } else {
+                            completion(ghCode, nil, nil)
+                        }
+                        return
+                    }
+                    if abs == GitHubUpdateNotifier.latestGiteaReleaseAPIURL.absoluteString {
+                        giteaSentEtag = req.value(forHTTPHeaderField: "If-None-Match")
+                        completion(200, validIOSGiteaPayload, nil)
+                        return
+                    }
+                    completion(0, nil, nil)
+                }
+            )
+            mirrorNotifier.saveEtag("\"gh-saved-etag\"")
+            let res = runIOSCheck(mirrorNotifier, manual: false)
+            assertEqual(res.status, .available, "iOS fallback case \(ghCode) succeeds on Gitea")
+            assertEqual(res.source, .gitea, "iOS fallback reports gitea source")
+            assertEqual(res.notice?.source ?? .none, .gitea, "iOS notice carries gitea source")
+            assertTrue(giteaSentEtag == nil, "iOS never sends GitHub ETag to Gitea")
+            if ghCode == 0 || ghCode >= 500 {
+                assertEqual(ghAttempts, 2, "iOS retries GitHub once before Gitea fallback")
+            }
+            mirrorNotifier.cancel()
+            sDefs.removePersistentDomain(forName: sName)
+        }
+
+        let iosOfflineDefs = UserDefaults(suiteName: "pk.cinejoy.ios.offline.\(UUID().uuidString)")!
+        let iosOfflineNotifier = GitHubUpdateNotifier(
+            currentVersion: "1.0.7",
+            defaults: iosOfflineDefs,
+            metadataFetcher: { _, completion in
+                completion(0, nil, nil)
+            }
+        )
+        let iosOffRes = runIOSCheck(iosOfflineNotifier, manual: true)
+        assertEqual(iosOffRes.status, .offline, "iOS both unreachable returns offline")
+        assertEqual(iosOffRes.source, .offline, "iOS offline source preserved")
+        iosOfflineNotifier.cancel()
+
+        let iosMissingAssetsNotifier = GitHubUpdateNotifier(
+            currentVersion: "1.0.7",
+            defaults: iosOfflineDefs,
+            metadataFetcher: { req, completion in
+                let abs = req.url?.absoluteString ?? ""
+                if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                    completion(404, nil, nil)
+                } else {
+                    completion(200, """
+                    {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":""}
+                    """.data(using: .utf8), nil)
+                }
+            }
+        )
+        let iosMissingRes = runIOSCheck(iosMissingAssetsNotifier, manual: true)
+        assertEqual(iosMissingRes.status, .offline, "iOS Gitea release missing assets fails closed to offline")
+        iosMissingAssetsNotifier.cancel()
+
+        let iosDowngradeNotifier = GitHubUpdateNotifier(
+            currentVersion: "1.0.7",
+            defaults: iosOfflineDefs,
+            metadataFetcher: { req, completion in
+                let abs = req.url?.absoluteString ?? ""
+                if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                    completion(404, nil, nil)
+                } else {
+                    completion(200, """
+                    {"tag_name":"v1.0.5","draft":false,"prerelease":false,"body":"","assets":[]}
+                    """.data(using: .utf8), nil)
+                }
+            }
+        )
+        let iosDownRes = runIOSCheck(iosDowngradeNotifier, manual: true)
+        assertEqual(iosDownRes.status, .upToDate, "iOS Gitea downgrade tag rejected")
+        assertTrue(iosDownRes.notice == nil, "iOS Gitea downgrade produces no notice")
+        iosDowngradeNotifier.cancel()
 
         print("ALL IOS SWIFT TESTS PASSED")
     }

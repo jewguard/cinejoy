@@ -1,5 +1,6 @@
 package pk.cinejoy.tv
 
+import android.os.SystemClock
 import java.security.SecureRandom
 
 class BridgeTokenManager {
@@ -58,6 +59,18 @@ class BridgeTokenManager {
             return false
         }
         return constantTimeEquals(providedToken, expected)
+    }
+
+    fun isRecentUserGesture(
+        lastInputMs: Long,
+        nowMs: Long = SystemClock.uptimeMillis(),
+        maxAgeMs: Long = 2500L
+    ): Boolean {
+        if (lastInputMs <= 0L || maxAgeMs <= 0L) {
+            return false
+        }
+        val elapsed = nowMs - lastInputMs
+        return elapsed in 0L..maxAgeMs
     }
 
     private fun generateTokenHex(): String {

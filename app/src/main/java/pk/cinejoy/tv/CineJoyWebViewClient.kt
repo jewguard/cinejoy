@@ -8,6 +8,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 
@@ -90,6 +91,21 @@ class CineJoyWebViewClient(
         }
         pendingSaveUrlRunnable = task
         view.postDelayed(task, SAVE_URL_DEBOUNCE_MS)
+    }
+
+    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+        val uri = request?.url
+        if (uri != null) {
+            if (AdBlockerFilter.isBlocked(uri)) {
+                return AdBlockerFilter.createEmptyResponse()
+            }
+            if (AdBlockerFilter.isSubframeDocumentRequest(request.isForMainFrame, request.requestHeaders) &&
+                !AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame = false)
+            ) {
+                return AdBlockerFilter.createEmptyResponse()
+            }
+        }
+        return super.shouldInterceptRequest(view, request)
     }
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {

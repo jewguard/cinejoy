@@ -394,6 +394,133 @@ inline bool isDisallowedHost(std::string_view rawHost) {
     return false;
 }
 
+inline constexpr std::array<std::string_view, 7> kAllowedWingHosts = {
+    "api2.wing.st",
+    "server2.wing.st",
+    "lists2.wing.st",
+    "subs2.wing.st",
+    "imdb2.wing.st",
+    "trailers.wing.st",
+    "recaps.wing.st"
+};
+
+inline constexpr std::array<std::string_view, 68> kBlockedHosts = {
+    "a.wing.st",
+    "plausible.io",
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "adservice.google.com",
+    "adnxs.com",
+    "adsrvr.org",
+    "amazon-adsystem.com",
+    "criteo.com",
+    "criteo.net",
+    "taboola.com",
+    "outbrain.com",
+    "mgid.com",
+    "revcontent.com",
+    "rubiconproject.com",
+    "pubmatic.com",
+    "openx.net",
+    "casalemedia.com",
+    "smartadserver.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "propellerclick.com",
+    "exoclick.com",
+    "exosrv.com",
+    "juicyads.com",
+    "trafficjunky.com",
+    "trafficstars.com",
+    "adsterra.com",
+    "highperformanceformat.com",
+    "highcpmgate.com",
+    "profitablegatecpm.com",
+    "effectivegatecpm.com",
+    "topcreativeformat.com",
+    "acscdn.com",
+    "onclickalgo.com",
+    "onclickmax.com",
+    "onclkds.com",
+    "adcash.com",
+    "admaven.com",
+    "hilltopads.net",
+    "clickadu.com",
+    "monetag.com",
+    "alwingulla.com",
+    "dolohen.com",
+    "histats.com",
+    "mc.yandex.ru",
+    "connect.facebook.net",
+    "hotjar.com",
+    "clarity.ms",
+    "sentry.io",
+    "mixpanel.com",
+    "segment.io",
+    "amplitude.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "chartbeat.com",
+    "bidgear.com",
+    "adskeeper.com",
+    "realsrv.com",
+    "tsyndicate.com",
+    "tsyndicate.net",
+    "adtng.com",
+    "wpadmngr.com"
+};
+
+inline constexpr std::array<std::string_view, 6> kBlockedPathFragments = {
+    "/pagead/",
+    "/popunder",
+    "/adserver/",
+    "popads.js",
+    "/adframe",
+    "/vast.xml"
+};
+
+inline constexpr std::array<std::string_view, 8> kMediaExtensions = {
+    ".m3u8",
+    ".ts",
+    ".m4s",
+    ".mp4",
+    ".vtt",
+    ".srt",
+    ".aac",
+    ".key"
+};
+
+inline bool isAllowedWingHost(std::string_view host) {
+    for (std::string_view allowed : kAllowedWingHosts) {
+        if (host == allowed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool matchesBlockedDomain(std::string_view host) {
+    std::string_view current = host;
+    while (!current.empty()) {
+        for (std::string_view blocked : kBlockedHosts) {
+            if (current == blocked) {
+                return true;
+            }
+        }
+        auto dot = current.find('.');
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        current = current.substr(dot + 1);
+    }
+    return false;
+}
+
 inline bool isCineJoyHost(std::string_view host) {
     std::string normalized = trimAndStripTrailingDots(host);
     return normalized == "cinejoy.pk" || normalized == "www.cinejoy.pk";
@@ -404,9 +531,12 @@ inline bool isAllowedServiceHost(std::string_view host) {
     if (normalized.empty() || isDisallowedHost(normalized)) {
         return false;
     }
+    if (endsWithHost(normalized, "a.wing.st")) {
+        return false;
+    }
     return normalized == "cinejoy.pk" ||
         normalized == "www.cinejoy.pk" ||
-        endsWithHost(normalized, "wing.st") ||
+        isAllowedWingHost(normalized) ||
         endsWithHost(normalized, "themoviedb.org") ||
         endsWithHost(normalized, "tmdb.org") ||
         endsWithHost(normalized, "cloudflare.com") ||
@@ -424,6 +554,20 @@ inline bool isAllowedServiceHost(std::string_view host) {
         normalized == "api.theintrodb.org";
 }
 
+inline bool isAllowedSubframeHost(std::string_view host) {
+    std::string normalized = trimAndStripTrailingDots(host);
+    if (normalized.empty() || isDisallowedHost(normalized)) {
+        return false;
+    }
+    return normalized == "cinejoy.pk" ||
+        normalized == "www.cinejoy.pk" ||
+        endsWithHost(normalized, "challenges.cloudflare.com") ||
+        endsWithHost(normalized, "cloudflarecaptcha.com") ||
+        endsWithHost(normalized, "ddos-guard.net") ||
+        endsWithHost(normalized, "hcaptcha.com") ||
+        endsWithHost(normalized, "recaptcha.net");
+}
+
 inline bool isCineJoyHttpsUrl(std::string_view rawUrl) {
     ParsedUrlParts parts;
     if (!parseUrlParts(rawUrl, parts) || parts.hasUserInfo) {
@@ -436,7 +580,35 @@ inline bool isCineJoyHttpsUrl(std::string_view rawUrl) {
 }
 
 inline bool isBlockedUrl(std::string_view rawUrl) {
-    (void)rawUrl;
+    ParsedUrlParts parts;
+    if (!parseUrlParts(rawUrl, parts)) {
+        return false;
+    }
+    std::string host = trimAndStripTrailingDots(parts.host);
+    if (host.empty()) {
+        return false;
+    }
+    if (endsWithHost(host, "a.wing.st")) {
+        return true;
+    }
+    if (isAllowedServiceHost(host)) {
+        return false;
+    }
+    if (matchesBlockedDomain(host)) {
+        return true;
+    }
+    for (std::string_view ext : kMediaExtensions) {
+        if (parts.path.size() >= ext.size() &&
+            parts.path.compare(parts.path.size() - ext.size(), ext.size(), ext) == 0) {
+            return false;
+        }
+    }
+    std::string lowerFull = toLowerAscii(rawUrl);
+    for (std::string_view frag : kBlockedPathFragments) {
+        if (lowerFull.find(frag) != std::string::npos) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -451,13 +623,16 @@ inline bool isAllowedNavigationUrl(std::string_view rawUrl, bool isMainFrame) {
     if (!parseUrlParts(rawUrl, parts)) {
         return false;
     }
+    if (parts.port != -1 && parts.port != 443) {
+        return false;
+    }
     if (parts.scheme != "https" || parts.hasUserInfo || parts.host.empty() || isDisallowedHost(parts.host) || isBlockedUrl(rawUrl)) {
         return false;
     }
     if (isMainFrame) {
         return isAllowedServiceHost(parts.host);
     }
-    return true;
+    return isAllowedSubframeHost(parts.host);
 }
 
 }

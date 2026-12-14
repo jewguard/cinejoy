@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -23,12 +24,21 @@ import java.io.InputStream
 import java.net.URI
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class UpdateSource(val wireValue: String, val displayLabel: String) {
+    GITHUB("github", "GitHub"),
+    GITEA("gitea", "Mirror (git.jewguard.dev)"),
+    OFFLINE("offline", "Offline"),
+    NONE("", "Not checked yet")
+}
 
 data class ChangelogSummary(
     val added: List<String>,
@@ -41,6 +51,7 @@ enum class UpdateCheckStatus(val wireValue: String) {
     DOWNLOADING("downloading"),
     UP_TO_DATE("up_to_date"),
     RATE_LIMITED("rate_limited"),
+    OFFLINE("offline"),
     ERROR("error")
 }
 
@@ -48,12 +59,27 @@ data class UpdateCheckResult(
     val status: UpdateCheckStatus,
     val staged: StagedUpdateInfo?,
     val message: String,
-    val retryAfterSeconds: Int? = null
+    val retryAfterSeconds: Int? = null,
+    val source: UpdateSource = UpdateSource.NONE,
+    val currentVersion: String = "",
+    val latestVersion: String? = null,
+    val lastCheckedAtMs: Long = 0L
 ) {
     fun toResultJson(): String {
         val obj = JSONObject()
         obj.put("status", status.wireValue)
         obj.put("message", message)
+        obj.put("source", source.wireValue)
+        obj.put("sourceLabel", source.displayLabel)
+        if (currentVersion.isNotEmpty()) {
+            obj.put("currentVersion", currentVersion)
+        }
+        if (!latestVersion.isNullOrBlank()) {
+            obj.put("latestVersion", latestVersion)
+        }
+        if (lastCheckedAtMs > 0L) {
+            obj.put("lastCheckedAtMs", lastCheckedAtMs)
+        }
         if (retryAfterSeconds != null && retryAfterSeconds > 0) {
             obj.put("retryAfterSeconds", retryAfterSeconds)
         }
@@ -61,6 +87,8 @@ data class UpdateCheckResult(
             val bannerObj = JSONObject()
             bannerObj.put("version", staged.version)
             bannerObj.put("mode", "apply")
+            bannerObj.put("source", staged.source.wireValue)
+            bannerObj.put("sourceLabel", staged.source.displayLabel)
             bannerObj.put("added", JSONArray(staged.changelog.added))
             bannerObj.put("fixed", JSONArray(staged.changelog.fixed))
             bannerObj.put("removed", JSONArray(staged.changelog.removed))
@@ -79,12 +107,15 @@ data class StagedUpdateInfo(
     val version: String,
     val apkPath: String,
     val sha256: String,
-    val changelog: ChangelogSummary
+    val changelog: ChangelogSummary,
+    val source: UpdateSource = UpdateSource.GITHUB
 ) {
     fun toBannerJson(): String {
         val obj = JSONObject()
         obj.put("version", version)
         obj.put("mode", "apply")
+        obj.put("source", source.wireValue)
+        obj.put("sourceLabel", source.displayLabel)
         obj.put("added", JSONArray(changelog.added))
         obj.put("fixed", JSONArray(changelog.fixed))
         obj.put("removed", JSONArray(changelog.removed))
@@ -97,6 +128,12 @@ data class StagedUpdateInfo(
     }
 }
 
+data class HttpFetchResponse(
+    val code: Int,
+    val headers: Map<String, String> = emptyMap(),
+    val bodyBytes: ByteArray = ByteArray(0)
+)
+
 class GitHubUpdater(
     private val context: Context,
     private val currentVersion: String,
@@ -105,6 +142,8 @@ class GitHubUpdater(
 
     companion object {
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/jewguard/cinejoy/releases/latest"
+        const val LATEST_GITEA_RELEASE_URL = "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest"
+        const val GITEA_HOST = "git.jewguard.dev"
         const val UPDATE_INITIAL_CHECK_DELAY_MS = 1_500L
         const val UPDATE_CHECK_INTERVAL_SECONDS = 20 * 60
         const val UPDATE_CHECK_INTERVAL_MS = UPDATE_CHECK_INTERVAL_SECONDS * 1000L
@@ -137,11 +176,115 @@ class GitHubUpdater(
 
         private val SEMVER_TAG_REGEX = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
         private val SEMVER_PLAIN_REGEX = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+        private val DEBUG_CN_REGEX = Regex("(^|,)\\s*CN\\s*=\\s*Android Debug\\s*(,|\$)", RegexOption.IGNORE_CASE)
         private val ALLOWED_DOWNLOAD_HOSTS = setOf(
             "github.com",
             "objects.githubusercontent.com",
             "release-assets.githubusercontent.com"
         )
+
+        private fun compareSemVer(a: Triple<Int, Int, Int>, b: Triple<Int, Int, Int>): Int {
+            if (a.first != b.first) return a.first.compareTo(b.first)
+            if (a.second != b.second) return a.second.compareTo(b.second)
+            return a.third.compareTo(b.third)
+        }
+
+        fun computeDerSha256Hex(certBytes: ByteArray): String? {
+            if (certBytes.isEmpty()) {
+                return null
+            }
+            return try {
+                MessageDigest.getInstance("SHA-256")
+                    .digest(certBytes)
+                    .joinToString("") { "%02x".format(it) }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        fun extractCertificateSubjectDn(certBytes: ByteArray): String? {
+            if (certBytes.isEmpty()) {
+                return null
+            }
+            return try {
+                val cert = CertificateFactory.getInstance("X.509")
+                    .generateCertificate(ByteArrayInputStream(certBytes)) as? X509Certificate
+                cert?.subjectX500Principal?.name
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        fun isDebugCertificateSubject(subjectDn: String?): Boolean {
+            if (subjectDn.isNullOrBlank()) {
+                return false
+            }
+            return DEBUG_CN_REGEX.containsMatchIn(subjectDn.trim())
+        }
+
+        fun isStrictlyNewerArchiveVersion(
+            archiveVersionCode: Long,
+            installedVersionCode: Long,
+            archiveVersionName: String? = null,
+            installedVersionName: String? = null
+        ): Boolean {
+            if (archiveVersionCode <= installedVersionCode) {
+                return false
+            }
+            val archVer = parseVersionString(archiveVersionName)
+            val currVer = parseVersionString(installedVersionName)
+            if (archVer != null && currVer != null && compareSemVer(archVer, currVer) <= 0) {
+                return false
+            }
+            return true
+        }
+
+        fun verifySignerDigests(
+            installedDigests: List<String>,
+            archiveDigests: List<String>,
+            installedHasMultipleSigners: Boolean,
+            archiveHasMultipleSigners: Boolean,
+            expectedReleaseSha256: String,
+            enforcePinnedSigner: Boolean,
+            archiveSubjectDns: List<String?>? = null,
+            rejectDebugSigner: Boolean = true
+        ): Boolean {
+            if (installedHasMultipleSigners || archiveHasMultipleSigners) {
+                return false
+            }
+            if (installedDigests.size != 1 || archiveDigests.size != 1) {
+                return false
+            }
+            val installedHex = installedDigests[0].trim().lowercase()
+            val archiveHex = archiveDigests[0].trim().lowercase()
+            if (!SHA256_HEX_REGEX.matches(installedHex) || !SHA256_HEX_REGEX.matches(archiveHex)) {
+                return false
+            }
+            if (!constantTimeEquals(installedHex, archiveHex)) {
+                return false
+            }
+            if (enforcePinnedSigner) {
+                val pinnedHex = expectedReleaseSha256.trim().lowercase()
+                if (!SHA256_HEX_REGEX.matches(pinnedHex) || !constantTimeEquals(archiveHex, pinnedHex)) {
+                    return false
+                }
+            }
+            if (archiveSubjectDns != null) {
+                if (archiveSubjectDns.size != archiveDigests.size) {
+                    return false
+                }
+                for (dn in archiveSubjectDns) {
+                    if (dn.isNullOrBlank()) {
+                        return false
+                    }
+                    if (rejectDebugSigner && isDebugCertificateSubject(dn)) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
 
         fun parseReleaseTag(tag: String?): Triple<Int, Int, Int>? {
             if (tag.isNullOrBlank()) {
@@ -173,7 +316,45 @@ class GitHubUpdater(
             return cand.third > curr.third
         }
 
-        fun isAllowedDownloadUrl(rawUrl: String?): Boolean {
+        fun isAllowedGiteaDownloadUrl(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank()) {
+                return false
+            }
+            val trimmed = rawUrl.trim()
+            val lower = trimmed.lowercase(Locale.US)
+            if (trimmed.contains("..") ||
+                lower.contains("%2e%2e") ||
+                lower.contains("%2e.") ||
+                lower.contains(".%2e") ||
+                lower.contains("%5c") ||
+                trimmed.any { it.code <= 0x20 || it.code == 0x7F || it == '\\' }
+            ) {
+                return false
+            }
+            return try {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+                val host = uri.host?.lowercase(Locale.US) ?: return false
+                if (!uri.rawUserInfo.isNullOrEmpty() || uri.rawAuthority?.contains("@") == true) {
+                    return false
+                }
+                val port = uri.port
+                if (port != -1 && port != 443) {
+                    return false
+                }
+                val path = (uri.rawPath ?: uri.path ?: "").lowercase(Locale.US)
+                scheme == "https" &&
+                    host == GITEA_HOST &&
+                    (path.startsWith("/admin/cinejoy/releases/download/") || path.startsWith("/attachments/"))
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun isAllowedDownloadUrlForSource(rawUrl: String?, source: UpdateSource): Boolean {
+            if (source == UpdateSource.GITEA) {
+                return isAllowedGiteaDownloadUrl(rawUrl)
+            }
             if (rawUrl.isNullOrBlank()) {
                 return false
             }
@@ -192,6 +373,11 @@ class GitHubUpdater(
             } catch (_: Throwable) {
                 false
             }
+        }
+
+        fun isAllowedDownloadUrl(rawUrl: String?): Boolean {
+            return isAllowedDownloadUrlForSource(rawUrl, UpdateSource.GITHUB) ||
+                isAllowedGiteaDownloadUrl(rawUrl)
         }
 
         fun isContainedRegularFile(file: File, allowedDir: File): Boolean {
@@ -346,6 +532,51 @@ class GitHubUpdater(
 
     @Volatile
     private var awaitingInstallPermission = false
+
+    @Volatile
+    private var lastSource: UpdateSource = UpdateSource.NONE
+
+    @Volatile
+    private var lastLatestVersion: String? = null
+
+    @Volatile
+    private var lastCheckedAtMs: Long = 0L
+
+    internal var httpFetchExecutor: ((String, Map<String, String>) -> HttpFetchResponse?)? = null
+    internal var apkSignatureVerifierOverride: ((File) -> Boolean)? = null
+    internal var clockMsProvider: (() -> Long)? = null
+
+    private fun currentEpochMs(): Long {
+        return clockMsProvider?.invoke() ?: System.currentTimeMillis()
+    }
+
+    fun getCurrentVersion(): String = currentVersion
+
+    fun getLastSource(): UpdateSource = lastSource
+
+    fun getLastLatestVersion(): String? = lastLatestVersion
+
+    fun getLastCheckedAtMs(): Long = lastCheckedAtMs
+
+    fun buildSyncStateJson(): String {
+        val obj = JSONObject()
+        obj.put("autoUpdateEnabled", isAutoUpdateEnabled())
+        obj.put("currentVersion", currentVersion)
+        if (!lastLatestVersion.isNullOrBlank()) {
+            obj.put("latestVersion", lastLatestVersion)
+        } else {
+            obj.put("latestVersion", JSONObject.NULL)
+        }
+        obj.put("source", lastSource.wireValue)
+        obj.put("sourceLabel", lastSource.displayLabel)
+        obj.put("lastCheckedAtMs", lastCheckedAtMs)
+        return obj.toString()
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
 
     private fun newBackgroundExecutor(threadName: String): ExecutorService {
         return Executors.newSingleThreadExecutor { runnable ->
@@ -666,55 +897,171 @@ class GitHubUpdater(
         }
     }
 
-    private fun fetchAndStageLatestDetailed(manual: Boolean): UpdateCheckResult {
+    internal fun checkForUpdateBlocking(manual: Boolean): UpdateCheckResult {
+        val result = fetchAndStageLatestDetailed(manual)
+        if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
+            latestStaged = result.staged
+        }
+        return result
+    }
+
+    private fun headerIgnoreCase(headers: Map<String, String>, targetKey: String): String? {
+        for ((k, v) in headers) {
+            if (k.equals(targetKey, ignoreCase = true)) {
+                return v
+            }
+        }
+        return null
+    }
+
+    private fun executeMetadataGet(
+        url: String,
+        acceptHeader: String,
+        etagHeader: String?
+    ): HttpFetchResponse? {
+        val headers = linkedMapOf(
+            "Accept" to acceptHeader,
+            "User-Agent" to "CineJoy-Android/$currentVersion"
+        )
+        if (!etagHeader.isNullOrBlank()) {
+            headers["If-None-Match"] = etagHeader
+        }
+        val mockExec = httpFetchExecutor
+        if (mockExec != null) {
+            return try {
+                mockExec(url, headers)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val reqBuilder = Request.Builder().url(url)
+        for ((k, v) in headers) {
+            reqBuilder.header(k, v)
+        }
+        return try {
+            metadataHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val respHeaders = linkedMapOf<String, String>()
+                resp.header("ETag")?.let { respHeaders["ETag"] = it }
+                val bytes = if (resp.isSuccessful && resp.body != null) {
+                    val body = resp.body!!
+                    if (body.contentLength() > MAX_METADATA_BYTES) {
+                        return null
+                    }
+                    readStreamBounded(body.byteStream(), MAX_METADATA_BYTES) ?: return null
+                } else {
+                    ByteArray(0)
+                }
+                HttpFetchResponse(resp.code, respHeaders, bytes)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private data class SourceAttemptOutcome(
+        val terminalResult: UpdateCheckResult? = null,
+        val shouldFallbackToMirror: Boolean = false
+    )
+
+    private fun tryFetchFromSource(source: UpdateSource, manual: Boolean): SourceAttemptOutcome {
+        val isGithub = (source == UpdateSource.GITHUB)
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val persistedEtag = if (prefs.getString(KEY_ETAG_VERSION, null) == currentVersion) {
+        val persistedEtag = if (isGithub && prefs.getString(KEY_ETAG_VERSION, null) == currentVersion) {
             prefs.getString(KEY_ETAG_VALUE, null)
         } else {
             null
         }
-        val activeEtag = if (manual) null else (sessionEtag ?: persistedEtag)
-        val reqBuilder = Request.Builder()
-            .url(LATEST_RELEASE_URL)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "CineJoy-Android/$currentVersion")
-        if (!activeEtag.isNullOrBlank()) {
-            reqBuilder.header("If-None-Match", activeEtag)
-        }
-        var responseEtag: String? = null
-        val releaseJson = metadataHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (resp.code == 304) {
-                val cached = latestStaged
-                return if (cached != null) {
-                    UpdateCheckResult(UpdateCheckStatus.AVAILABLE, cached, "Update available.")
-                } else {
-                    UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
+        val activeEtag = if (!isGithub || manual) null else (sessionEtag ?: persistedEtag)
+        val apiUrl = if (isGithub) LATEST_RELEASE_URL else LATEST_GITEA_RELEASE_URL
+        val acceptHdr = if (isGithub) "application/vnd.github+json" else "application/json"
+
+        var resp = executeMetadataGet(apiUrl, acceptHdr, activeEtag)
+        if (isGithub && (resp == null || resp.code in 500..599)) {
+            if (httpFetchExecutor == null) {
+                try {
+                    Thread.sleep(250L)
+                } catch (_: InterruptedException) {
+                    return SourceAttemptOutcome(
+                        terminalResult = UpdateCheckResult(
+                            status = UpdateCheckStatus.ERROR,
+                            staged = null,
+                            message = "Unable to check for updates right now.",
+                            source = lastSource,
+                            currentVersion = currentVersion,
+                            latestVersion = lastLatestVersion,
+                            lastCheckedAtMs = lastCheckedAtMs
+                        ),
+                        shouldFallbackToMirror = false
+                    )
                 }
             }
-            if (resp.code == 403 || resp.code == 429) {
-                return UpdateCheckResult(UpdateCheckStatus.RATE_LIMITED, null, "Update server rate limit reached. Try again later.")
-            }
-            if (!resp.isSuccessful) {
-                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to check for updates right now.")
-            }
-            responseEtag = resp.header("ETag")
-            val body = resp.body ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
-            if (body.contentLength() > MAX_METADATA_BYTES) {
-                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
-            }
-            val rawBytes = readStreamBounded(body.byteStream(), MAX_METADATA_BYTES)
-                ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
-            JSONObject(String(rawBytes, Charsets.UTF_8))
+            resp = executeMetadataGet(apiUrl, acceptHdr, activeEtag)
         }
+
+        if (resp == null) {
+            return SourceAttemptOutcome(shouldFallbackToMirror = true)
+        }
+        if (isGithub && resp.code == 304) {
+            val nowMs = currentEpochMs()
+            lastSource = UpdateSource.GITHUB
+            lastCheckedAtMs = nowMs
+            val cached = latestStaged
+            if (cached != null && isNewerVersion("v${cached.version}", currentVersion)) {
+                lastLatestVersion = cached.version
+                return SourceAttemptOutcome(
+                    terminalResult = UpdateCheckResult(
+                        status = UpdateCheckStatus.AVAILABLE,
+                        staged = cached,
+                        message = "Update available.",
+                        source = UpdateSource.GITHUB,
+                        currentVersion = currentVersion,
+                        latestVersion = cached.version,
+                        lastCheckedAtMs = nowMs
+                    )
+                )
+            }
+            return SourceAttemptOutcome(
+                terminalResult = UpdateCheckResult(
+                    status = UpdateCheckStatus.UP_TO_DATE,
+                    staged = null,
+                    message = "You're up to date.",
+                    source = UpdateSource.GITHUB,
+                    currentVersion = currentVersion,
+                    latestVersion = lastLatestVersion,
+                    lastCheckedAtMs = nowMs
+                )
+            )
+        }
+        if (resp.code == 404 || resp.code == 410 || resp.code == 451 ||
+            resp.code == 403 || resp.code == 429 || resp.code !in 200..299
+        ) {
+            return SourceAttemptOutcome(shouldFallbackToMirror = true)
+        }
+
+        val responseEtag = if (isGithub) headerIgnoreCase(resp.headers, "ETag") else null
+        val releaseJson = try {
+            if (resp.bodyBytes.isEmpty()) {
+                return SourceAttemptOutcome(shouldFallbackToMirror = true)
+            }
+            JSONObject(String(resp.bodyBytes, Charsets.UTF_8))
+        } catch (_: Throwable) {
+            return SourceAttemptOutcome(shouldFallbackToMirror = true)
+        }
+
         if (releaseJson.optBoolean("draft", true) || releaseJson.optBoolean("prerelease", true)) {
-            return UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
+            return SourceAttemptOutcome(shouldFallbackToMirror = true)
         }
         val tagName = releaseJson.optString("tag_name", "").trim()
-        if (tagName.isBlank()) {
-            return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to read update information.")
+        if (tagName.isBlank() || parseReleaseTag(tagName) == null) {
+            return SourceAttemptOutcome(shouldFallbackToMirror = true)
         }
+        val cleanTagVer = tagName.drop(1)
         if (!isNewerVersion(tagName, currentVersion)) {
-            if (!responseEtag.isNullOrBlank()) {
+            val nowMs = currentEpochMs()
+            lastSource = source
+            lastLatestVersion = cleanTagVer
+            lastCheckedAtMs = nowMs
+            if (isGithub && !responseEtag.isNullOrBlank()) {
                 prefs.edit()
                     .putString(KEY_ETAG_VERSION, currentVersion)
                     .putString(KEY_ETAG_VALUE, responseEtag)
@@ -722,101 +1069,234 @@ class GitHubUpdater(
                 sessionEtag = responseEtag
             }
             pruneStaleUpdates(null)
-            return UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "You're up to date.")
+            return SourceAttemptOutcome(
+                terminalResult = UpdateCheckResult(
+                    status = UpdateCheckStatus.UP_TO_DATE,
+                    staged = null,
+                    message = "You're up to date.",
+                    source = source,
+                    currentVersion = currentVersion,
+                    latestVersion = cleanTagVer,
+                    lastCheckedAtMs = nowMs
+                )
+            )
         }
-        val cleanVersion = tagName.drop(1)
+
         val existing = latestStaged
-        if (existing != null && existing.version == cleanVersion &&
+        if (existing != null && existing.version == cleanTagVer &&
             isContainedRegularFile(File(existing.apkPath), updatesDirectory())
         ) {
-            if (!responseEtag.isNullOrBlank()) {
+            val nowMs = currentEpochMs()
+            lastSource = source
+            lastLatestVersion = cleanTagVer
+            lastCheckedAtMs = nowMs
+            if (isGithub && !responseEtag.isNullOrBlank()) {
                 sessionEtag = responseEtag
             }
-            return UpdateCheckResult(UpdateCheckStatus.AVAILABLE, existing, "Update available.")
+            val updatedStaged = existing.copy(source = source)
+            return SourceAttemptOutcome(
+                terminalResult = UpdateCheckResult(
+                    status = UpdateCheckStatus.AVAILABLE,
+                    staged = updatedStaged,
+                    message = "Update available.",
+                    source = source,
+                    currentVersion = currentVersion,
+                    latestVersion = cleanTagVer,
+                    lastCheckedAtMs = nowMs
+                )
+            )
         }
+
         val assets = releaseJson.optJSONArray("assets")
-            ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to locate update assets.")
+            ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
         var apkDownloadUrl: String? = null
         var sumsDownloadUrl: String? = null
         for (i in 0 until assets.length()) {
             val item = assets.optJSONObject(i) ?: continue
             val name = item.optString("name", "")
             val url = item.optString("browser_download_url", "")
-            if (name == assetName && isAllowedDownloadUrl(url)) {
+            if (name == assetName && isAllowedDownloadUrlForSource(url, source)) {
                 apkDownloadUrl = url
-            } else if (name == SHA256SUMS_NAME && isAllowedDownloadUrl(url)) {
+            } else if (name == SHA256SUMS_NAME && isAllowedDownloadUrlForSource(url, source)) {
                 sumsDownloadUrl = url
             }
         }
         if (apkDownloadUrl == null || sumsDownloadUrl == null) {
-            return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to locate update assets.")
+            return SourceAttemptOutcome(shouldFallbackToMirror = true)
         }
 
-        val sumsText = downloadSmallText(sumsDownloadUrl)
-            ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to verify update checksums.")
+        val sumsText = downloadSmallText(sumsDownloadUrl, source)
+            ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
         val sumsMap = parseSha256Sums(sumsText)
         val expectedSha = sumsMap[assetName]
-            ?: return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to verify update checksums.")
+            ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
 
         val updatesDir = updatesDirectory()
         if (!updatesDir.exists()) {
             updatesDir.mkdirs()
         }
-        val destFile = File(updatesDir, "cinejoy-$cleanVersion.apk")
-        val tempFile = File(updatesDir, "cinejoy-$cleanVersion.tmp")
+        val destFile = File(updatesDir, "cinejoy-$cleanTagVer.apk")
+        val tempFile = File(updatesDir, "cinejoy-$cleanTagVer.tmp")
 
         if (!isContainedRegularFile(destFile, updatesDir) || !verifyStagedApk(destFile, expectedSha)) {
-            notifyManualDownloading(cleanVersion)
+            notifyManualDownloading(cleanTagVer)
             if (tempFile.exists()) {
                 tempFile.delete()
             }
-            val computedSha = downloadAndHash(apkDownloadUrl, tempFile) ?: run {
+            val computedSha = downloadAndHash(apkDownloadUrl, tempFile, source) ?: run {
                 tempFile.delete()
-                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to download update package.")
+                return SourceAttemptOutcome(shouldFallbackToMirror = true)
             }
-            if (!constantTimeEquals(computedSha, expectedSha) || !verifyApkSigningMatchesInstalled(tempFile)) {
+            if (!constantTimeEquals(computedSha, expectedSha) || !verifyApkSigningMatchesInstalledChecked(tempFile)) {
                 tempFile.delete()
-                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Update verification failed.")
+                val nowMs = currentEpochMs()
+                lastSource = source
+                lastLatestVersion = cleanTagVer
+                lastCheckedAtMs = nowMs
+                return SourceAttemptOutcome(
+                    terminalResult = UpdateCheckResult(
+                        status = UpdateCheckStatus.ERROR,
+                        staged = null,
+                        message = "Update verification failed.",
+                        source = source,
+                        currentVersion = currentVersion,
+                        latestVersion = cleanTagVer,
+                        lastCheckedAtMs = nowMs
+                    ),
+                    shouldFallbackToMirror = false
+                )
             }
             if (destFile.exists()) {
                 destFile.delete()
             }
             if (!tempFile.renameTo(destFile)) {
                 tempFile.delete()
-                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to stage update package.")
+                val nowMs = currentEpochMs()
+                return SourceAttemptOutcome(
+                    terminalResult = UpdateCheckResult(
+                        status = UpdateCheckStatus.ERROR,
+                        staged = null,
+                        message = "Unable to stage update package.",
+                        source = source,
+                        currentVersion = currentVersion,
+                        latestVersion = lastLatestVersion,
+                        lastCheckedAtMs = nowMs
+                    ),
+                    shouldFallbackToMirror = false
+                )
             }
             if (!isContainedRegularFile(destFile, updatesDir)) {
                 destFile.delete()
-                return UpdateCheckResult(UpdateCheckStatus.ERROR, null, "Unable to stage update package.")
+                val nowMs = currentEpochMs()
+                return SourceAttemptOutcome(
+                    terminalResult = UpdateCheckResult(
+                        status = UpdateCheckStatus.ERROR,
+                        staged = null,
+                        message = "Unable to stage update package.",
+                        source = source,
+                        currentVersion = currentVersion,
+                        latestVersion = lastLatestVersion,
+                        lastCheckedAtMs = nowMs
+                    ),
+                    shouldFallbackToMirror = false
+                )
             }
             pruneStaleUpdates(destFile.name)
         }
 
-        if (!responseEtag.isNullOrBlank()) {
+        if (isGithub && !responseEtag.isNullOrBlank()) {
             sessionEtag = responseEtag
         }
+        val nowMs = currentEpochMs()
+        lastSource = source
+        lastLatestVersion = cleanTagVer
+        lastCheckedAtMs = nowMs
         val changelog = parseShortChangelog(releaseJson.optString("body", ""))
         appContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_STAGED_VERSION, cleanVersion)
+            .putString(KEY_STAGED_VERSION, cleanTagVer)
             .putString(KEY_STAGED_PATH, destFile.canonicalPath)
             .putString(KEY_STAGED_SHA, expectedSha)
             .apply()
 
         val staged = StagedUpdateInfo(
-            version = cleanVersion,
+            version = cleanTagVer,
             apkPath = destFile.canonicalPath,
             sha256 = expectedSha,
-            changelog = changelog
+            changelog = changelog,
+            source = source
         )
-        return UpdateCheckResult(UpdateCheckStatus.AVAILABLE, staged, "Update available.")
+        return SourceAttemptOutcome(
+            terminalResult = UpdateCheckResult(
+                status = UpdateCheckStatus.AVAILABLE,
+                staged = staged,
+                message = "Update available.",
+                source = source,
+                currentVersion = currentVersion,
+                latestVersion = cleanTagVer,
+                lastCheckedAtMs = nowMs
+            )
+        )
     }
 
-    private fun openValidatedStream(initialUrl: String, client: OkHttpClient): okhttp3.Response? {
+    private fun fetchAndStageLatestDetailed(manual: Boolean): UpdateCheckResult {
+        val primary = tryFetchFromSource(UpdateSource.GITHUB, manual)
+        if (primary.terminalResult != null) {
+            return primary.terminalResult
+        }
+        val mirror = tryFetchFromSource(UpdateSource.GITEA, manual)
+        if (mirror.terminalResult != null) {
+            return mirror.terminalResult
+        }
+        val nowMs = currentEpochMs()
+        lastSource = UpdateSource.OFFLINE
+        lastCheckedAtMs = nowMs
+        return UpdateCheckResult(
+            status = UpdateCheckStatus.OFFLINE,
+            staged = null,
+            message = "Unable to reach update servers right now.",
+            source = UpdateSource.OFFLINE,
+            currentVersion = currentVersion,
+            latestVersion = lastLatestVersion,
+            lastCheckedAtMs = nowMs
+        )
+    }
+
+    private fun verifyApkSigningMatchesInstalledChecked(apkFile: File): Boolean {
+        val sigOverride = apkSignatureVerifierOverride
+        if (sigOverride != null) {
+            return sigOverride(apkFile)
+        }
+        return verifyApkSigningMatchesInstalled(apkFile)
+    }
+
+    private fun writeBytesAndHash(bytes: ByteArray, outputFile: File): String? {
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_DOWNLOAD_BYTES) {
+            return null
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileOutputStream(outputFile).use { out ->
+            out.write(bytes)
+            out.flush()
+        }
+        digest.update(bytes)
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun openValidatedStream(
+        initialUrl: String,
+        client: OkHttpClient,
+        requiredSource: UpdateSource? = null
+    ): okhttp3.Response? {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
-            if (!isAllowedDownloadUrl(currentUrl)) {
+            val allowed = if (requiredSource != null) {
+                isAllowedDownloadUrlForSource(currentUrl, requiredSource)
+            } else {
+                isAllowedDownloadUrl(currentUrl)
+            }
+            if (!allowed) {
                 return null
             }
             val req = Request.Builder()
@@ -846,8 +1326,40 @@ class GitHubUpdater(
         return null
     }
 
-    private fun downloadSmallText(url: String): String? {
-        val resp = openValidatedStream(url, metadataHttpClient) ?: return null
+    private fun downloadSmallText(url: String, requiredSource: UpdateSource? = null): String? {
+        val mockExec = httpFetchExecutor
+        if (mockExec != null) {
+            var currentUrl = url
+            for (hop in 0..MAX_REDIRECTS) {
+                val allowed = if (requiredSource != null) {
+                    isAllowedDownloadUrlForSource(currentUrl, requiredSource)
+                } else {
+                    isAllowedDownloadUrl(currentUrl)
+                }
+                if (!allowed) {
+                    return null
+                }
+                val resp = mockExec(
+                    currentUrl,
+                    mapOf("User-Agent" to "CineJoy-Android/$currentVersion")
+                ) ?: return null
+                if (resp.code in 301..308) {
+                    val loc = headerIgnoreCase(resp.headers, "Location") ?: return null
+                    currentUrl = try {
+                        URI(currentUrl).resolve(loc).toString()
+                    } catch (_: Throwable) {
+                        return null
+                    }
+                    continue
+                }
+                if (resp.code !in 200..299 || resp.bodyBytes.size.toLong() > MAX_METADATA_BYTES) {
+                    return null
+                }
+                return String(resp.bodyBytes, Charsets.UTF_8)
+            }
+            return null
+        }
+        val resp = openValidatedStream(url, metadataHttpClient, requiredSource) ?: return null
         return resp.use { r ->
             val body = r.body ?: return null
             if (body.contentLength() > MAX_METADATA_BYTES) return null
@@ -856,8 +1368,40 @@ class GitHubUpdater(
         }
     }
 
-    private fun downloadAndHash(url: String, outputFile: File): String? {
-        val resp = openValidatedStream(url, downloadHttpClient) ?: return null
+    private fun downloadAndHash(url: String, outputFile: File, requiredSource: UpdateSource? = null): String? {
+        val mockExec = httpFetchExecutor
+        if (mockExec != null) {
+            var currentUrl = url
+            for (hop in 0..MAX_REDIRECTS) {
+                val allowed = if (requiredSource != null) {
+                    isAllowedDownloadUrlForSource(currentUrl, requiredSource)
+                } else {
+                    isAllowedDownloadUrl(currentUrl)
+                }
+                if (!allowed) {
+                    return null
+                }
+                val resp = mockExec(
+                    currentUrl,
+                    mapOf("User-Agent" to "CineJoy-Android/$currentVersion")
+                ) ?: return null
+                if (resp.code in 301..308) {
+                    val loc = headerIgnoreCase(resp.headers, "Location") ?: return null
+                    currentUrl = try {
+                        URI(currentUrl).resolve(loc).toString()
+                    } catch (_: Throwable) {
+                        return null
+                    }
+                    continue
+                }
+                if (resp.code !in 200..299) {
+                    return null
+                }
+                return writeBytesAndHash(resp.bodyBytes, outputFile)
+            }
+            return null
+        }
+        val resp = openValidatedStream(url, downloadHttpClient, requiredSource) ?: return null
         return resp.use { r ->
             val body = r.body ?: return null
             val contentLength = body.contentLength()
@@ -894,7 +1438,7 @@ class GitHubUpdater(
         if (!constantTimeEquals(actualSha, expectedSha)) {
             return false
         }
-        return verifyApkSigningMatchesInstalled(apkFile)
+        return verifyApkSigningMatchesInstalledChecked(apkFile)
     }
 
     private fun computeFileSha256(file: File): String? {
@@ -920,6 +1464,12 @@ class GitHubUpdater(
             val pm = appContext.packageManager
             val installedSigs: Array<Signature>
             val archiveSigs: Array<Signature>
+            val installedMulti: Boolean
+            val archiveMulti: Boolean
+            val installedVersionCode: Long
+            val archiveVersionCode: Long
+            val installedVersionName: String?
+            val archiveVersionName: String?
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val installedInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
                 val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -927,8 +1477,16 @@ class GitHubUpdater(
                 if (archiveInfo.packageName != appContext.packageName) {
                     return false
                 }
-                installedSigs = installedInfo.signingInfo?.apkContentsSigners ?: return false
-                archiveSigs = archiveInfo.signingInfo?.apkContentsSigners ?: return false
+                val installedSigning = installedInfo.signingInfo ?: return false
+                val archiveSigning = archiveInfo.signingInfo ?: return false
+                installedMulti = installedSigning.hasMultipleSigners()
+                archiveMulti = archiveSigning.hasMultipleSigners()
+                installedSigs = installedSigning.apkContentsSigners ?: return false
+                archiveSigs = archiveSigning.apkContentsSigners ?: return false
+                installedVersionCode = installedInfo.longVersionCode
+                archiveVersionCode = archiveInfo.longVersionCode
+                installedVersionName = installedInfo.versionName
+                archiveVersionName = archiveInfo.versionName
             } else {
                 val installedInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
                 val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
@@ -938,13 +1496,38 @@ class GitHubUpdater(
                 }
                 installedSigs = installedInfo.signatures ?: return false
                 archiveSigs = archiveInfo.signatures ?: return false
+                installedMulti = installedSigs.size > 1
+                archiveMulti = archiveSigs.size > 1
+                installedVersionCode = installedInfo.versionCode.toLong()
+                archiveVersionCode = archiveInfo.versionCode.toLong()
+                installedVersionName = installedInfo.versionName
+                archiveVersionName = archiveInfo.versionName
             }
-            if (installedSigs.isEmpty() || archiveSigs.isEmpty()) {
+            if (!isStrictlyNewerArchiveVersion(
+                    archiveVersionCode = archiveVersionCode,
+                    installedVersionCode = installedVersionCode,
+                    archiveVersionName = archiveVersionName,
+                    installedVersionName = installedVersionName
+                )
+            ) {
                 return false
             }
-            val installedSet = installedSigs.map { it.toByteArray().contentHashCode() to it.toCharsString() }.toSet()
-            val archiveSet = archiveSigs.map { it.toByteArray().contentHashCode() to it.toCharsString() }.toSet()
-            installedSet == archiveSet
+            val installedDigests = installedSigs.mapNotNull { computeDerSha256Hex(it.toByteArray()) }
+            val archiveDigests = archiveSigs.mapNotNull { computeDerSha256Hex(it.toByteArray()) }
+            if (installedDigests.size != installedSigs.size || archiveDigests.size != archiveSigs.size) {
+                return false
+            }
+            val archiveSubjects = archiveSigs.map { extractCertificateSubjectDn(it.toByteArray()) }
+            verifySignerDigests(
+                installedDigests = installedDigests,
+                archiveDigests = archiveDigests,
+                installedHasMultipleSigners = installedMulti,
+                archiveHasMultipleSigners = archiveMulti,
+                expectedReleaseSha256 = BuildConfig.EXPECTED_SIGNER_SHA256,
+                enforcePinnedSigner = !BuildConfig.DEBUG,
+                archiveSubjectDns = archiveSubjects,
+                rejectDebugSigner = !BuildConfig.DEBUG
+            )
         } catch (_: Throwable) {
             false
         }

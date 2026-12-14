@@ -1,10 +1,27 @@
 import Foundation
 
+enum IOSUpdateSource: String {
+    case github = "github"
+    case gitea = "gitea"
+    case offline = "offline"
+    case none = ""
+
+    var displayLabel: String {
+        switch self {
+        case .github: return "GitHub"
+        case .gitea: return "Mirror (git.jewguard.dev)"
+        case .offline: return "Offline"
+        case .none: return "Not checked yet"
+        }
+    }
+}
+
 enum IOSUpdateCheckStatus: String {
     case available
     case downloading
     case upToDate = "up_to_date"
     case rateLimited = "rate_limited"
+    case offline
     case error
 }
 
@@ -13,12 +30,47 @@ struct IOSUpdateCheckResult {
     let notice: IOSUpdateNotice?
     let message: String
     let retryAfterSeconds: TimeInterval?
+    let source: IOSUpdateSource
+    let currentVersion: String
+    let latestVersion: String?
+    let lastCheckedAtMs: Int64
+
+    init(
+        status: IOSUpdateCheckStatus,
+        notice: IOSUpdateNotice?,
+        message: String,
+        retryAfterSeconds: TimeInterval? = nil,
+        source: IOSUpdateSource = .none,
+        currentVersion: String = "",
+        latestVersion: String? = nil,
+        lastCheckedAtMs: Int64 = 0
+    ) {
+        self.status = status
+        self.notice = notice
+        self.message = message
+        self.retryAfterSeconds = retryAfterSeconds
+        self.source = source
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.lastCheckedAtMs = lastCheckedAtMs
+    }
 
     func toResultJSON() -> String? {
         var obj: [String: Any] = [
             "status": status.rawValue,
-            "message": message
+            "message": message,
+            "source": source.rawValue,
+            "sourceLabel": source.displayLabel
         ]
+        if !currentVersion.isEmpty {
+            obj["currentVersion"] = currentVersion
+        }
+        if let latest = latestVersion, !latest.isEmpty {
+            obj["latestVersion"] = latest
+        }
+        if lastCheckedAtMs > 0 {
+            obj["lastCheckedAtMs"] = lastCheckedAtMs
+        }
         if let retry = retryAfterSeconds, retry > 0 {
             obj["retryAfterSeconds"] = Int(ceil(retry))
         }
@@ -26,6 +78,8 @@ struct IOSUpdateCheckResult {
             obj["banner"] = [
                 "version": notice.version,
                 "mode": "download",
+                "source": notice.source.rawValue,
+                "sourceLabel": notice.source.displayLabel,
                 "added": notice.added,
                 "fixed": notice.fixed,
                 "removed": notice.removed
@@ -45,11 +99,30 @@ struct IOSUpdateNotice {
     let added: [String]
     let fixed: [String]
     let removed: [String]
+    let source: IOSUpdateSource
+
+    init(
+        version: String,
+        releaseURL: URL,
+        added: [String],
+        fixed: [String],
+        removed: [String],
+        source: IOSUpdateSource = .github
+    ) {
+        self.version = version
+        self.releaseURL = releaseURL
+        self.added = added
+        self.fixed = fixed
+        self.removed = removed
+        self.source = source
+    }
 
     func toBannerJSON() -> String? {
         let obj: [String: Any] = [
             "version": version,
             "mode": "download",
+            "source": source.rawValue,
+            "sourceLabel": source.displayLabel,
             "added": added,
             "fixed": fixed,
             "removed": removed
@@ -127,7 +200,13 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
         statusCode = http.statusCode
         responseEtag = etag
         stateLock.unlock()
-        if http.statusCode == 304 || http.statusCode == 403 || http.statusCode == 429 {
+        if http.statusCode == 304 || http.statusCode == 403 || http.statusCode == 429 ||
+            http.statusCode == 404 || http.statusCode == 410 || http.statusCode == 451 ||
+            http.statusCode >= 500 {
+            if http.statusCode != 304 {
+                completionHandler(.cancel)
+                return
+            }
             completionHandler(.allow)
             return
         }
@@ -161,10 +240,13 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
         let etag = responseEtag
         let payload = buffer
         stateLock.unlock()
-        if error != nil || isFailed {
-            finishOnce(session: session, status: code == 403 || code == 429 ? code : 0, data: nil, etag: nil)
-        } else if code == 304 || code == 403 || code == 429 {
+        let isRecordedHttpError = code == 403 || code == 429 || code == 404 || code == 410 || code == 451 || code >= 500
+        if isRecordedHttpError {
             finishOnce(session: session, status: code, data: nil, etag: etag)
+        } else if error != nil || isFailed {
+            finishOnce(session: session, status: 0, data: nil, etag: nil)
+        } else if code == 304 {
+            finishOnce(session: session, status: 304, data: nil, etag: etag)
         } else if code == 200 && !payload.isEmpty {
             finishOnce(session: session, status: 200, data: payload, etag: etag)
         } else {
@@ -174,18 +256,31 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
 }
 
 final class GitHubUpdateNotifier {
+    typealias MetadataFetcher = (URLRequest, @escaping (Int, Data?, String?) -> Void) -> Void
+
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!
+    static let latestGiteaReleaseAPIURL = URL(string: "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest")!
     static let fallbackReleasesPageURL = URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!
+    static let fallbackGiteaReleasesPageURL = URL(string: "https://git.jewguard.dev/admin/cinejoy/releases")!
+    static let giteaHost = "git.jewguard.dev"
+    static let expectedAssetName = "cinejoy-ios.ipa"
+    static let checksumsAssetName = "SHA256SUMS.txt"
     static let maxMetadataBytes = 1024 * 1024
     static let initialCheckDelaySeconds: TimeInterval = 4.5
     static let periodicCheckIntervalSeconds: TimeInterval = 20.0 * 60.0
     static let manualCheckCooldownSeconds: TimeInterval = 12.0
+    static let allowedDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    ]
     private static let dismissedKey = "cinejoy_ios_dismissed_update_version"
     private static let etagVersionKey = "cinejoy_ios_release_etag_version"
     private static let etagValueKey = "cinejoy_ios_release_etag_value"
 
     private let currentVersion: String
     private let defaults: UserDefaults
+    private let metadataFetcher: MetadataFetcher?
     private let lock = NSLock()
     private var isChecking = false
     private var isCancelled = false
@@ -197,13 +292,65 @@ final class GitHubUpdateNotifier {
     private var pendingCompletions: [(Bool, (IOSUpdateCheckResult) -> Void)] = []
     private(set) var latestNotice: IOSUpdateNotice?
     private(set) var lastAvailableReleaseURL: URL?
+    private var _lastSource: IOSUpdateSource = .none
+    private var _lastLatestVersion: String?
+    private var _lastCheckedAtMs: Int64 = 0
 
     init(
         currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.9",
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        metadataFetcher: MetadataFetcher? = nil
     ) {
         self.currentVersion = currentVersion
         self.defaults = defaults
+        self.metadataFetcher = metadataFetcher
+    }
+
+    var lastSource: IOSUpdateSource {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastSource
+    }
+
+    var lastLatestVersion: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastLatestVersion
+    }
+
+    var lastCheckedAtMs: Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastCheckedAtMs
+    }
+
+    var installedVersion: String {
+        return currentVersion
+    }
+
+    func buildSyncStateJSON(autoUpdateEnabled: Bool) -> String? {
+        lock.lock()
+        let src = _lastSource
+        let latest = _lastLatestVersion
+        let checkedMs = _lastCheckedAtMs
+        lock.unlock()
+        var obj: [String: Any] = [
+            "autoUpdateEnabled": autoUpdateEnabled,
+            "currentVersion": currentVersion,
+            "source": src.rawValue,
+            "sourceLabel": src.displayLabel,
+            "lastCheckedAtMs": checkedMs
+        ]
+        if let latest = latest, !latest.isEmpty {
+            obj["latestVersion"] = latest
+        } else {
+            obj["latestVersion"] = NSNull()
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+              let raw = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return Self.escapeJSONForJS(raw)
     }
 
     static func escapeJSONForJS(_ raw: String) -> String {
@@ -244,7 +391,17 @@ final class GitHubUpdateNotifier {
     static func isAllowedReleasePageURL(_ url: URL) -> Bool {
         let abs = url.absoluteString
         let lowerAbs = abs.lowercased()
-        guard abs.hasPrefix("https://github.com/jewguard/cinejoy/releases/"),
+        let hostLower = url.host?.lowercased() ?? ""
+        let expectedPrefix: String
+        let expectedPathPrefix: String
+        if hostLower == giteaHost {
+            expectedPrefix = "https://git.jewguard.dev/admin/cinejoy/releases/"
+            expectedPathPrefix = "/admin/cinejoy/releases/"
+        } else {
+            expectedPrefix = "https://github.com/jewguard/cinejoy/releases/"
+            expectedPathPrefix = "/jewguard/cinejoy/releases/"
+        }
+        guard abs.hasPrefix(expectedPrefix),
               !abs.contains(".."),
               !lowerAbs.contains("%2e%2e"),
               !lowerAbs.contains("%2e."),
@@ -254,7 +411,7 @@ final class GitHubUpdateNotifier {
               url.user == nil,
               url.password == nil,
               url.scheme?.lowercased() == "https",
-              url.host?.lowercased() == "github.com" else {
+              (hostLower == "github.com" || hostLower == giteaHost) else {
             return false
         }
         if let port = url.port, port != 443 {
@@ -274,8 +431,44 @@ final class GitHubUpdateNotifier {
         let stdPath = url.standardized.path.lowercased()
         return !lowerPath.contains("..") &&
             !containsDisallowedPercentEncoding(url.path) &&
-            lowerPath.hasPrefix("/jewguard/cinejoy/releases/") &&
-            stdPath.hasPrefix("/jewguard/cinejoy/releases/")
+            lowerPath.hasPrefix(expectedPathPrefix) &&
+            stdPath.hasPrefix(expectedPathPrefix)
+    }
+
+    static func isAllowedDownloadURL(_ url: URL, source: IOSUpdateSource? = nil) -> Bool {
+        let abs = url.absoluteString
+        let lowerAbs = abs.lowercased()
+        guard !AdBlockerRules.hasRawUserInfo(url),
+              url.user == nil,
+              url.password == nil,
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        if let port = url.port, port != 443 {
+            return false
+        }
+        let isGiteaURL: Bool
+        if host == giteaHost {
+            let lowerPath = url.path.lowercased()
+            let cleanChars = !abs.contains("..") &&
+                !lowerAbs.contains("%2e%2e") &&
+                !lowerAbs.contains("%2e.") &&
+                !lowerAbs.contains(".%2e") &&
+                !containsDisallowedPercentEncoding(abs) &&
+                abs.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7F && $0 != "\\" })
+            isGiteaURL = cleanChars &&
+                (lowerPath.hasPrefix("/admin/cinejoy/releases/download/") || lowerPath.hasPrefix("/attachments/"))
+        } else {
+            isGiteaURL = false
+        }
+        if let src = source {
+            if src == .gitea {
+                return isGiteaURL
+            }
+            return allowedDownloadHosts.contains(host)
+        }
+        return allowedDownloadHosts.contains(host) || isGiteaURL
     }
 
     static func isAllowedAPIURL(_ url: URL) -> Bool {
@@ -289,7 +482,13 @@ final class GitHubUpdateNotifier {
         if let port = url.port, port != 443 {
             return false
         }
-        return host == "api.github.com" || host == "github.com"
+        if host == "api.github.com" || host == "github.com" {
+            return true
+        }
+        if host == giteaHost {
+            return url.path.lowercased().hasPrefix("/api/v1/repos/admin/cinejoy/releases")
+        }
+        return false
     }
 
     static func parseSemVer(_ raw: String, requireVPrefix: Bool) -> (Int, Int, Int)? {
@@ -470,147 +669,30 @@ final class GitHubUpdateNotifier {
         if manual {
             lastManualCheckAt = now
         }
-        let sentEtag: String? = (!manual) ? activeEtagForRequest() : nil
+        let memEtag = (sessionEtag?.isEmpty == false) ? sessionEtag : nil
+        let sentEtag: String? = (!manual) ? (memEtag ?? storedEtagIfValid()) : nil
         activeCheckUsedEtag = (sentEtag != nil)
         pendingCompletions.append((manual, completion))
         lock.unlock()
 
-        var request = URLRequest(url: Self.latestReleaseAPIURL)
-        request.timeoutInterval = 12
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        if let etag = sentEtag {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
-        }
+        startMetadataCheck(source: .github, sentEtag: sentEtag, retryAttempt: 0)
+    }
 
+    private func performMetadataRequest(
+        _ request: URLRequest,
+        completion: @escaping (Int, Data?, String?) -> Void
+    ) {
+        if let customFetcher = metadataFetcher {
+            customFetcher(request, completion)
+            return
+        }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 20
 
-        let delegate = BoundedJSONFetchDelegate(maxBytes: Self.maxMetadataBytes) { [weak self] statusCode, data, responseEtag in
-            guard let self = self else { return }
-            self.lock.lock()
-            let cancelled = self.isCancelled
-            let existingNotice = self.latestNotice
-            let completions = self.pendingCompletions
-            let usedEtag = self.activeCheckUsedEtag
-            self.activeCheckUsedEtag = false
-            self.isChecking = false
-            self.activeTask = nil
-            self.activeSession = nil
-            self.pendingCompletions = []
-            self.lock.unlock()
-
-            let dispatchAll: ([(IOSUpdateCheckResult) -> Void], IOSUpdateCheckResult) -> Void = { list, result in
-                DispatchQueue.main.async {
-                    for cb in list {
-                        cb(result)
-                    }
-                }
-            }
-
-            if cancelled {
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil))
-                return
-            }
-            if statusCode == 304 {
-                let manualWaiters = completions.filter { $0.0 }.map { $0.1 }
-                let autoWaiters = completions.filter { !$0.0 }.map { $0.1 }
-                if !autoWaiters.isEmpty {
-                    if let cached = existingNotice {
-                        dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", retryAfterSeconds: nil))
-                    } else {
-                        dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
-                    }
-                }
-                if !manualWaiters.isEmpty {
-                    if usedEtag {
-                        for idx in manualWaiters.indices {
-                            self.checkForUpdateDetailed(manual: true, completion: manualWaiters[idx])
-                        }
-                    } else if let cached = existingNotice {
-                        dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", retryAfterSeconds: nil))
-                    } else {
-                        dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
-                    }
-                }
-                return
-            }
-            if statusCode == 403 || statusCode == 429 {
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .rateLimited, notice: nil, message: "Update server rate limit reached. Try again later.", retryAfterSeconds: nil))
-                return
-            }
-            guard statusCode == 200,
-                  let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Unable to check for updates right now.", retryAfterSeconds: nil))
-                return
-            }
-            if (json["draft"] as? Bool) == true || (json["prerelease"] as? Bool) == true {
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
-                return
-            }
-            guard let rawTag = json["tag_name"] as? String else {
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .error, notice: nil, message: "Unable to read update information.", retryAfterSeconds: nil))
-                return
-            }
-            let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !Self.isNewer(tag: tag, than: self.currentVersion) {
-                self.saveEtag(responseEtag)
-                self.setSessionEtag(responseEtag)
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
-                return
-            }
-            let version = String(tag.dropFirst())
-            let wasDismissed = (self.defaults.string(forKey: Self.dismissedKey) == version)
-            let anyManual = completions.contains(where: { $0.0 })
-            if wasDismissed && !anyManual {
-                self.saveEtag(responseEtag)
-                self.setSessionEtag(responseEtag)
-                dispatchAll(completions.map { $0.1 }, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
-                return
-            }
-            self.setSessionEtag(responseEtag)
-            let candidateURL = URL(string: "https://github.com/jewguard/cinejoy/releases/tag/\(tag)")
-            let pinnedTagURL = (candidateURL.flatMap { Self.isAllowedReleasePageURL($0) ? $0 : nil }) ?? Self.fallbackReleasesPageURL
-            let body = (json["body"] as? String) ?? ""
-            let (added, fixed, removed) = Self.parseShortChangelog(body)
-            let notice = IOSUpdateNotice(
-                version: version,
-                releaseURL: pinnedTagURL,
-                added: added,
-                fixed: fixed,
-                removed: removed
-            )
-            if anyManual && wasDismissed {
-                self.defaults.removeObject(forKey: Self.dismissedKey)
-            }
-            DispatchQueue.main.async {
-                self.lock.lock()
-                let isNowCancelled = self.isCancelled
-                if !isNowCancelled {
-                    self.latestNotice = notice
-                    self.lastAvailableReleaseURL = pinnedTagURL
-                }
-                self.lock.unlock()
-                if isNowCancelled {
-                    let cRes = IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil)
-                    for (_, cb) in completions {
-                        cb(cRes)
-                    }
-                    return
-                }
-                for (reqManual, cb) in completions {
-                    if wasDismissed && !reqManual {
-                        cb(IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", retryAfterSeconds: nil))
-                    } else {
-                        cb(IOSUpdateCheckResult(status: .available, notice: notice, message: "Update available.", retryAfterSeconds: nil))
-                    }
-                }
-            }
-        }
+        let delegate = BoundedJSONFetchDelegate(maxBytes: Self.maxMetadataBytes, onComplete: completion)
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         let task = session.dataTask(with: request)
         lock.lock()
@@ -618,9 +700,18 @@ final class GitHubUpdateNotifier {
             let queued = pendingCompletions
             pendingCompletions = []
             isChecking = false
+            activeCheckUsedEtag = false
             lock.unlock()
             session.invalidateAndCancel()
-            let res = IOSUpdateCheckResult(status: .error, notice: nil, message: "Update check cancelled.", retryAfterSeconds: nil)
+            let res = IOSUpdateCheckResult(
+                status: .error,
+                notice: nil,
+                message: "Update check cancelled.",
+                source: _lastSource,
+                currentVersion: currentVersion,
+                latestVersion: _lastLatestVersion,
+                lastCheckedAtMs: _lastCheckedAtMs
+            )
             DispatchQueue.main.async {
                 for (_, cb) in queued {
                     cb(res)
@@ -632,5 +723,306 @@ final class GitHubUpdateNotifier {
         activeTask = task
         lock.unlock()
         task.resume()
+    }
+
+    private func startMetadataCheck(source: IOSUpdateSource, sentEtag: String?, retryAttempt: Int) {
+        let isGithub = (source == .github)
+        var request = URLRequest(url: isGithub ? Self.latestReleaseAPIURL : Self.latestGiteaReleaseAPIURL)
+        request.timeoutInterval = 12
+        request.setValue(isGithub ? "application/vnd.github+json" : "application/json", forHTTPHeaderField: "Accept")
+        request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        if isGithub, let etag = sentEtag {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+
+        performMetadataRequest(request) { [weak self] statusCode, data, responseEtag in
+            guard let self = self else { return }
+
+            self.lock.lock()
+            let cancelled = self.isCancelled
+            if cancelled {
+                let queued = self.pendingCompletions
+                self.pendingCompletions = []
+                self.isChecking = false
+                self.activeCheckUsedEtag = false
+                self.activeTask = nil
+                self.activeSession = nil
+                let prevSrc = self._lastSource
+                let prevLatest = self._lastLatestVersion
+                let prevChecked = self._lastCheckedAtMs
+                self.lock.unlock()
+                let res = IOSUpdateCheckResult(
+                    status: .error,
+                    notice: nil,
+                    message: "Update check cancelled.",
+                    source: prevSrc,
+                    currentVersion: self.currentVersion,
+                    latestVersion: prevLatest,
+                    lastCheckedAtMs: prevChecked
+                )
+                DispatchQueue.main.async {
+                    for (_, cb) in queued {
+                        cb(res)
+                    }
+                }
+                return
+            }
+            self.lock.unlock()
+
+            if isGithub && retryAttempt == 0 && (statusCode == 0 || statusCode >= 500) {
+                self.startMetadataCheck(source: .github, sentEtag: sentEtag, retryAttempt: 1)
+                return
+            }
+
+            if isGithub && statusCode == 304 {
+                self.finishWithNotModified(responseEtag: responseEtag)
+                return
+            }
+
+            if statusCode == 200,
+               let payload = data,
+               !payload.isEmpty,
+               let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+               (json["draft"] as? Bool) != true,
+               (json["prerelease"] as? Bool) != true,
+               let rawTag = json["tag_name"] as? String {
+                let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.parseSemVer(tag, requireVPrefix: true) != nil {
+                    let cleanVer = String(tag.dropFirst())
+                    if !Self.isNewer(tag: tag, than: self.currentVersion) {
+                        self.finishUpToDate(source: source, latestVersion: cleanVer, responseEtag: isGithub ? responseEtag : nil)
+                        return
+                    }
+                    var assetsValid = false
+                    if let assets = json["assets"] as? [[String: Any]] {
+                        var hasBinary = false
+                        var hasSums = false
+                        for asset in assets {
+                            guard let name = asset["name"] as? String,
+                                  let rawUrl = asset["browser_download_url"] as? String,
+                                  let url = URL(string: rawUrl),
+                                  Self.isAllowedDownloadURL(url, source: source) else {
+                                continue
+                            }
+                            if name == Self.expectedAssetName {
+                                hasBinary = true
+                            } else if name == Self.checksumsAssetName {
+                                hasSums = true
+                            }
+                        }
+                        assetsValid = hasBinary && hasSums
+                    }
+                    if assetsValid {
+                        self.finishWithAvailableRelease(
+                            source: source,
+                            tag: tag,
+                            cleanVersion: cleanVer,
+                            json: json,
+                            responseEtag: isGithub ? responseEtag : nil
+                        )
+                        return
+                    }
+                }
+            }
+
+            if isGithub {
+                self.startMetadataCheck(source: .gitea, sentEtag: nil, retryAttempt: 0)
+                return
+            }
+
+            self.finishOffline()
+        }
+    }
+
+    private func finishWithNotModified(responseEtag: String?) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        lock.lock()
+        let existingNotice = latestNotice
+        let completions = pendingCompletions
+        let usedEtag = activeCheckUsedEtag
+        activeCheckUsedEtag = false
+        isChecking = false
+        activeTask = nil
+        activeSession = nil
+        pendingCompletions = []
+        _lastSource = .github
+        _lastCheckedAtMs = nowMs
+        if let n = existingNotice {
+            _lastLatestVersion = n.version
+        }
+        let latest = _lastLatestVersion
+        lock.unlock()
+
+        if let etag = responseEtag {
+            setSessionEtag(etag)
+        }
+
+        let dispatchAll: ([(IOSUpdateCheckResult) -> Void], IOSUpdateCheckResult) -> Void = { list, result in
+            DispatchQueue.main.async {
+                for cb in list {
+                    cb(result)
+                }
+            }
+        }
+        let manualWaiters = completions.filter { $0.0 }.map { $0.1 }
+        let autoWaiters = completions.filter { !$0.0 }.map { $0.1 }
+        if !autoWaiters.isEmpty {
+            if let cached = existingNotice {
+                dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", source: .github, currentVersion: currentVersion, latestVersion: cached.version, lastCheckedAtMs: nowMs))
+            } else {
+                dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", source: .github, currentVersion: currentVersion, latestVersion: latest, lastCheckedAtMs: nowMs))
+            }
+        }
+        if !manualWaiters.isEmpty {
+            if usedEtag {
+                for idx in manualWaiters.indices {
+                    checkForUpdateDetailed(manual: true, completion: manualWaiters[idx])
+                }
+            } else if let cached = existingNotice {
+                dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", source: .github, currentVersion: currentVersion, latestVersion: cached.version, lastCheckedAtMs: nowMs))
+            } else {
+                dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", source: .github, currentVersion: currentVersion, latestVersion: latest, lastCheckedAtMs: nowMs))
+            }
+        }
+    }
+
+    private func finishUpToDate(source: IOSUpdateSource, latestVersion: String, responseEtag: String?) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        if source == .github {
+            saveEtag(responseEtag)
+            setSessionEtag(responseEtag)
+        }
+        lock.lock()
+        let completions = pendingCompletions
+        activeCheckUsedEtag = false
+        isChecking = false
+        activeTask = nil
+        activeSession = nil
+        pendingCompletions = []
+        _lastSource = source
+        _lastLatestVersion = latestVersion
+        _lastCheckedAtMs = nowMs
+        lock.unlock()
+
+        let res = IOSUpdateCheckResult(
+            status: .upToDate,
+            notice: nil,
+            message: "You're up to date.",
+            source: source,
+            currentVersion: currentVersion,
+            latestVersion: latestVersion,
+            lastCheckedAtMs: nowMs
+        )
+        DispatchQueue.main.async {
+            for (_, cb) in completions {
+                cb(res)
+            }
+        }
+    }
+
+    private func finishWithAvailableRelease(
+        source: IOSUpdateSource,
+        tag: String,
+        cleanVersion: String,
+        json: [String: Any],
+        responseEtag: String?
+    ) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let wasDismissed = (defaults.string(forKey: Self.dismissedKey) == cleanVersion)
+        let baseReleasePage = (source == .gitea)
+            ? "https://git.jewguard.dev/admin/cinejoy/releases/tag/\(tag)"
+            : "https://github.com/jewguard/cinejoy/releases/tag/\(tag)"
+        let fallbackPage = (source == .gitea) ? Self.fallbackGiteaReleasesPageURL : Self.fallbackReleasesPageURL
+        let candidateURL = URL(string: baseReleasePage)
+        let pinnedTagURL = (candidateURL.flatMap { Self.isAllowedReleasePageURL($0) ? $0 : nil }) ?? fallbackPage
+        let body = (json["body"] as? String) ?? ""
+        let (added, fixed, removed) = Self.parseShortChangelog(body)
+        let notice = IOSUpdateNotice(
+            version: cleanVersion,
+            releaseURL: pinnedTagURL,
+            added: added,
+            fixed: fixed,
+            removed: removed,
+            source: source
+        )
+        if source == .github {
+            setSessionEtag(responseEtag)
+        }
+        lock.lock()
+        let completions = pendingCompletions
+        activeCheckUsedEtag = false
+        isChecking = false
+        activeTask = nil
+        activeSession = nil
+        pendingCompletions = []
+        _lastSource = source
+        _lastLatestVersion = cleanVersion
+        _lastCheckedAtMs = nowMs
+        latestNotice = notice
+        lastAvailableReleaseURL = pinnedTagURL
+        lock.unlock()
+
+        let anyManual = completions.contains(where: { $0.0 })
+        if wasDismissed && !anyManual && source == .github {
+            saveEtag(responseEtag)
+        }
+        if anyManual && wasDismissed {
+            defaults.removeObject(forKey: Self.dismissedKey)
+        }
+        DispatchQueue.main.async {
+            for (reqManual, cb) in completions {
+                if wasDismissed && !reqManual {
+                    cb(IOSUpdateCheckResult(
+                        status: .upToDate,
+                        notice: nil,
+                        message: "You're up to date.",
+                        source: source,
+                        currentVersion: self.currentVersion,
+                        latestVersion: cleanVersion,
+                        lastCheckedAtMs: nowMs
+                    ))
+                } else {
+                    cb(IOSUpdateCheckResult(
+                        status: .available,
+                        notice: notice,
+                        message: "Update available.",
+                        source: source,
+                        currentVersion: self.currentVersion,
+                        latestVersion: cleanVersion,
+                        lastCheckedAtMs: nowMs
+                    ))
+                }
+            }
+        }
+    }
+
+    private func finishOffline() {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        lock.lock()
+        let completions = pendingCompletions
+        activeCheckUsedEtag = false
+        isChecking = false
+        activeTask = nil
+        activeSession = nil
+        pendingCompletions = []
+        _lastSource = .offline
+        _lastCheckedAtMs = nowMs
+        let latest = _lastLatestVersion
+        lock.unlock()
+
+        let res = IOSUpdateCheckResult(
+            status: .offline,
+            notice: nil,
+            message: "Unable to reach update servers right now.",
+            source: .offline,
+            currentVersion: currentVersion,
+            latestVersion: latest,
+            lastCheckedAtMs: nowMs
+        )
+        DispatchQueue.main.async {
+            for (_, cb) in completions {
+                cb(res)
+            }
+        }
     }
 }

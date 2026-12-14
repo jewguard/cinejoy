@@ -18,6 +18,38 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class UserInputObserverGestureRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let onInput: () -> Void
+
+    init(onInput: @escaping () -> Void) {
+        self.onInput = onInput
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onInput()
+        super.touchesBegan(touches, with: event)
+        state = .failed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        onInput()
+        super.touchesEnded(touches, with: event)
+        state = .failed
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        return true
+    }
+}
+
 private final class ScopedPopupViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     let popupWebView: WKWebView
     private let hostLabel = UILabel()
@@ -151,6 +183,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private static let blankPageJS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
 
     private var webView: WKWebView!
+    private var compiledContentRuleList: WKContentRuleList?
     private var nativePlayerController: NativePlayerOverlayController!
     private let updateNotifier = GitHubUpdateNotifier()
     private var pendingUpdateBannerJSON: String?
@@ -174,6 +207,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var lastFailedURL: URL?
     private var isWatchRoute = false
     private var isWebExternalPlaybackActive = false
+    private var currentBridgeToken: String?
+    private var lastNativeUserInputTime: TimeInterval = 0
+    private var isConfirmationPresented = false
 
     private let backgroundDark = UIColor(red: 5.0 / 255.0, green: 5.0 / 255.0, blue: 5.0 / 255.0, alpha: 1.0)
     private let accentGreen = UIColor(red: 149.0 / 255.0, green: 1.0, blue: 80.0 / 255.0, alpha: 1.0)
@@ -206,6 +242,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         observeKeyboardReset()
         AdBlockerRules.compileContentRuleList { [weak self] ruleList in
             guard let self = self, let list = ruleList else { return }
+            self.compiledContentRuleList = list
             self.webView.configuration.userContentController.add(list)
         }
 
@@ -300,23 +337,93 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         return UserDefaults.standard.bool(forKey: Self.autoUpdateEnabledKey)
     }
 
+    private func rotateBridgeToken(for url: URL?) {
+        if AdBlockerRules.isCineJoyHttpsURL(url) {
+            currentBridgeToken = BridgeTokenValidator.generateTokenHex()
+        } else {
+            currentBridgeToken = nil
+        }
+    }
+
+    private func evaluateInBridgeWorld(_ script: String) {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+            return
+        }
+        webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private func pushBridgeTokenToWeb() {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url),
+              let token = currentBridgeToken,
+              let data = try? JSONSerialization.data(withJSONObject: [token], options: []),
+              let arrStr = String(data: data, encoding: .utf8),
+              arrStr.count >= 4 else {
+            return
+        }
+        let tokenLiteral = String(arrStr.dropFirst().dropLast())
+        evaluateInBridgeWorld("if (window.__cinejoySetBridgeToken) { window.__cinejoySetBridgeToken(\(tokenLiteral)); }")
+    }
+
+    private func resetWebApplyState() {
+        evaluateInBridgeWorld("if (window.__cinejoyResetApplyState) { window.__cinejoyResetApplyState(); }")
+    }
+
+    private func presentBridgeConfirmation(
+        title: String,
+        message: String,
+        confirmTitle: String,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        guard viewIfLoaded?.window != nil,
+              presentedViewController == nil,
+              !isConfirmationPresented else {
+            onCancel()
+            return
+        }
+        isConfirmationPresented = true
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.isConfirmationPresented = false
+            onCancel()
+        })
+        alert.addAction(UIAlertAction(title: confirmTitle, style: .default) { [weak self] _ in
+            self?.isConfirmationPresented = false
+            onConfirm()
+        })
+        present(alert, animated: true)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        lastNativeUserInputTime = ProcessInfo.processInfo.systemUptime
+        super.pressesBegan(presses, with: event)
+    }
+
     private func syncNativeAutoUpdateStateToWeb() {
         guard AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
-        let enabled = isAutoUpdateEnabled() ? "true" : "false"
-        webView.evaluateJavaScript(
-            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(\(enabled)); }",
-            completionHandler: nil
+        let autoEnabled = isAutoUpdateEnabled()
+        let enabled = autoEnabled ? "true" : "false"
+        evaluateInBridgeWorld(
+            "if (window.__cinejoySyncNativeAutoUpdate) { window.__cinejoySyncNativeAutoUpdate(\(enabled)); }"
         )
+        if let stateJson = updateNotifier.buildSyncStateJSON(autoUpdateEnabled: autoEnabled) {
+            evaluateInBridgeWorld(
+                "if (window.__cinejoySyncUpdateState) { window.__cinejoySyncUpdateState(\(stateJson)); }"
+            )
+        }
     }
 
     private func runUpdateCheck() {
         guard isAutoUpdateEnabled() else { return }
-        updateNotifier.checkForUpdate { [weak self] notice in
-            guard let self = self, let notice = notice, let json = notice.toBannerJSON() else { return }
-            self.pendingUpdateBannerJSON = json
-            self.pushUpdateBannerIfReady()
+        updateNotifier.checkForUpdateDetailed(manual: false) { [weak self] result in
+            guard let self = self else { return }
+            self.syncNativeAutoUpdateStateToWeb()
+            if result.status == .available, let json = result.notice?.toBannerJSON() {
+                self.pendingUpdateBannerJSON = json
+                self.pushUpdateBannerIfReady()
+            }
         }
     }
 
@@ -333,7 +440,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         webView?.scrollView.delegate = nil
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cinejoyNative", contentWorld: .defaultClient)
     }
 
     override func didReceiveMemoryWarning() {
@@ -343,7 +450,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 nativePlayerController.isExternalPlaybackActive ||
                 isWebExternalPlaybackActive
             if !keepBackgroundPlayback {
-                webView?.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }", completionHandler: nil)
+                webView?.evaluateJavaScript(
+                    "if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(true); }",
+                    in: nil,
+                    in: .defaultClient,
+                    completionHandler: nil
+                )
             }
         }
     }
@@ -355,7 +467,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             isWebExternalPlaybackActive
         if !keepBackgroundPlayback {
             webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            webView.evaluateJavaScript("if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(false); }", completionHandler: nil)
+            webView.evaluateJavaScript(
+                "if (window.__cinejoyReleaseMedia) { window.__cinejoyReleaseMedia(false); }",
+                in: nil,
+                in: .defaultClient,
+                completionHandler: nil
+            )
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
@@ -372,7 +489,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             try? AVAudioSession.sharedInstance().setActive(true)
         }
         webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
-        webView.evaluateJavaScript("if (window.__cinejoyResumeMedia) { window.__cinejoyResumeMedia(); }", completionHandler: nil)
+        webView.evaluateJavaScript(
+            "if (window.__cinejoyResumeMedia) { window.__cinejoyResumeMedia(); }",
+            in: nil,
+            in: .defaultClient,
+            completionHandler: nil
+        )
     }
 
     private func dynamicSafariApplicationName() -> String {
@@ -386,19 +508,21 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     private func configureWebView() {
         let contentController = WKUserContentController()
-        contentController.add(WeakScriptMessageHandler(delegate: self), name: "cinejoyNative")
+        contentController.add(WeakScriptMessageHandler(delegate: self), contentWorld: .defaultClient, name: "cinejoyNative")
         contentController.addUserScript(
             WKUserScript(
                 source: CineJoyWebScripts.documentStartSource,
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .page
             )
         )
         contentController.addUserScript(
             WKUserScript(
                 source: CineJoyWebScripts.documentEndSource,
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
+                forMainFrameOnly: true,
+                in: .defaultClient
             )
         )
 
@@ -434,6 +558,11 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         wk.allowsLinkPreview = false
         wk.isInspectable = false
 
+        let inputObserver = UserInputObserverGestureRecognizer { [weak self] in
+            self?.lastNativeUserInputTime = ProcessInfo.processInfo.systemUptime
+        }
+        wk.addGestureRecognizer(inputObserver)
+
         view.addSubview(wk)
         NSLayoutConstraint.activate([
             wk.topAnchor.constraint(equalTo: view.topAnchor),
@@ -450,9 +579,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
-        webView.evaluateJavaScript(
-            "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(\(json)); }",
-            completionHandler: nil
+        evaluateInBridgeWorld(
+            "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(\(json)); }"
         )
     }
 
@@ -487,10 +615,14 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             AdBlockerRules.isCineJoyHost(origin.host) &&
             (origin.port == 0 || origin.port == 443)
         guard message.name == "cinejoyNative",
-              message.frameInfo.isMainFrame,
               validOrigin,
-              AdBlockerRules.isCineJoyHttpsURL(message.frameInfo.request.url),
               let dict = message.body as? [String: Any],
+              BridgeTokenValidator.validateCall(
+                  providedToken: dict["token"] as? String,
+                  expectedToken: currentBridgeToken,
+                  topFrameURL: message.frameInfo.request.url,
+                  isMainFrame: message.frameInfo.isMainFrame
+              ),
               let msgType = dict["type"] as? String else {
             return
         }
@@ -531,17 +663,30 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 nativePlayerController.applyFitMode(mode)
             }
         case "openUpdateDownload":
-            let targetURL = updateNotifier.latestNotice?.releaseURL ?? updateNotifier.lastAvailableReleaseURL
-            if let url = targetURL,
-               GitHubUpdateNotifier.isAllowedReleasePageURL(url) {
-                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            guard BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime),
+                  let targetURL = updateNotifier.latestNotice?.releaseURL ?? updateNotifier.lastAvailableReleaseURL,
+                  GitHubUpdateNotifier.isAllowedReleasePageURL(targetURL) else {
+                resetWebApplyState()
+                return
             }
+            presentBridgeConfirmation(
+                title: "Download Update",
+                message: "Open the update release page in your browser?",
+                confirmTitle: "Open Release",
+                onConfirm: {
+                    UIApplication.shared.open(targetURL, options: [:], completionHandler: nil)
+                },
+                onCancel: { [weak self] in
+                    self?.resetWebApplyState()
+                }
+            )
         case "dismissUpdateBanner":
             pendingUpdateBannerJSON = nil
             updateNotifier.dismissCurrentNotice()
         case "checkForUpdatesNow":
             updateNotifier.checkForUpdateDetailed(manual: true) { [weak self] result in
                 guard let self = self else { return }
+                self.syncNativeAutoUpdateStateToWeb()
                 if result.status == .available, let json = result.notice?.toBannerJSON() {
                     self.pendingUpdateBannerJSON = json
                     self.pushUpdateBannerIfReady()
@@ -550,32 +695,61 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                       let resultJSON = result.toResultJSON() else {
                     return
                 }
-                self.webView.evaluateJavaScript(
-                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJSON)); }",
-                    completionHandler: nil
+                self.evaluateInBridgeWorld(
+                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJSON)); }"
                 )
             }
         case "setAutoUpdateEnabled":
-            if let enabled = dict["enabled"] as? Bool {
-                UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
-                if enabled {
-                    if pendingUpdateBannerJSON != nil {
-                        pushUpdateBannerIfReady()
-                    } else {
-                        runUpdateCheck()
-                    }
-                }
+            guard let enabled = dict["enabled"] as? Bool else {
+                return
             }
+            guard BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
+                syncNativeAutoUpdateStateToWeb()
+                return
+            }
+            let title = enabled ? "Enable Auto-Update?" : "Disable Auto-Update?"
+            let msg = enabled
+                ? "Allow CineJoy to check for available app updates automatically?"
+                : "Turn off automatic app update checks?"
+            presentBridgeConfirmation(
+                title: title,
+                message: msg,
+                confirmTitle: enabled ? "Enable" : "Disable",
+                onConfirm: { [weak self] in
+                    guard let self = self else { return }
+                    UserDefaults.standard.set(enabled, forKey: Self.autoUpdateEnabledKey)
+                    if enabled {
+                        if self.pendingUpdateBannerJSON != nil {
+                            self.pushUpdateBannerIfReady()
+                        } else {
+                            self.runUpdateCheck()
+                        }
+                    }
+                },
+                onCancel: { [weak self] in
+                    self?.syncNativeAutoUpdateStateToWeb()
+                }
+            )
         case "openNativePlayer":
             guard let streamUrl = dict["streamUrl"] as? String,
-                  AdBlockerRules.isAllowedMediaURL(streamUrl) else {
+                  AdBlockerRules.isAllowedMediaURL(streamUrl),
+                  BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
                 return
             }
             let rawHeaders = (dict["headers"] as? [String: String]) ?? [:]
             let headers = AdBlockerRules.sanitizeMediaHeaders(rawHeaders)
             let rawStart = (dict["startPositionSeconds"] as? Double) ?? 0
             let startPos = (rawStart.isFinite && rawStart > 0) ? rawStart : 0
-            nativePlayerController.open(urlString: streamUrl, headers: headers, startPositionSeconds: startPos)
+            let hostLabel = URL(string: streamUrl)?.host ?? "media stream"
+            presentBridgeConfirmation(
+                title: "Open Native Player?",
+                message: "Switch to the native video player for \(hostLabel)?",
+                confirmTitle: "Open Player",
+                onConfirm: { [weak self] in
+                    self?.nativePlayerController.open(urlString: streamUrl, headers: headers, startPositionSeconds: startPos)
+                },
+                onCancel: {}
+            )
         default:
             break
         }
@@ -607,7 +781,11 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             return nil
         }
         let popupConfig = configuration
-        popupConfig.userContentController = WKUserContentController()
+        let popupController = WKUserContentController()
+        if let ruleList = compiledContentRuleList {
+            popupController.add(ruleList)
+        }
+        popupConfig.userContentController = popupController
         let popupVC = ScopedPopupViewController(configuration: popupConfig)
         if viewIfLoaded?.window != nil && presentedViewController == nil {
             present(popupVC, animated: true)
@@ -693,6 +871,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         cancelBlankWatchdog()
         hideErrorOverlay()
         failedNavigationAttempt = 0
+        rotateBridgeToken(for: webView.url)
+        pushBridgeTokenToWeb()
         if let currentURL = webView.url?.absoluteString {
             CrashGuard.saveLastURL(currentURL)
         }
@@ -701,12 +881,15 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if !AdBlockerRules.isCineJoyHttpsURL(webView.url) {
             dismissSplashOverlay()
+        } else if currentBridgeToken == nil {
+            rotateBridgeToken(for: webView.url)
         }
         hideErrorOverlay()
         failedNavigationAttempt = 0
         if let currentURL = webView.url?.absoluteString {
             CrashGuard.saveLastURL(currentURL)
         }
+        pushBridgeTokenToWeb()
         syncNativeAutoUpdateStateToWeb()
         pushUpdateBannerIfReady()
         scheduleBlankWatchdog(for: webView.url)

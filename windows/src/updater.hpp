@@ -5,6 +5,9 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shlobj.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +19,13 @@
 #include <string>
 #include <vector>
 
+#ifndef CINEJOY_EXPECTED_PUBLISHER_CN
+#define CINEJOY_EXPECTED_PUBLISHER_CN ""
+#endif
+#ifndef CINEJOY_EXPECTED_CERT_THUMBPRINT
+#define CINEJOY_EXPECTED_CERT_THUMBPRINT ""
+#endif
+
 namespace cinejoy::win_updater {
 
 struct StagedUpdate {
@@ -25,6 +35,7 @@ struct StagedUpdate {
     std::wstring stagedExePath;
     std::string bannerJson;
     std::string expectedSha256;
+    updater::UpdateSource source = updater::UpdateSource::Github;
 };
 
 struct ScopedWinHttpHandle {
@@ -337,6 +348,177 @@ inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexO
     return ok;
 }
 
+inline bool computeBufferSha256Hex(const BYTE* data, DWORD dataLen, std::string& hexOut) {
+    hexOut.clear();
+    if (data == nullptr || dataLen == 0) {
+        return false;
+    }
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
+        return false;
+    }
+    DWORD objLen = 0;
+    DWORD cb = 0;
+    DWORD hashLen = 0;
+    if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objLen), sizeof(objLen), &cb, 0) != 0 ||
+        BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cb, 0) != 0 ||
+        hashLen != 32) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return false;
+    }
+    std::vector<BYTE> hashObj(objLen);
+    std::vector<BYTE> hashBytes(hashLen);
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), objLen, nullptr, 0, 0) != 0) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return false;
+    }
+    bool ok = BCryptHashData(hHash, const_cast<PUCHAR>(data), dataLen, 0) == 0 &&
+              BCryptFinishHash(hHash, hashBytes.data(), hashLen, 0) == 0;
+    if (ok) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        hexOut.reserve(64);
+        for (BYTE b : hashBytes) {
+            hexOut.push_back(kHex[(b >> 4) & 0x0F]);
+            hexOut.push_back(kHex[b & 0x0F]);
+        }
+    }
+    BCryptDestroyHash(hHash);
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    return ok;
+}
+
+inline std::string normalizeCertThumbprintHex(const std::string& raw) {
+    std::string out;
+    out.reserve(64);
+    for (unsigned char c : raw) {
+        if (c == ':' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            continue;
+        }
+        if (c >= '0' && c <= '9') {
+            out.push_back(static_cast<char>(c));
+        } else if (c >= 'a' && c <= 'f') {
+            out.push_back(static_cast<char>(c));
+        } else if (c >= 'A' && c <= 'F') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else {
+            return {};
+        }
+    }
+    return out.size() == 64 ? out : std::string{};
+}
+
+inline bool verifyAuthenticodeSignature(
+    const std::wstring& exePath,
+    const std::string& expectedPublisherCnOverride = std::string(CINEJOY_EXPECTED_PUBLISHER_CN),
+    const std::string& expectedThumbprintOverride = std::string(CINEJOY_EXPECTED_CERT_THUMBPRINT)
+) {
+    if (exePath.empty() || !isRegularFileNoReparse(std::filesystem::path(exePath))) {
+        return false;
+    }
+    const std::string expCn = updater::trimWhitespace(expectedPublisherCnOverride);
+    const std::string expThumbRaw = updater::trimWhitespace(expectedThumbprintOverride);
+    const std::string expThumb = expThumbRaw.empty() ? std::string{} : normalizeCertThumbprintHex(expThumbRaw);
+    if (!expThumbRaw.empty() && expThumb.empty()) {
+        return false;
+    }
+    if (expCn.empty() && expThumb.empty()) {
+        return false;
+    }
+
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = exePath.c_str();
+
+    WINTRUST_DATA winTrustData{};
+    winTrustData.cbStruct = sizeof(winTrustData);
+    winTrustData.dwUIChoice = WTD_UI_NONE;
+    winTrustData.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    winTrustData.dwUnionChoice = WTD_CHOICE_FILE;
+    winTrustData.pFile = &fileInfo;
+    winTrustData.dwStateAction = WTD_STATEACTION_VERIFY;
+    winTrustData.dwProvFlags = WTD_SAFER_FLAG;
+
+    GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    LONG trustStatus = WinVerifyTrust(nullptr, &policyGuid, &winTrustData);
+
+    winTrustData.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(nullptr, &policyGuid, &winTrustData);
+
+    if (trustStatus != ERROR_SUCCESS) {
+        return false;
+    }
+
+    DWORD dwEncoding = 0;
+    DWORD dwContentType = 0;
+    DWORD dwFormatType = 0;
+    HCERTSTORE hStore = nullptr;
+    HCRYPTMSG hMsg = nullptr;
+    if (!CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            exePath.c_str(),
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            &dwEncoding,
+            &dwContentType,
+            &dwFormatType,
+            &hStore,
+            &hMsg,
+            nullptr) ||
+        hStore == nullptr ||
+        hMsg == nullptr) {
+        if (hStore != nullptr) CertCloseStore(hStore, 0);
+        if (hMsg != nullptr) CryptMsgClose(hMsg);
+        return false;
+    }
+
+    bool matched = false;
+    DWORD dwSignerInfo = 0;
+    if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, nullptr, &dwSignerInfo) && dwSignerInfo > 0) {
+        std::vector<BYTE> signerBuf(dwSignerInfo);
+        if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, signerBuf.data(), &dwSignerInfo)) {
+            auto* pSignerInfo = reinterpret_cast<PCMSG_SIGNER_INFO>(signerBuf.data());
+            CERT_INFO certLookup{};
+            certLookup.Issuer = pSignerInfo->Issuer;
+            certLookup.SerialNumber = pSignerInfo->SerialNumber;
+            PCCERT_CONTEXT pCertContext = CertFindCertificateInStore(
+                hStore,
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                0,
+                CERT_FIND_SUBJECT_CERT,
+                &certLookup,
+                nullptr
+            );
+            if (pCertContext != nullptr) {
+                wchar_t cnBuf[512] = {};
+                DWORD cnCount = CertGetNameStringW(
+                    pCertContext,
+                    CERT_NAME_ATTR_TYPE,
+                    0,
+                    const_cast<void*>(static_cast<const void*>(szOID_COMMON_NAME)),
+                    cnBuf,
+                    static_cast<DWORD>(std::size(cnBuf))
+                );
+                std::string actualCn = (cnCount > 1)
+                    ? updater::trimWhitespace(wideToUtf8(std::wstring(cnBuf, cnCount - 1)))
+                    : std::string{};
+                std::string actualThumb;
+                if (computeBufferSha256Hex(pCertContext->pbCertEncoded, pCertContext->cbCertEncoded, actualThumb)) {
+                    bool cnOk = expCn.empty() || (!actualCn.empty() && actualCn == expCn);
+                    bool thumbOk = expThumb.empty() || updater::constantTimeEquals(actualThumb, expThumb);
+                    matched = cnOk && thumbOk;
+                }
+                CertFreeCertificateContext(pCertContext);
+            }
+        }
+    }
+
+    CertCloseStore(hStore, 0);
+    CryptMsgClose(hMsg);
+    return matched;
+}
+
 inline std::optional<uint64_t> parseUnsignedDecimalWide(const wchar_t* s) {
     if (!s || *s == L'\0') {
         return std::nullopt;
@@ -537,7 +719,8 @@ inline bool winHttpFetchWithValidatedRedirects(
     std::string* outSha256Hex,
     bool* outNotModified = nullptr,
     std::string* outEtag = nullptr,
-    DWORD* outStatusCode = nullptr
+    DWORD* outStatusCode = nullptr,
+    std::optional<updater::UpdateSource> requiredSource = std::nullopt
 ) {
     if (outNotModified != nullptr) {
         *outNotModified = false;
@@ -567,9 +750,20 @@ inline bool winHttpFetchWithValidatedRedirects(
             parts.hasUserInfo || (parts.port != -1 && parts.port != 443)) {
             return false;
         }
-        bool hostAllowed = updater::isAllowedDownloadUrl(currentUrl) ||
-            (allowApiHost && hop == 0 && parts.host == "api.github.com");
-        if (!hostAllowed) {
+        bool apiHostAllowed = false;
+        if (allowApiHost && hop == 0) {
+            if (parts.host == "api.github.com" && (!requiredSource.has_value() || *requiredSource == updater::UpdateSource::Github)) {
+                apiHostAllowed = true;
+            } else if (parts.host == "git.jewguard.dev" &&
+                       adblock::toLowerAscii(parts.path).rfind("/api/v1/repos/admin/cinejoy/releases", 0) == 0 &&
+                       (!requiredSource.has_value() || *requiredSource == updater::UpdateSource::Gitea)) {
+                apiHostAllowed = true;
+            }
+        }
+        bool dlAllowed = requiredSource.has_value()
+            ? updater::isAllowedDownloadUrlForSource(currentUrl, *requiredSource)
+            : updater::isAllowedDownloadUrl(currentUrl);
+        if (!dlAllowed && !apiHostAllowed) {
             return false;
         }
 
@@ -838,91 +1032,156 @@ inline bool winHttpFetchWithValidatedRedirects(
 }
 
 struct UpdateCheckOutcome {
-    updater::UpdateCheckStatus status = updater::UpdateCheckStatus::Error;
+    updater::UpdateCheckStatus status = updater::UpdateCheckStatus::Offline;
     std::optional<StagedUpdate> staged;
     std::string message;
+    updater::UpdateSource source = updater::UpdateSource::None;
+    std::string latestVersion;
+    uint64_t lastCheckedAtMs = 0ULL;
 };
 
-inline UpdateCheckOutcome checkAndStageLatestDetailed(
+inline uint64_t currentEpochMs() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    constexpr uint64_t kUnixEpochTicks = 116444736000000000ULL;
+    return ticks > kUnixEpochTicks ? (ticks - kUnixEpochTicks) / 10000ULL : 0ULL;
+}
+
+inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
+    updater::UpdateSource source,
     const std::string& currentVersion,
     const std::string& alreadyStagedVersion,
     UpdateCancelContext* cancelCtx,
-    bool manual = false,
-    const std::function<void(const std::string&)>& onDownloading = {}
+    bool manual,
+    const std::function<void(const std::string&)>& onDownloading
 ) {
+    const bool isGithub = (source == updater::UpdateSource::Github);
     const std::wstring ua = utf8ToWide("CineJoy-Windows/" + currentVersion);
     std::filesystem::path updatesDir = getUpdatesRootDir();
-    std::string activeEtag = cancelCtx ? cancelCtx->getSessionEtag() : "";
-    if (!manual && activeEtag.empty() && !updatesDir.empty()) {
-        auto storedEtag = readStoredReleaseEtag(updatesDir);
-        if (storedEtag.first == currentVersion && !storedEtag.second.empty()) {
-            activeEtag = storedEtag.second;
+    std::string activeEtag;
+    if (isGithub) {
+        activeEtag = cancelCtx ? cancelCtx->getSessionEtag() : "";
+        if (!manual && activeEtag.empty() && !updatesDir.empty()) {
+            auto storedEtag = readStoredReleaseEtag(updatesDir);
+            if (storedEtag.first == currentVersion && !storedEtag.second.empty()) {
+                activeEtag = storedEtag.second;
+            }
         }
     }
-    std::wstring ifNoneMatchW = (!manual && !activeEtag.empty()) ? utf8ToWide(activeEtag) : L"";
+    std::wstring ifNoneMatchW = (isGithub && !manual && !activeEtag.empty()) ? utf8ToWide(activeEtag) : L"";
+    const std::string apiUrl = isGithub ? updater::kGithubLatestReleaseApiUrl : updater::kGiteaLatestReleaseApiUrl;
+    const std::wstring acceptHdr = isGithub ? L"application/vnd.github+json" : L"application/json";
+
+    auto fetchMetaOnce = [&](std::string& outBody, bool& outNotMod, std::string& outEtag, DWORD& outCode) -> bool {
+        outBody.clear();
+        outNotMod = false;
+        outEtag.clear();
+        outCode = 0;
+        return winHttpFetchWithValidatedRedirects(
+            apiUrl,
+            true,
+            1024 * 1024,
+            ua,
+            acceptHdr,
+            ifNoneMatchW,
+            cancelCtx,
+            &outBody,
+            nullptr,
+            nullptr,
+            &outNotMod,
+            &outEtag,
+            &outCode,
+            source
+        );
+    };
 
     std::string releaseBody;
     bool notModified = false;
     std::string responseEtag;
     DWORD statusCode = 0;
-    if (!winHttpFetchWithValidatedRedirects(
-            "https://api.github.com/repos/jewguard/cinejoy/releases/latest",
-            true,
-            1024 * 1024,
-            ua,
-            L"application/vnd.github+json",
-            ifNoneMatchW,
-            cancelCtx,
-            &releaseBody,
-            nullptr,
-            nullptr,
-            &notModified,
-            &responseEtag,
-            &statusCode)) {
-        if (statusCode == 403 || statusCode == 429) {
-            return {updater::UpdateCheckStatus::RateLimited, std::nullopt, "Update server rate limit reached. Try again later."};
+    bool fetchedOk = fetchMetaOnce(releaseBody, notModified, responseEtag, statusCode);
+    if (isGithub && (!fetchedOk || (!notModified && statusCode >= 500u))) {
+        if (!cancelCtx || !cancelCtx->shuttingDown.load()) {
+            Sleep(250);
+            fetchedOk = fetchMetaOnce(releaseBody, notModified, responseEtag, statusCode);
         }
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to check for updates right now."};
     }
-    if (notModified) {
-        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
+    if (!fetchedOk) {
+        return std::nullopt;
+    }
+    if (isGithub && notModified) {
+        uint64_t nowMs = currentEpochMs();
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::UpToDate,
+            std::nullopt,
+            "You're up to date.",
+            updater::UpdateSource::Github,
+            alreadyStagedVersion,
+            nowMs
+        };
     }
 
-    auto meta = updater::parseReleaseMetadata(releaseBody, "cinejoy-windows.exe", "SHA256SUMS.txt");
-    if (!meta) {
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to read update information."};
-    }
-    if (meta->isDraft || meta->isPrerelease) {
-        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
-    }
-    if (!meta->tagName || meta->tagName->empty()) {
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to read update information."};
+    auto meta = updater::parseReleaseMetadata(releaseBody, "cinejoy-windows.exe", "SHA256SUMS.txt", source);
+    if (!meta || meta->isDraft || meta->isPrerelease || !meta->tagName || meta->tagName->empty()) {
+        return std::nullopt;
     }
     const std::string tagName = *meta->tagName;
+    if (!updater::parseSemVer(tagName, true).has_value()) {
+        return std::nullopt;
+    }
+    const std::string cleanVersion = tagName.substr(1);
     if (!updater::isNewerVersion(tagName, currentVersion)) {
-        if (!responseEtag.empty()) {
+        uint64_t nowMs = currentEpochMs();
+        if (isGithub && !responseEtag.empty()) {
             writeStoredReleaseEtag(updatesDir, currentVersion, responseEtag);
             if (cancelCtx) {
                 cancelCtx->setSessionEtag(responseEtag);
             }
         }
-        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::UpToDate,
+            std::nullopt,
+            "You're up to date.",
+            source,
+            cleanVersion,
+            nowMs
+        };
     }
     if (!updater::shouldStageUpdate(tagName, currentVersion, manual ? std::string_view{} : std::string_view(alreadyStagedVersion))) {
-        if (!responseEtag.empty() && cancelCtx) {
+        uint64_t nowMs = currentEpochMs();
+        if (isGithub && !responseEtag.empty() && cancelCtx) {
             cancelCtx->setSessionEtag(responseEtag);
         }
         if (manual && !alreadyStagedVersion.empty()) {
-            return {updater::UpdateCheckStatus::Available, std::nullopt, "Update available."};
+            return UpdateCheckOutcome{
+                updater::UpdateCheckStatus::Available,
+                std::nullopt,
+                "Update available.",
+                source,
+                cleanVersion,
+                nowMs
+            };
         }
-        return {updater::UpdateCheckStatus::UpToDate, std::nullopt, "You're up to date."};
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::UpToDate,
+            std::nullopt,
+            "You're up to date.",
+            source,
+            cleanVersion,
+            nowMs
+        };
     }
 
-    const std::string cleanVersion = tagName.substr(1);
-    const std::string releaseUrlUtf8 = "https://github.com/jewguard/cinejoy/releases/tag/" + tagName;
+    const std::string releaseUrlUtf8 = isGithub
+        ? ("https://github.com/jewguard/cinejoy/releases/tag/" + tagName)
+        : ("https://git.jewguard.dev/admin/cinejoy/releases/tag/" + tagName);
+    const std::wstring fallbackReleaseUrl = isGithub
+        ? std::wstring(L"https://github.com/jewguard/cinejoy/releases/latest")
+        : std::wstring(L"https://git.jewguard.dev/admin/cinejoy/releases");
     const std::wstring releaseUrl = updater::isAllowedReleasePageUrl(releaseUrlUtf8)
         ? utf8ToWide(releaseUrlUtf8)
-        : std::wstring(L"https://github.com/jewguard/cinejoy/releases/latest");
+        : fallbackReleaseUrl;
     auto changelog = updater::parseShortChangelog(meta->body);
 
     wchar_t selfBuf[MAX_PATH] = {};
@@ -933,26 +1192,31 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
         writable = isRegularFileNoReparse(selfPath) && isDirectoryWritable(selfPath.parent_path());
     }
     if (!writable) {
-        if (!responseEtag.empty() && cancelCtx) {
+        uint64_t nowMs = currentEpochMs();
+        if (isGithub && !responseEtag.empty() && cancelCtx) {
             cancelCtx->setSessionEtag(responseEtag);
         }
-        return {
+        return UpdateCheckOutcome{
             updater::UpdateCheckStatus::Available,
             StagedUpdate{
                 cleanVersion,
                 false,
                 releaseUrl,
                 L"",
-                updater::buildBannerJson(cleanVersion, changelog, false),
-                ""
+                updater::buildBannerJson(cleanVersion, changelog, false, source),
+                "",
+                source
             },
-            "Update available."
+            "Update available.",
+            source,
+            cleanVersion,
+            nowMs
         };
     }
 
     const auto& assets = meta->assets;
     if (assets.binaryUrl.empty() || assets.checksumsUrl.empty()) {
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to locate update assets."};
+        return std::nullopt;
     }
 
     std::string sumsBody;
@@ -966,14 +1230,18 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
             cancelCtx,
             &sumsBody,
             nullptr,
-            nullptr)) {
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to verify update checksums."};
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            source)) {
+        return std::nullopt;
     }
 
     auto sumsMap = updater::parseSha256Sums(sumsBody);
     auto it = sumsMap.find("cinejoy-windows.exe");
     if (it == sumsMap.end()) {
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to verify update checksums."};
+        return std::nullopt;
     }
     const std::string expectedSha = it->second;
 
@@ -981,13 +1249,21 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
     std::filesystem::path destPath = updatesDir / destFileName;
     std::filesystem::path tempPath = updatesDir / utf8ToWide("cinejoy-v" + cleanVersion + ".tmp");
     if (isReparsePoint(updatesDir) || isReparsePoint(destPath) || isReparsePoint(tempPath)) {
-        return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to prepare update directory."};
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::Error,
+            std::nullopt,
+            "Unable to prepare update directory.",
+            source,
+            cleanVersion,
+            currentEpochMs()
+        };
     }
 
     std::string existingSha;
     bool alreadyVerified = isRegularFileNoReparse(destPath) &&
         computeFileSha256Hex(destPath.wstring(), existingSha) &&
-        updater::constantTimeEquals(existingSha, expectedSha);
+        updater::constantTimeEquals(existingSha, expectedSha) &&
+        verifyAuthenticodeSignature(destPath.wstring());
 
     if (!alreadyVerified) {
         if (onDownloading) {
@@ -1009,13 +1285,16 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
                 cancelCtx,
                 nullptr,
                 &tempW,
-                &computedSha)) {
+                &computedSha,
+                nullptr,
+                nullptr,
+                nullptr,
+                source)) {
             if (!isReparsePoint(tempPath)) {
                 std::error_code rmEc;
                 std::filesystem::remove(tempPath, rmEc);
             }
-            if (cancelCtx) cancelCtx->clearSessionEtag();
-            return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to download update package."};
+            return std::nullopt;
         }
         if (!updater::constantTimeEquals(computedSha, expectedSha)) {
             if (!isReparsePoint(tempPath)) {
@@ -1023,10 +1302,39 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
                 std::filesystem::remove(tempPath, rmEc);
             }
             if (cancelCtx) cancelCtx->clearSessionEtag();
-            return {updater::UpdateCheckStatus::Error, std::nullopt, "Update checksum verification failed."};
+            return UpdateCheckOutcome{
+                updater::UpdateCheckStatus::Error,
+                std::nullopt,
+                "Update checksum verification failed.",
+                source,
+                cleanVersion,
+                currentEpochMs()
+            };
+        }
+        if (!verifyAuthenticodeSignature(tempPath.wstring())) {
+            if (!isReparsePoint(tempPath)) {
+                std::error_code rmEc;
+                std::filesystem::remove(tempPath, rmEc);
+            }
+            if (cancelCtx) cancelCtx->clearSessionEtag();
+            return UpdateCheckOutcome{
+                updater::UpdateCheckStatus::Error,
+                std::nullopt,
+                "Update signature verification failed.",
+                source,
+                cleanVersion,
+                currentEpochMs()
+            };
         }
         if (isReparsePoint(tempPath) || isReparsePoint(destPath) || isReparsePoint(updatesDir)) {
-            return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to prepare update file."};
+            return UpdateCheckOutcome{
+                updater::UpdateCheckStatus::Error,
+                std::nullopt,
+                "Unable to prepare update file.",
+                source,
+                cleanVersion,
+                currentEpochMs()
+            };
         }
         {
             std::error_code rmEc;
@@ -1039,7 +1347,14 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
                 std::error_code rmEc;
                 std::filesystem::remove(tempPath, rmEc);
             }
-            return {updater::UpdateCheckStatus::Error, std::nullopt, "Unable to stage update binary."};
+            return UpdateCheckOutcome{
+                updater::UpdateCheckStatus::Error,
+                std::nullopt,
+                "Unable to stage update binary.",
+                source,
+                cleanVersion,
+                currentEpochMs()
+            };
         }
     }
 
@@ -1056,21 +1371,60 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
         }
     }
 
-    if (!responseEtag.empty() && cancelCtx) {
+    if (isGithub && !responseEtag.empty() && cancelCtx) {
         cancelCtx->setSessionEtag(responseEtag);
     }
 
-    return {
+    return UpdateCheckOutcome{
         updater::UpdateCheckStatus::Available,
         StagedUpdate{
             cleanVersion,
             true,
             releaseUrl,
             destPath.wstring(),
-            updater::buildBannerJson(cleanVersion, changelog, true),
-            expectedSha
+            updater::buildBannerJson(cleanVersion, changelog, true, source),
+            expectedSha,
+            source
         },
-        "Update available."
+        "Update available.",
+        source,
+        cleanVersion,
+        currentEpochMs()
+    };
+}
+
+inline UpdateCheckOutcome checkAndStageLatestDetailed(
+    const std::string& currentVersion,
+    const std::string& alreadyStagedVersion,
+    UpdateCancelContext* cancelCtx,
+    bool manual = false,
+    const std::function<void(const std::string&)>& onDownloading = {}
+) {
+    if (auto primary = tryCheckAndStageFromSource(
+            updater::UpdateSource::Github,
+            currentVersion,
+            alreadyStagedVersion,
+            cancelCtx,
+            manual,
+            onDownloading)) {
+        return *primary;
+    }
+    if (auto mirror = tryCheckAndStageFromSource(
+            updater::UpdateSource::Gitea,
+            currentVersion,
+            alreadyStagedVersion,
+            cancelCtx,
+            manual,
+            onDownloading)) {
+        return *mirror;
+    }
+    return UpdateCheckOutcome{
+        updater::UpdateCheckStatus::Offline,
+        std::nullopt,
+        "Unable to reach update servers right now.",
+        updater::UpdateSource::Offline,
+        alreadyStagedVersion,
+        currentEpochMs()
     };
 }
 
@@ -1099,7 +1453,8 @@ inline bool launchStagedUpdater(
         return false;
     }
     std::string liveSha;
-    if (!computeFileSha256Hex(stagedExePath, liveSha) || !updater::constantTimeEquals(liveSha, expectedSha256)) {
+    if (!computeFileSha256Hex(stagedExePath, liveSha) || !updater::constantTimeEquals(liveSha, expectedSha256) ||
+        !verifyAuthenticodeSignature(stagedExePath)) {
         return false;
     }
     DWORD pid = GetCurrentProcessId();
@@ -1210,7 +1565,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     std::error_code ec;
     uintmax_t selfSize = std::filesystem::file_size(src, ec);
     std::string selfSha;
-    if (ec || selfSize == 0 || !computeFileSha256Hex(selfPath, selfSha)) {
+    if (ec || selfSize == 0 || !computeFileSha256Hex(selfPath, selfSha) || !verifyAuthenticodeSignature(selfPath)) {
         return 1;
     }
 
@@ -1275,7 +1630,8 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     ec.clear();
     uintmax_t copiedSize = std::filesystem::file_size(newPathObj, ec);
     if (ec || !isRegularFileNoReparse(newPathObj) || copiedSize != selfSize ||
-        !computeFileSha256Hex(targetNew, copiedSha) || !updater::constantTimeEquals(copiedSha, selfSha)) {
+        !computeFileSha256Hex(targetNew, copiedSha) || !updater::constantTimeEquals(copiedSha, selfSha) ||
+        !verifyAuthenticodeSignature(targetNew)) {
         DeleteFileW(targetNew.c_str());
         return 2;
     }
