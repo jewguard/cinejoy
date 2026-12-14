@@ -307,6 +307,10 @@ int main() {
     expect(scriptView.find(L"__cinejoyEnsureWatchPreconnects") != std::wstring::npos, "deferred watch preconnect present");
     expect(scriptView.find(L"__cinejoyPruneSubtitleTracks") != std::wstring::npos, "subtitle track pruning present");
     expect(scriptView.find(L"__cinejoyAttachVideoStallRecovery") != std::wstring::npos, "video stall recovery present");
+    expect(scriptView.find(L"navigator.serviceWorker") != std::wstring::npos, "serviceWorker deferral present");
+    expect(scriptView.find(L"pointerover") != std::wstring::npos, "hover/focus watch preconnect trigger present");
+    expect(scriptView.find(L"__cjTrackHooked") != std::wstring::npos, "track mutation hook present");
+    expect(scriptView.find(L"100vw") != std::wstring::npos, "viewport fallback present");
     expect(scriptView.find(L"innerText") != std::wstring::npos, "blank check innerText present");
     expect(scriptView.find(L"#cinejoy-") != std::wstring::npos, "blank check cinejoy filter present");
     expect(scriptView.find(L"retry-after") != std::wstring::npos, "retry-after header handling present");

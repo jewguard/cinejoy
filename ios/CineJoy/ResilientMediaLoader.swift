@@ -2,7 +2,136 @@ import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
-final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
+private final class WeakLoaderBox {
+    weak var value: ResilientMediaLoader?
+
+    init(_ value: ResilientMediaLoader) {
+        self.value = value
+    }
+}
+
+private final class SharedSessionRouter: NSObject, URLSessionDataDelegate {
+    private let lock = NSLock()
+    private var tasks: [Int: WeakLoaderBox] = [:]
+
+    func register(taskIdentifier: Int, loader: ResilientMediaLoader) {
+        lock.lock()
+        tasks[taskIdentifier] = WeakLoaderBox(loader)
+        lock.unlock()
+    }
+
+    func unregister(taskIdentifiers: [Int]) {
+        guard !taskIdentifiers.isEmpty else { return }
+        lock.lock()
+        for tid in taskIdentifiers {
+            tasks.removeValue(forKey: tid)
+        }
+        lock.unlock()
+    }
+
+    private func loader(for taskIdentifier: Int, removeIfCompleted: Bool = false) -> ResilientMediaLoader? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let box = tasks[taskIdentifier] else {
+            return nil
+        }
+        if removeIfCompleted || box.value == nil {
+            tasks.removeValue(forKey: taskIdentifier)
+        }
+        return box.value
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let loader = loader(for: task.taskIdentifier) else {
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        loader.dispatchRedirect(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: completionHandler
+        )
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let loader = loader(for: dataTask.taskIdentifier) else {
+            completionHandler(.cancel)
+            return
+        }
+        loader.dispatchResponse(
+            session,
+            dataTask: dataTask,
+            didReceive: response,
+            completionHandler: completionHandler
+        )
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let loader = loader(for: dataTask.taskIdentifier) else {
+            dataTask.cancel()
+            return
+        }
+        loader.dispatchData(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let loader = loader(for: task.taskIdentifier, removeIfCompleted: true) else {
+            return
+        }
+        loader.dispatchComplete(session, task: task, didCompleteWithError: error)
+    }
+}
+
+private final class SharedMediaSessionPool {
+    static let shared = SharedMediaSessionPool()
+
+    private let lock = NSLock()
+    private var entries: [(key: String, session: URLSession, router: SharedSessionRouter)] = []
+
+    func acquire(headers: [String: String]) -> (URLSession, SharedSessionRouter) {
+        let key = headers.keys.sorted().map { "\($0)=\(headers[$0] ?? "")" }.joined(separator: "\n")
+        lock.lock()
+        defer { lock.unlock() }
+        if let idx = entries.firstIndex(where: { $0.key == key }) {
+            let existing = entries.remove(at: idx)
+            entries.append(existing)
+            return (existing.session, existing.router)
+        }
+        let opQueue = OperationQueue()
+        opQueue.maxConcurrentOperationCount = 1
+        let router = SharedSessionRouter()
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 15.0
+        config.timeoutIntervalForResource = 14400.0
+        config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 6
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: config, delegate: router, delegateQueue: opQueue)
+        entries.append((key: key, session: session, router: router))
+        while entries.count > 4 {
+            let evicted = entries.removeFirst()
+            evicted.session.finishTasksAndInvalidate()
+        }
+        return (session, router)
+    }
+}
+
+final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     static let resilientHTTPS = "cinejoy-resilient-https"
     static let maxManifestBytes = 4 * 1024 * 1024
@@ -60,13 +189,17 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
 
     private let maxRetries = 4
     private let workQueue = DispatchQueue(label: "pk.cinejoy.ios.resilient-media", qos: .userInitiated)
-    private let delegateOpQueue: OperationQueue
-    private var session: URLSession!
+    private let session: URLSession
+    private let sessionRouter: SharedSessionRouter
     private var activeLoads: [Int: ActiveLoadState] = [:]
     private var loadByRequest: [ObjectIdentifier: Int] = [:]
     private var pendingRetries: [ObjectIdentifier: PendingRetryEntry] = [:]
     private var isInvalidated = false
     private let customHeaders: [String: String]
+
+    internal var underlyingSessionForTesting: URLSession {
+        return session
+    }
 
     static func resilientURL(from originalURL: URL) -> URL {
         guard var components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) else {
@@ -91,20 +224,12 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     }
 
     init(customHeaders: [String: String] = [:]) {
-        self.customHeaders = AdBlockerRules.sanitizeMediaHeaders(customHeaders)
-        let opQueue = OperationQueue()
-        opQueue.maxConcurrentOperationCount = 1
-        opQueue.underlyingQueue = workQueue
-        self.delegateOpQueue = opQueue
+        let sanitized = AdBlockerRules.sanitizeMediaHeaders(customHeaders)
+        self.customHeaders = sanitized
+        let pooled = SharedMediaSessionPool.shared.acquire(headers: sanitized)
+        self.session = pooled.0
+        self.sessionRouter = pooled.1
         super.init()
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 15.0
-        config.timeoutIntervalForResource = 14400.0
-        config.waitsForConnectivity = false
-        config.httpMaximumConnectionsPerHost = 6
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config, delegate: self, delegateQueue: opQueue)
     }
 
     deinit {
@@ -122,6 +247,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
                 }
             }
             self.pendingRetries.removeAll()
+            let taskIds = Array(self.activeLoads.keys)
             for state in self.activeLoads.values {
                 state.task?.cancel()
                 if !state.loadingRequest.isFinished {
@@ -130,7 +256,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             }
             self.activeLoads.removeAll()
             self.loadByRequest.removeAll()
-            self.session.invalidateAndCancel()
+            self.sessionRouter.unregister(taskIdentifiers: taskIds)
         }
     }
 
@@ -219,7 +345,63 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         state.task = task
         activeLoads[task.taskIdentifier] = state
         loadByRequest[reqKey] = task.taskIdentifier
+        sessionRouter.register(taskIdentifier: task.taskIdentifier, loader: self)
         task.resume()
+    }
+
+    fileprivate func dispatchRedirect(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        workQueue.async { [weak self] in
+            guard let self = self else {
+                task.cancel()
+                completionHandler(nil)
+                return
+            }
+            self.handleHTTPRedirection(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: completionHandler
+            )
+        }
+    }
+
+    fileprivate func dispatchResponse(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        workQueue.async { [weak self] in
+            guard let self = self else {
+                completionHandler(.cancel)
+                return
+            }
+            self.handleReceiveResponse(
+                session,
+                dataTask: dataTask,
+                didReceive: response,
+                completionHandler: completionHandler
+            )
+        }
+    }
+
+    fileprivate func dispatchData(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        workQueue.async { [weak self] in
+            self?.handleReceiveData(session, dataTask: dataTask, didReceive: data)
+        }
+    }
+
+    fileprivate func dispatchComplete(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        workQueue.async { [weak self] in
+            self?.handleTaskComplete(session, task: task, didCompleteWithError: error)
+        }
     }
 
     static func sanitizedRedirectRequest(
@@ -255,7 +437,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         return stripped
     }
 
-    func urlSession(
+    private func handleHTTPRedirection(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
@@ -278,7 +460,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         completionHandler(sanitized)
     }
 
-    func urlSession(
+    private func handleReceiveResponse(
         _ session: URLSession,
         dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
@@ -385,7 +567,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    private func handleReceiveData(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !isInvalidated, let state = activeLoads[dataTask.taskIdentifier] else {
             dataTask.cancel()
             return
@@ -432,7 +614,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         deliverMediaChunk(data, state: state, dataTask: dataTask)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    private func handleTaskComplete(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let state = activeLoads.removeValue(forKey: task.taskIdentifier) else {
             return
         }

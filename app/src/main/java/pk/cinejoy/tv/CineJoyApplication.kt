@@ -95,14 +95,19 @@ class CineJoyApplication : Application() {
             "api.themoviedb.org",
             "image.tmdb.org",
             "lists2.wing.st",
-            "server2.wing.st"
+            "server2.wing.st",
+            "fonts.gstatic.com"
         )
         val watchHosts = arrayOf(
             "api2.wing.st",
             "imdb2.wing.st",
             "subs2.wing.st",
             "recaps.wing.st",
-            "trailers.wing.st"
+            "trailers.wing.st",
+            "api.introdb.app",
+            "api.theintrodb.org",
+            "erebus.cursed.st",
+            "nebula.bright67.online"
         )
         try {
             val executor = Executors.newFixedThreadPool(4) { runnable ->

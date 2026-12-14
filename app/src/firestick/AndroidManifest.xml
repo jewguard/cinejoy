@@ -18,7 +18,8 @@
             android:hardwareAccelerated="true"
             android:launchMode="singleTask"
             android:screenOrientation="landscape"
-            android:theme="@style/Theme.CineJoyTv.Starting">
+            android:theme="@style/Theme.CineJoyTv.Starting"
+            android:windowSoftInputMode="adjustPan|stateHidden">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

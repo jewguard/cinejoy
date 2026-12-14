@@ -189,7 +189,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "pk.cinejoy.ios.avloader"))
 
         let playerItem = AVPlayerItem(asset: asset)
-        playerItem.preferredForwardBufferDuration = 8.0
+        playerItem.preferredForwardBufferDuration = 2.0
         playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
 
         let avPlayer = AVPlayer(playerItem: playerItem)
@@ -256,6 +256,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 switch item.status {
                 case .readyToPlay:
                     self.retryAttempt = 0
+                    item.preferredForwardBufferDuration = 10.0
                     if seekSeconds.isFinite && seekSeconds > 1.0 {
                         let targetTime = CMTime(seconds: seekSeconds, preferredTimescale: 600)
                         avPlayer.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { _ in

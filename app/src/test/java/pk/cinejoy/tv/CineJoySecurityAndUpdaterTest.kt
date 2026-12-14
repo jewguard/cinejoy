@@ -318,6 +318,11 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("__cinejoyEnsureWatchPreconnects"))
         assertTrue(script.contains("__cinejoyPruneSubtitleTracks"))
         assertTrue(script.contains("__cinejoyAttachVideoStallRecovery"))
+        assertTrue(script.contains("navigator.serviceWorker"))
+        assertTrue(script.contains("pointerover"))
+        assertTrue(script.contains("__cjTrackHooked"))
+        assertTrue(script.contains("100vw"))
+        assertTrue(script.contains("--cj-vid-sx"))
         assertTrue(script.contains("innerText"))
         assertTrue(script.contains("#cinejoy-"))
         assertTrue(script.contains("XMLHttpRequest"))
@@ -354,9 +359,17 @@ class CineJoySecurityAndUpdaterTest {
             assertTrue(platformScript.contains("hudWakeFocusRetryTimer"))
             assertTrue(platformScript.contains("cinejoy_tv_presets_v1"))
             assertTrue(platformScript.contains("[role=\\\"switch\\\"]"))
+            assertTrue(platformScript.contains("cinejoy-tv-fit"))
+            assertTrue(platformScript.contains(".server-panel"))
+            assertTrue(platformScript.contains("reconcileInputFocus"))
+            assertTrue(platformScript.contains(".snowfall"))
+            val earlyTv = PlatformWebEngine.buildEarlyTvDocumentStartScript()
+            assertTrue(earlyTv.contains("cinejoy-tv-fit"))
+            assertTrue(earlyTv.contains("width=1280"))
         } else {
             assertTrue(platformScript.contains("__cinejoyBindVideoFit(null)"))
             assertTrue(platformScript.contains("location.pathname === \"/settings\""))
+            assertTrue(platformScript.contains(".server-panel"))
         }
         assertTrue(platformScript.contains("(\"$token\")"))
         assertFalse(platformScript.contains("syncToken"))
@@ -445,6 +458,86 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("z-index:25"))
         assertTrue(script.contains("var(--theme-global-accentA"))
         assertTrue(script.contains("retryAfterSeconds"))
+    }
+
+    @Test
+    fun testIsSamePathQueryOnlyUpdate() {
+        assertTrue(
+            CineJoyWebViewClient.isSamePathQueryOnlyUpdate(
+                "https://cinejoy.pk/search?q=a",
+                "https://cinejoy.pk/search?q=ab"
+            )
+        )
+        assertTrue(
+            CineJoyWebViewClient.isSamePathQueryOnlyUpdate(
+                "https://cinejoy.pk/search",
+                "https://cinejoy.pk/search?q=test#top"
+            )
+        )
+        assertTrue(
+            !CineJoyWebViewClient.isSamePathQueryOnlyUpdate(
+                "https://cinejoy.pk/search?q=a",
+                "https://cinejoy.pk/movie/123"
+            )
+        )
+        assertTrue(
+            !CineJoyWebViewClient.isSamePathQueryOnlyUpdate(
+                "https://cinejoy.pk/watch/1",
+                "https://auth.example.com/watch/1"
+            )
+        )
+        assertTrue(!CineJoyWebViewClient.isSamePathQueryOnlyUpdate(null, "https://cinejoy.pk/search"))
+    }
+
+    @Test
+    fun testResolveCachedUserAgentCachesByVersion() {
+        val prefs = createInMemoryPrefs()
+        var providerCalls = 0
+        val first = MainActivity.resolveCachedUserAgent(
+            prefs = prefs,
+            webViewVersion = "130.0.1",
+            isTvPlatform = false,
+            defaultUaProvider = {
+                providerCalls += 1
+                "Mozilla/5.0 (Linux; Android 14) Chrome/130.0.1 Mobile Safari/537.36"
+            }
+        )
+        assertTrue(first.contains("Mobile") && !first.contains("wv"))
+        assertTrue(providerCalls == 1)
+
+        val second = MainActivity.resolveCachedUserAgent(
+            prefs = prefs,
+            webViewVersion = "130.0.1",
+            isTvPlatform = false,
+            defaultUaProvider = {
+                providerCalls += 1
+                "SHOULD_NOT_BE_CALLED"
+            }
+        )
+        assertTrue(second == first)
+        assertTrue(providerCalls == 1)
+
+        var scheduledTask: (() -> Unit)? = null
+        val stale = MainActivity.resolveCachedUserAgent(
+            prefs = prefs,
+            webViewVersion = "131.0.2",
+            isTvPlatform = false,
+            defaultUaProvider = {
+                providerCalls += 1
+                "Mozilla/5.0 (Linux; Android 14) Chrome/131.0.2 Mobile Safari/537.36"
+            },
+            scheduleAsyncRefresh = { task -> scheduledTask = task }
+        )
+        assertTrue(stale == first)
+        assertTrue(scheduledTask != null)
+        scheduledTask?.invoke()
+        val refreshed = MainActivity.resolveCachedUserAgent(
+            prefs = prefs,
+            webViewVersion = "131.0.2",
+            isTvPlatform = false,
+            defaultUaProvider = { "UNUSED" }
+        )
+        assertTrue(refreshed.contains("131.0.2"))
     }
 
     private fun createInMemoryPrefs(): SharedPreferences {

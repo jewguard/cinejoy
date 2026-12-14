@@ -2,6 +2,8 @@ package pk.cinejoy.tv
 
 import android.app.PictureInPictureParams
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -69,6 +71,52 @@ class MainActivity : AppCompatActivity() {
             }
             return ua.replace(Regex("\\s{2,}"), " ").trim()
         }
+
+        fun resolveCachedUserAgent(
+            prefs: SharedPreferences,
+            webViewVersion: String,
+            isTvPlatform: Boolean,
+            defaultUaProvider: () -> String,
+            scheduleAsyncRefresh: ((() -> Unit) -> Unit)? = null
+        ): String {
+            val uaKey = if (isTvPlatform) "derived_ua_tv" else "derived_ua_mobile"
+            val verKey = "webview_ver"
+            val cachedUa = try {
+                prefs.getString(uaKey, null)
+            } catch (_: Throwable) {
+                null
+            }
+            val cachedVer = try {
+                prefs.getString(verKey, null) ?: ""
+            } catch (_: Throwable) {
+                ""
+            }
+            if (!cachedUa.isNullOrBlank()) {
+                val versionChanged = webViewVersion.isNotBlank() && cachedVer != webViewVersion
+                if (versionChanged && scheduleAsyncRefresh != null) {
+                    scheduleAsyncRefresh {
+                        val freshUa = deriveUserAgent(defaultUaProvider(), isTvPlatform)
+                        try {
+                            prefs.edit()
+                                .putString(uaKey, freshUa)
+                                .putString(verKey, webViewVersion)
+                                .apply()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                return cachedUa
+            }
+            val computed = deriveUserAgent(defaultUaProvider(), isTvPlatform)
+            try {
+                prefs.edit()
+                    .putString(uaKey, computed)
+                    .putString(verKey, webViewVersion)
+                    .apply()
+            } catch (_: Throwable) {
+            }
+            return computed
+        }
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -91,6 +139,7 @@ class MainActivity : AppCompatActivity() {
     private var splashOverlayView: FrameLayout? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isWebViewDestroyed = false
+    private var isWebViewPaused = false
     private var isWatchSurfaceTransparent = false
     private var isInitialContentReady = false
     private var isForegroundPausedForBackground = false
@@ -393,13 +442,17 @@ class MainActivity : AppCompatActivity() {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isInitialContentReady
         }
         splashScreen.setOnExitAnimationListener { splashViewProvider ->
-            splashViewProvider.view.animate()
-                .alpha(0f)
-                .setDuration(220L)
-                .withEndAction {
-                    splashViewProvider.remove()
-                }
-                .start()
+            if (BuildConfig.IS_TV_PLATFORM) {
+                splashViewProvider.remove()
+            } else {
+                splashViewProvider.view.animate()
+                    .alpha(0f)
+                    .setDuration(100L)
+                    .withEndAction {
+                        splashViewProvider.remove()
+                    }
+                    .start()
+            }
         }
         mainHandler.postDelayed(splashFallbackRunnable, SPLASH_FALLBACK_TIMEOUT_MS)
 
@@ -433,12 +486,35 @@ class MainActivity : AppCompatActivity() {
             attachBrandedSplashOverlay(opaqueDark)
         }
 
-        val defaultUa = try {
-            WebSettings.getDefaultUserAgent(this)
+        val appCtx = applicationContext
+        val uaPrefs = getSharedPreferences("cinejoy_ua_cache", Context.MODE_PRIVATE)
+        val webViewPkgVer = try {
+            WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: ""
         } catch (_: Throwable) {
-            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ""
         }
-        derivedUserAgent = deriveUserAgent(defaultUa, BuildConfig.IS_TV_PLATFORM)
+        derivedUserAgent = resolveCachedUserAgent(
+            prefs = uaPrefs,
+            webViewVersion = webViewPkgVer,
+            isTvPlatform = BuildConfig.IS_TV_PLATFORM,
+            defaultUaProvider = {
+                try {
+                    WebSettings.getDefaultUserAgent(appCtx)
+                } catch (_: Throwable) {
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                }
+            },
+            scheduleAsyncRefresh = { task ->
+                Thread({
+                    try {
+                        task()
+                    } catch (_: Throwable) {
+                    }
+                }, "CineJoyUaRefresh").apply {
+                    isDaemon = true
+                }.start()
+            }
+        )
 
         attachWebViewComponents(cinejoyWebView)
 
@@ -592,6 +668,12 @@ class MainActivity : AppCompatActivity() {
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
                 if (!supportsModernWebViewBridge) {
+                    if (BuildConfig.IS_TV_PLATFORM && AdBlockerFilter.isCineJoyHttpsUrl(url)) {
+                        val earlyTv = PlatformWebEngine.buildEarlyTvDocumentStartScript()
+                        if (earlyTv.isNotBlank()) {
+                            webView.evaluateJavascript(earlyTv, null)
+                        }
+                    }
                     val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                         bridgeTokenManager.rotateToken(url)
                     } else {
@@ -642,9 +724,8 @@ class MainActivity : AppCompatActivity() {
                 flushCookiesAsync()
                 scheduleBlankWatchdog(url)
             },
-            onRouteChanged = { webView, url ->
+            onRouteChanged = { webView, url, samePathOnly ->
                 cancelBlankWatchdog()
-                isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceTransparent(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
@@ -658,8 +739,13 @@ class MainActivity : AppCompatActivity() {
                         bridgeTokenManager.invalidate()
                     }
                 }
-                SpatialNavigationEngine.refreshMap(webView)
-                pushUpdateBannerIfReady()
+                if (samePathOnly) {
+                    SpatialNavigationEngine.reconcileInputFocus(webView)
+                } else {
+                    isWebInputFocused = false
+                    SpatialNavigationEngine.refreshMap(webView)
+                    pushUpdateBannerIfReady()
+                }
             },
             onRenderProcessCrashed = { crashedView, didCrash ->
                 recoverFromWebViewCrash(crashedView, didCrash)
@@ -850,6 +936,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun detachAndDestroyWebView(targetWebView: WebView) {
+        isWebViewPaused = false
         bridgeTokenManager.invalidate()
         cancelPendingBackgroundPause()
         if (::chromeClient.isInitialized) {
@@ -924,6 +1011,7 @@ class MainActivity : AppCompatActivity() {
             detachAndDestroyWebView(cinejoyWebView)
         }
         isWebViewDestroyed = false
+        isWebViewPaused = false
         isForegroundPausedForBackground = false
 
         val freshWebView = WebView(this).apply {
@@ -1027,15 +1115,21 @@ class MainActivity : AppCompatActivity() {
                 val overlay = splashOverlayView
                 if (overlay != null) {
                     splashOverlayView = null
-                    overlay.animate()
-                        .alpha(0f)
-                        .setDuration(220L)
-                        .withEndAction {
-                            if (::rootContainer.isInitialized) {
-                                rootContainer.removeView(overlay)
-                            }
+                    if (BuildConfig.IS_TV_PLATFORM) {
+                        if (::rootContainer.isInitialized) {
+                            rootContainer.removeView(overlay)
                         }
-                        .start()
+                    } else {
+                        overlay.animate()
+                            .alpha(0f)
+                            .setDuration(100L)
+                            .withEndAction {
+                                if (::rootContainer.isInitialized) {
+                                    rootContainer.removeView(overlay)
+                                }
+                            }
+                            .start()
+                    }
                 }
             }
         }
@@ -1124,6 +1218,13 @@ class MainActivity : AppCompatActivity() {
         settings.userAgentString = derivedUserAgent
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
+        if (BuildConfig.IS_TV_PLATFORM) {
+            val dm = resources.displayMetrics
+            val widthPx = maxOf(dm.widthPixels, dm.heightPixels)
+            if (widthPx > 0 && dm.density > 0f && (widthPx / dm.density) < 1280f) {
+                targetWebView.setInitialScale(((widthPx * 100f) / 1280f).toInt().coerceIn(50, 400))
+            }
+        }
         settings.setSupportZoom(false)
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
@@ -1177,6 +1278,16 @@ class MainActivity : AppCompatActivity() {
                 SpatialNavigationEngine.buildDocumentStartCoreScript(),
                 setOf("https://cinejoy.pk", "https://www.cinejoy.pk")
             )
+            if (BuildConfig.IS_TV_PLATFORM) {
+                val earlyTvScript = PlatformWebEngine.buildEarlyTvDocumentStartScript()
+                if (earlyTvScript.isNotBlank()) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        targetWebView,
+                        earlyTvScript,
+                        setOf("https://cinejoy.pk", "https://www.cinejoy.pk")
+                    )
+                }
+            }
         } else {
             targetWebView.addJavascriptInterface(CineJoyNativeBridge(), NATIVE_BRIDGE_NAME)
         }
@@ -1282,12 +1393,57 @@ class MainActivity : AppCompatActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (isWebInputFocused && !isHandledRemoteKey(keyCode)) {
-            return super.dispatchKeyEvent(event)
-        }
-
-        if (isWebInputFocused && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-            return super.dispatchKeyEvent(event)
+        if (isWebInputFocused) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_DEL ||
+                keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||
+                !isHandledRemoteKey(keyCode)
+            ) {
+                return super.dispatchKeyEvent(event)
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    isWebInputFocused = false
+                    hideSoftKeyboard(cinejoyWebView)
+                    SpatialNavigationEngine.exitInputDown(cinejoyWebView)
+                }
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    isWebInputFocused = false
+                    hideSoftKeyboard(cinejoyWebView)
+                    SpatialNavigationEngine.blurFocusedInput(cinejoyWebView)
+                    SpatialNavigationEngine.moveFocus(cinejoyWebView, "up", false)
+                }
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    isWebInputFocused = false
+                    hideSoftKeyboard(cinejoyWebView)
+                    SpatialNavigationEngine.blurFocusedInput(cinejoyWebView)
+                }
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SEARCH) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    isWebInputFocused = false
+                    hideSoftKeyboard(cinejoyWebView)
+                    handleRemoteKeyDown(keyCode, false)
+                }
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == KeyEvent.KEYCODE_ENTER ||
+                keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+            ) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    handleRemoteKeyDown(keyCode, false)
+                }
+                return true
+            }
         }
 
         if (isHandledRemoteKey(keyCode)) {
@@ -1329,6 +1485,8 @@ class MainActivity : AppCompatActivity() {
             KeyEvent.KEYCODE_MEDIA_PAUSE,
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
             KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MENU,
+            KeyEvent.KEYCODE_SEARCH,
             KeyEvent.KEYCODE_BACK -> true
             else -> false
         }
@@ -1346,13 +1504,22 @@ class MainActivity : AppCompatActivity() {
                 cinejoyWebView,
                 isEnterKey = (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER),
                 onShowIme = { showSoftKeyboard(cinejoyWebView) },
-                onHideIme = { hideSoftKeyboard(cinejoyWebView) }
+                onHideIme = {
+                    isWebInputFocused = false
+                    hideSoftKeyboard(cinejoyWebView)
+                }
             )
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> SpatialNavigationEngine.toggleVideoPlayback(cinejoyWebView)
             KeyEvent.KEYCODE_MEDIA_PLAY -> SpatialNavigationEngine.playVideo(cinejoyWebView)
             KeyEvent.KEYCODE_MEDIA_PAUSE -> SpatialNavigationEngine.pauseVideo(cinejoyWebView)
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> SpatialNavigationEngine.seekVideo(cinejoyWebView, 10)
             KeyEvent.KEYCODE_MEDIA_REWIND -> SpatialNavigationEngine.seekVideo(cinejoyWebView, -10)
+            KeyEvent.KEYCODE_MENU -> SpatialNavigationEngine.jumpToQuickNav(cinejoyWebView, "menu") {
+                showSoftKeyboard(cinejoyWebView)
+            }
+            KeyEvent.KEYCODE_SEARCH -> SpatialNavigationEngine.jumpToQuickNav(cinejoyWebView, "search") {
+                showSoftKeyboard(cinejoyWebView)
+            }
             KeyEvent.KEYCODE_BACK -> {
                 if (::chromeClient.isInitialized && chromeClient.exitCustomViewIfActive()) {
                     return
@@ -1394,7 +1561,7 @@ class MainActivity : AppCompatActivity() {
         targetView.requestFocus()
         imm.showSoftInput(targetView, InputMethodManager.SHOW_IMPLICIT)
         targetView.postDelayed({
-            if (!isWebViewDestroyed && targetView.isAttachedToWindow) {
+            if (!isWebViewDestroyed && isWebInputFocused && targetView.isAttachedToWindow) {
                 targetView.requestFocus()
                 imm.showSoftInput(targetView, InputMethodManager.SHOW_IMPLICIT)
             }
@@ -1424,7 +1591,10 @@ class MainActivity : AppCompatActivity() {
             if (isForegroundPausedForBackground) {
                 isForegroundPausedForBackground = false
                 cinejoyWebView.resumeTimers()
-                cinejoyWebView.onResume()
+                if (isWebViewPaused) {
+                    isWebViewPaused = false
+                    cinejoyWebView.onResume()
+                }
                 SpatialNavigationEngine.resumeMediaAfterForeground(cinejoyWebView)
             }
         }
@@ -1437,7 +1607,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!isWebViewDestroyed) {
+            if (::cinejoyWebView.isInitialized && isWebViewPaused) {
+                isWebViewPaused = false
+                cinejoyWebView.onResume()
+            }
             enterFullscreenImmersiveMode()
+            if (BuildConfig.IS_TV_PLATFORM && ::cinejoyWebView.isInitialized) {
+                SpatialNavigationEngine.reconcileInputFocus(cinejoyWebView)
+            }
             if (::updater.isInitialized) {
                 updater.onHostResumed()
             }
@@ -1449,7 +1626,8 @@ class MainActivity : AppCompatActivity() {
         flushCookiesAsync()
         if (!isInPictureInPictureModeCompat()) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            if (!isWebViewDestroyed && (BuildConfig.IS_TV_PLATFORM || Build.VERSION.SDK_INT < Build.VERSION_CODES.N)) {
+            if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && (BuildConfig.IS_TV_PLATFORM || Build.VERSION.SDK_INT < Build.VERSION_CODES.N)) {
+                isWebViewPaused = true
                 cinejoyWebView.onPause()
             }
         }
@@ -1472,6 +1650,7 @@ class MainActivity : AppCompatActivity() {
                     !isWebViewDestroyed &&
                     ::cinejoyWebView.isInitialized
                 ) {
+                    isWebViewPaused = true
                     cinejoyWebView.onPause()
                     cinejoyWebView.pauseTimers()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

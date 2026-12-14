@@ -354,8 +354,8 @@ class CineJoyExoPlayerController(
             .setBufferDurationsMs(
                 15_000,
                 if (isTv) 50_000 else 60_000,
-                1_000,
-                2_000
+                500,
+                1_000
             )
             .setTargetBufferBytes(if (isTv) 48 * 1024 * 1024 else 64 * 1024 * 1024)
             .setBackBuffer(15_000, false)

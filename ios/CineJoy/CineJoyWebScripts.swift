@@ -232,6 +232,85 @@ enum CineJoyWebScripts {
         } catch (e) {}
     })();
 
+    (function() {
+        var swReadyToRegister = false;
+        var swContentReady = false;
+        var swFlushTimer = null;
+        var swPending = [];
+        function isOnWatch() {
+            return !!(location.pathname && location.pathname.indexOf("/watch/") !== -1);
+        }
+        function clearPendingSw() {
+            while (swPending.length > 0) {
+                var item = swPending.shift();
+                try { item.resolve(undefined); } catch (e) {}
+            }
+        }
+        if (typeof Promise !== "undefined" && typeof navigator !== "undefined" && navigator.serviceWorker && typeof navigator.serviceWorker.register === "function" && !navigator.serviceWorker.__cjRegisterWrapped) {
+            var origSwRegister = navigator.serviceWorker.register;
+            function flushPendingSw() {
+                swFlushTimer = null;
+                if (isOnWatch()) {
+                    clearPendingSw();
+                    return;
+                }
+                swReadyToRegister = true;
+                while (swPending.length > 0) {
+                    var item = swPending.shift();
+                    try {
+                        origSwRegister.apply(navigator.serviceWorker, item.args).then(item.resolve, item.reject);
+                    } catch (eReg) {
+                        item.reject(eReg);
+                    }
+                }
+            }
+            function scheduleSwFlush() {
+                if (swReadyToRegister || swFlushTimer) {
+                    return;
+                }
+                swFlushTimer = setTimeout(function() {
+                    if (typeof window.requestIdleCallback === "function") {
+                        try {
+                            window.requestIdleCallback(function() { flushPendingSw(); }, { timeout: 2000 });
+                            return;
+                        } catch (eRic) {}
+                    }
+                    flushPendingSw();
+                }, 6000);
+            }
+            window.__cinejoyNotifyContentReady = function() {
+                if (!swContentReady) {
+                    swContentReady = true;
+                    scheduleSwFlush();
+                }
+            };
+            try {
+                window.addEventListener("load", function() {
+                    if (!swContentReady) {
+                        scheduleSwFlush();
+                    }
+                }, { once: true });
+            } catch (eLoad) {}
+            try {
+                navigator.serviceWorker.register = function() {
+                    if (isOnWatch()) {
+                        return Promise.resolve(undefined);
+                    }
+                    if (swReadyToRegister) {
+                        return origSwRegister.apply(this, arguments);
+                    }
+                    var args = Array.prototype.slice.call(arguments);
+                    return new Promise(function(resolve, reject) {
+                        swPending.push({ args: args, resolve: resolve, reject: reject });
+                    });
+                };
+                navigator.serviceWorker.__cjRegisterWrapped = true;
+            } catch (eWrap) {}
+        } else if (!window.__cinejoyNotifyContentReady) {
+            window.__cinejoyNotifyContentReady = function() {};
+        }
+    })();
+
     (function injectPreconnectHints() {
         try {
             var target = document.head || document.documentElement;
@@ -310,37 +389,74 @@ enum CineJoyWebScripts {
         } catch (e) {}
     };
 
+    (function() {
+        if (window.__cinejoyPreconnectHoverBound) {
+            return;
+        }
+        window.__cinejoyPreconnectHoverBound = true;
+        function onWatchLinkIntent(ev) {
+            var t = ev && ev.target;
+            if (t && t.closest && t.closest('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"]')) {
+                if (window.__cinejoyEnsureWatchPreconnects) {
+                    window.__cinejoyEnsureWatchPreconnects();
+                }
+                try { document.removeEventListener("pointerover", onWatchLinkIntent, true); } catch (e1) {}
+                try { document.removeEventListener("focusin", onWatchLinkIntent, true); } catch (e2) {}
+            }
+        }
+        try {
+            document.addEventListener("pointerover", onWatchLinkIntent, true);
+            document.addEventListener("focusin", onWatchLinkIntent, true);
+        } catch (e) {}
+    })();
+
     window.__cinejoyPruneSubtitleTracks = function(video) {
         try {
             if (!video) {
                 return;
             }
             var tracks = video.querySelectorAll("track");
-            if (tracks.length <= 24) {
+            if (tracks.length <= 8) {
                 return;
             }
             var navLang = "";
             try {
                 navLang = String((navigator.language || "").split("-")[0] || "").toLowerCase();
             } catch (eLang) {}
+            var keepMap = {};
+            var priDefault = [];
+            var priUserLang = [];
+            var priEnglish = [];
             var kept = 0;
-            var toRemove = [];
             for (var i = 0; i < tracks.length; i++) {
                 var t = tracks[i];
                 var src = t.src || (t.getAttribute && t.getAttribute("src")) || "";
                 var lang = String((t.getAttribute && t.getAttribute("srclang")) || "").toLowerCase();
                 var isLoaded = src.indexOf("blob:") === 0 || (t.track && (t.track.mode === "showing" || (t.track.cues && t.track.cues.length > 0)));
-                var isUserLang = !!(navLang && (lang === navLang || lang.indexOf(navLang) === 0));
-                var isPreferred = isLoaded || isUserLang || (t.hasAttribute && t.hasAttribute("default")) ||
-                    lang === "en" || lang === "eng" || lang === "es" || lang === "fr" || lang === "ar" || lang === "ur";
-                if (isLoaded || (isPreferred && kept < 24)) {
+                if (isLoaded) {
+                    keepMap[i] = true;
                     kept++;
-                } else {
-                    toRemove.push(t);
+                } else if (t.hasAttribute && t.hasAttribute("default")) {
+                    priDefault.push(i);
+                } else if (navLang && (lang === navLang || lang.indexOf(navLang) === 0)) {
+                    priUserLang.push(i);
+                } else if (lang === "en" || lang === "eng") {
+                    priEnglish.push(i);
                 }
             }
-            for (var j = 0; j < toRemove.length; j++) {
-                var node = toRemove[j];
+            var buckets = [priDefault, priUserLang, priEnglish];
+            for (var b = 0; b < buckets.length && kept < 8; b++) {
+                var bucket = buckets[b];
+                for (var k = 0; k < bucket.length && kept < 8; k++) {
+                    keepMap[bucket[k]] = true;
+                    kept++;
+                }
+            }
+            for (var r = 0; r < tracks.length; r++) {
+                if (keepMap[r]) {
+                    continue;
+                }
+                var node = tracks[r];
                 try {
                     if (node.track) {
                         node.track.mode = "disabled";
@@ -353,6 +469,50 @@ enum CineJoyWebScripts {
         } catch (e) {}
     };
 
+    (function() {
+        if (typeof Node === "undefined" || !Node.prototype || Node.prototype.__cjTrackHooked) {
+            return;
+        }
+        Node.prototype.__cjTrackHooked = true;
+        function scheduleTrackPrune(video) {
+            if (!video || video.__cjTrackPruneQueued) {
+                return;
+            }
+            video.__cjTrackPruneQueued = true;
+            var run = function() {
+                video.__cjTrackPruneQueued = false;
+                if (window.__cinejoyPruneSubtitleTracks) {
+                    window.__cinejoyPruneSubtitleTracks(video);
+                }
+            };
+            if (typeof queueMicrotask === "function") {
+                queueMicrotask(run);
+            } else {
+                setTimeout(run, 0);
+            }
+        }
+        var origAppendChild = Node.prototype.appendChild;
+        if (typeof origAppendChild === "function") {
+            Node.prototype.appendChild = function(child) {
+                var ret = origAppendChild.apply(this, arguments);
+                if (this && this.tagName === "VIDEO" && child && ((child.nodeType === 1 && child.tagName === "TRACK") || child.nodeType === 11)) {
+                    scheduleTrackPrune(this);
+                }
+                return ret;
+            };
+        }
+        var origInsertBefore = Node.prototype.insertBefore;
+        if (typeof origInsertBefore === "function") {
+            Node.prototype.insertBefore = function(child) {
+                var ret = origInsertBefore.apply(this, arguments);
+                if (this && this.tagName === "VIDEO" && child && ((child.nodeType === 1 && child.tagName === "TRACK") || child.nodeType === 11)) {
+                    scheduleTrackPrune(this);
+                }
+                return ret;
+            };
+        }
+    })();
+
     window.__cinejoyAttachVideoStallRecovery = function(vid) {
         try {
             if (!vid || vid.__cjStallBound) {
@@ -360,21 +520,67 @@ enum CineJoyWebScripts {
             }
             vid.__cjStallBound = true;
             var stallTimer = null;
+            var gapTimer = null;
             var stallAttempts = 0;
-            var lastProgressTime = 0;
+            var lastProgressTime = vid.currentTime || 0;
             function clearStallTimer() {
+                if (gapTimer) {
+                    clearTimeout(gapTimer);
+                    gapTimer = null;
+                }
                 if (stallTimer) {
                     clearTimeout(stallTimer);
                     stallTimer = null;
                 }
             }
+            function tryNudgeGap(nowTime) {
+                if (vid.buffered && vid.buffered.length > 0) {
+                    for (var bi = 0; bi < vid.buffered.length; bi++) {
+                        var bStart = vid.buffered.start(bi);
+                        var bEnd = vid.buffered.end(bi);
+                        if (bStart > nowTime && (bStart - nowTime) <= 2.0 && bEnd > bStart + 0.1) {
+                            vid.currentTime = bStart + 0.05;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
             function scheduleStallRecovery() {
-                if (stallTimer || stallAttempts >= 3 || vid.paused || vid.ended) {
+                if (stallTimer || gapTimer || stallAttempts >= 3 || vid.paused || vid.ended) {
                     return;
                 }
                 var checkStart = vid.currentTime || 0;
+                gapTimer = setTimeout(function() {
+                    gapTimer = null;
+                    if (!document.body || !document.body.contains(vid) || vid.paused || vid.ended) {
+                        clearStallTimer();
+                        return;
+                    }
+                    var nowTime = vid.currentTime || 0;
+                    if (Math.abs(nowTime - checkStart) > 0.25 || Math.abs(nowTime - lastProgressTime) > 0.25) {
+                        lastProgressTime = nowTime;
+                        stallAttempts = 0;
+                        clearStallTimer();
+                        return;
+                    }
+                    try {
+                        if (tryNudgeGap(nowTime)) {
+                            stallAttempts++;
+                            clearStallTimer();
+                            var gp = vid.play();
+                            if (gp && typeof gp.catch === "function") {
+                                gp.catch(function() {});
+                            }
+                        }
+                    } catch (eGap) {}
+                }, 1500);
                 stallTimer = setTimeout(function() {
                     stallTimer = null;
+                    if (gapTimer) {
+                        clearTimeout(gapTimer);
+                        gapTimer = null;
+                    }
                     if (!document.body || !document.body.contains(vid) || vid.paused || vid.ended) {
                         return;
                     }
@@ -389,18 +595,7 @@ enum CineJoyWebScripts {
                     }
                     stallAttempts++;
                     try {
-                        var nudged = false;
-                        if (vid.buffered && vid.buffered.length > 0) {
-                            for (var bi = 0; bi < vid.buffered.length; bi++) {
-                                var bStart = vid.buffered.start(bi);
-                                var bEnd = vid.buffered.end(bi);
-                                if (bStart > nowTime && (bStart - nowTime) <= 2.0 && bEnd > bStart + 0.1) {
-                                    vid.currentTime = bStart + 0.05;
-                                    nudged = true;
-                                    break;
-                                }
-                            }
-                        }
+                        var nudged = tryNudgeGap(nowTime);
                         if (!nudged && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
                             vid.currentTime = nowTime + 0.05;
                         }
@@ -409,7 +604,7 @@ enum CineJoyWebScripts {
                             p.catch(function() {});
                         }
                     } catch (eRec) {}
-                }, 6500);
+                }, 2500);
             }
             vid.addEventListener("stalled", scheduleStallRecovery);
             vid.addEventListener("waiting", scheduleStallRecovery);
@@ -435,6 +630,20 @@ enum CineJoyWebScripts {
         } catch (e) {}
     };
 
+    var manifestExtRe = /\\.m3u8(\\?|$)/i;
+    function isManifestMediaUrl(url) {
+        if (!url) {
+            return false;
+        }
+        var pq = "";
+        try {
+            var u = new URL(String(url), location.href);
+            pq = (u.pathname || "") + (u.search || "");
+        } catch (eUrl) {
+            pq = String(url).replace(/^https?:\\/\\/[^\\/]+/i, "").split("#")[0];
+        }
+        return manifestExtRe.test(pq);
+    }
     var mediaExtRe = /\\.(m3u8|ts|m4s|mp4|vtt|srt|aac|key)(\\?|$)/i;
     function isMediaRetryUrl(url) {
         if (!url) {
@@ -1043,6 +1252,8 @@ enum CineJoyWebScripts {
                     this._cjRetryTimer = null;
                 }
                 this._cjMediaActive = this._cjAsync && (this._cjMethod === "GET" || this._cjMethod === "HEAD") && isMediaRetryUrl(this._cjUrl);
+                this._cjIsManifest = this._cjMediaActive && isManifestMediaUrl(this._cjUrl);
+                this._cjSendStartedAt = 0;
                 if (this._cjMediaActive && !this._cjHooksBound) {
                     this._cjHooksBound = true;
                     var self = this;
@@ -1081,10 +1292,11 @@ enum CineJoyWebScripts {
                                     origXhrSetHeader.call(self, self._cjHeaders[hi][0], self._cjHeaders[hi][1]);
                                 }
                             }
+                            self._cjSendStartedAt = Date.now();
                             origXhrSend.call(self, self._cjBody);
                         } catch (eReplay) {
                             self._cjRetrying = false;
-                            self._cjRetryCount = 2;
+                            self._cjRetryCount = 1;
                             var errEv = null;
                             try {
                                 errEv = typeof Event === "function" ? new Event("error") : null;
@@ -1121,8 +1333,10 @@ enum CineJoyWebScripts {
                         }
                         if (self.readyState === 4) {
                             var st = self.status;
-                            var transient = (st === 0) || isTransientRetryStatus(st);
-                            if (transient && self._cjRetryCount < 2) {
+                            var elapsed = self._cjSendStartedAt ? (Date.now() - self._cjSendStartedAt) : 0;
+                            var canRetryZero = (st === 0) && !self._cjIsManifest && elapsed >= 500;
+                            var canRetryHttp = isTransientRetryStatus(st);
+                            if ((canRetryZero || canRetryHttp) && self._cjRetryCount < 1) {
                                 var ra = null;
                                 if (st === 429 && typeof self.getResponseHeader === "function") {
                                     try { ra = self.getResponseHeader("retry-after"); } catch (eHdr) {}
@@ -1162,8 +1376,9 @@ enum CineJoyWebScripts {
 
             xhrProto.send = function(body) {
                 this._cjBody = (arguments.length > 0) ? body : null;
+                this._cjSendStartedAt = Date.now();
                 if (this._cjMediaActive && !this.timeout) {
-                    try { this.timeout = 15000; } catch (eTo) {}
+                    try { this.timeout = this._cjIsManifest ? 6000 : 12000; } catch (eTo) {}
                 }
                 if (this._cjMediaActive) {
                     var self = this;
@@ -1353,7 +1568,7 @@ enum CineJoyWebScripts {
             "button, a, input, textarea, select { touch-action: manipulation; }" +
             "input, textarea, select { font-size: 16px !important; }" +
             ".login-backdrop { overflow-y: auto !important; -webkit-overflow-scrolling: touch !important; align-items: flex-start !important; padding-top: max(20px, env(safe-area-inset-top, 20px)) !important; }" +
-            "html." + WATCH_CLASS + " .player-root { position: fixed !important; inset: 0 !important; width: 100dvw !important; height: 100dvh !important; max-width: 100dvw !important; max-height: 100dvh !important; overflow: hidden !important; }" +
+            "html." + WATCH_CLASS + " .player-root { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; max-width: 100vw !important; max-height: 100vh !important; max-width: 100dvw !important; max-height: 100dvh !important; overflow: hidden !important; }" +
             ".player-root video { width: 100% !important; height: 100% !important; transform: none !important; }" +
             ".player-root video.object-cover { object-fit: cover !important; }" +
             ".player-root video.object-fill { object-fit: fill !important; }" +
@@ -2261,20 +2476,23 @@ enum CineJoyWebScripts {
         if (node === vid || (vid && node.contains(vid))) {
             return true;
         }
-        if (node.classList && (node.classList.contains("lp-subtitle") || node.classList.contains("animate-spin") || node.classList.contains("settings-popover"))) {
+        if (node.classList && (node.classList.contains("lp-subtitle") || node.classList.contains("animate-spin") || node.classList.contains("settings-popover") || node.classList.contains("server-panel"))) {
+            return true;
+        }
+        if (node.id === "cinejoy-update-card" || (node.closest && node.closest("#cinejoy-update-card"))) {
             return true;
         }
         if (node.getAttribute && (node.getAttribute("role") === "dialog" || node.getAttribute("aria-modal") === "true")) {
             return true;
         }
-        if (node.querySelector && node.querySelector('.lp-subtitle, .animate-spin, [role="dialog"], [aria-modal="true"], .settings-popover')) {
+        if (node.querySelector && node.querySelector('.lp-subtitle, .animate-spin, [role="dialog"], [aria-modal="true"], .settings-popover, .server-panel, #cinejoy-update-card')) {
             return true;
         }
         return false;
     }
 
     function hasActiveDialog() {
-        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel, .settings-popover');
+        var nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], .menu-panel, .settings-popover, .server-panel');
         for (var i = 0; i < nodes.length; i++) {
             var style = window.getComputedStyle(nodes[i]);
             if (style && style.display !== "none" && style.visibility !== "hidden") {
@@ -2443,11 +2661,50 @@ enum CineJoyWebScripts {
         }
     }
 
+    var contentReadyRafId = null;
+
+    function emitContentReadyOnce() {
+        if (contentReadySent) {
+            return;
+        }
+        var readyNodes = document.querySelectorAll('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"], button');
+        if (readyNodes.length >= 4) {
+            contentReadySent = true;
+            if (window.__cinejoyNotifyContentReady) {
+                window.__cinejoyNotifyContentReady();
+            }
+            postBridgeMessage({ type: "contentReady" });
+        }
+    }
+
+    function scheduleContentReadyCheck() {
+        if (contentReadySent || contentReadyRafId) {
+            return;
+        }
+        var run = function() {
+            contentReadyRafId = null;
+            emitContentReadyOnce();
+            if (contentReadySent) {
+                syncBodyObserver(isWatchRoute());
+            }
+        };
+        if (typeof requestAnimationFrame === "function") {
+            contentReadyRafId = requestAnimationFrame(run);
+        } else {
+            contentReadyRafId = setTimeout(run, 16);
+        }
+    }
+
     function syncBodyObserver(onWatch) {
         var needsSettingsCard = isSettingsRoute() && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
         var shouldObserve = !contentReadySent || needsSettingsCard || (onWatch && !boundVid);
         if (shouldObserve && !bodyMo && typeof MutationObserver !== "undefined" && document.body) {
-            bodyMo = new MutationObserver(scheduleDebouncedRefresh);
+            bodyMo = new MutationObserver(function() {
+                if (!contentReadySent) {
+                    scheduleContentReadyCheck();
+                }
+                scheduleDebouncedRefresh();
+            });
             bodyMo.observe(document.body, { childList: true, subtree: true });
         } else if (!shouldObserve && bodyMo) {
             bodyMo.disconnect();
@@ -2492,13 +2749,7 @@ enum CineJoyWebScripts {
             document.documentElement.classList.remove(WATCH_CLASS);
             document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
         }
-        if (!contentReadySent) {
-            var readyNodes = document.querySelectorAll('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"], button');
-            if (readyNodes.length >= 4) {
-                contentReadySent = true;
-                postBridgeMessage({ type: "contentReady" });
-            }
-        }
+        emitContentReadyOnce();
         syncBodyObserver(onWatch);
     }
 
