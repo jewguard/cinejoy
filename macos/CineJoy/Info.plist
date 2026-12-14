@@ -28,7 +28,5 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>CineJoyExpectedTeamID</key>
-    <string>$(CINEJOY_EXPECTED_TEAM_ID)</string>
 </dict>
 </plist>

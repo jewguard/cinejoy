@@ -180,14 +180,13 @@ int main() {
                 !resolvedTarget.empty(),
             "existing regular exe target accepted with canonical path"
         );
-        expect(
-            !cinejoy::win_updater::verifyAuthenticodeSignature(stagedExe, "CineJoy Publisher", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            "unsigned exe fails pinned Authenticode verification"
-        );
-        expect(
-            !cinejoy::win_updater::verifyAuthenticodeSignature(stagedExe, "", ""),
-            "unsigned exe fails Authenticode verification even with empty expectations"
-        );
+        {
+            std::string stagedSha;
+            expect(
+                cinejoy::win_updater::computeFileSha256Hex(stagedExe.wstring(), stagedSha) && stagedSha.size() == 64,
+                "unsigned staged exe still hashes for checksum verification"
+            );
+        }
         expect(
             !cinejoy::win_updater::validateApplyUpdatePaths(stagedExe, missingTarget, updatesDir),
             "non-existent target rejected"

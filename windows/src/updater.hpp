@@ -5,9 +5,6 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shlobj.h>
-#include <wincrypt.h>
-#include <wintrust.h>
-#include <softpub.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -18,13 +15,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-#ifndef CINEJOY_EXPECTED_PUBLISHER_CN
-#define CINEJOY_EXPECTED_PUBLISHER_CN ""
-#endif
-#ifndef CINEJOY_EXPECTED_CERT_THUMBPRINT
-#define CINEJOY_EXPECTED_CERT_THUMBPRINT ""
-#endif
 
 namespace cinejoy::win_updater {
 
@@ -348,176 +338,7 @@ inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexO
     return ok;
 }
 
-inline bool computeBufferSha256Hex(const BYTE* data, DWORD dataLen, std::string& hexOut) {
-    hexOut.clear();
-    if (data == nullptr || dataLen == 0) {
-        return false;
-    }
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
-        return false;
-    }
-    DWORD objLen = 0;
-    DWORD cb = 0;
-    DWORD hashLen = 0;
-    if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objLen), sizeof(objLen), &cb, 0) != 0 ||
-        BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cb, 0) != 0 ||
-        hashLen != 32) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-    std::vector<BYTE> hashObj(objLen);
-    std::vector<BYTE> hashBytes(hashLen);
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-    if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), objLen, nullptr, 0, 0) != 0) {
-        BCryptCloseAlgorithmProvider(hAlg, 0);
-        return false;
-    }
-    bool ok = BCryptHashData(hHash, const_cast<PUCHAR>(data), dataLen, 0) == 0 &&
-              BCryptFinishHash(hHash, hashBytes.data(), hashLen, 0) == 0;
-    if (ok) {
-        static constexpr char kHex[] = "0123456789abcdef";
-        hexOut.reserve(64);
-        for (BYTE b : hashBytes) {
-            hexOut.push_back(kHex[(b >> 4) & 0x0F]);
-            hexOut.push_back(kHex[b & 0x0F]);
-        }
-    }
-    BCryptDestroyHash(hHash);
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    return ok;
-}
 
-inline std::string normalizeCertThumbprintHex(const std::string& raw) {
-    std::string out;
-    out.reserve(64);
-    for (unsigned char c : raw) {
-        if (c == ':' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-            continue;
-        }
-        if (c >= '0' && c <= '9') {
-            out.push_back(static_cast<char>(c));
-        } else if (c >= 'a' && c <= 'f') {
-            out.push_back(static_cast<char>(c));
-        } else if (c >= 'A' && c <= 'F') {
-            out.push_back(static_cast<char>(c - 'A' + 'a'));
-        } else {
-            return {};
-        }
-    }
-    return out.size() == 64 ? out : std::string{};
-}
-
-inline bool verifyAuthenticodeSignature(
-    const std::wstring& exePath,
-    const std::string& expectedPublisherCnOverride = std::string(CINEJOY_EXPECTED_PUBLISHER_CN),
-    const std::string& expectedThumbprintOverride = std::string(CINEJOY_EXPECTED_CERT_THUMBPRINT)
-) {
-    if (exePath.empty() || !isRegularFileNoReparse(std::filesystem::path(exePath))) {
-        return false;
-    }
-    const std::string expCn = updater::trimWhitespace(expectedPublisherCnOverride);
-    const std::string expThumbRaw = updater::trimWhitespace(expectedThumbprintOverride);
-    const std::string expThumb = expThumbRaw.empty() ? std::string{} : normalizeCertThumbprintHex(expThumbRaw);
-    if (!expThumbRaw.empty() && expThumb.empty()) {
-        return false;
-    }
-    if (expCn.empty() && expThumb.empty()) {
-        return false;
-    }
-
-    WINTRUST_FILE_INFO fileInfo{};
-    fileInfo.cbStruct = sizeof(fileInfo);
-    fileInfo.pcwszFilePath = exePath.c_str();
-
-    WINTRUST_DATA winTrustData{};
-    winTrustData.cbStruct = sizeof(winTrustData);
-    winTrustData.dwUIChoice = WTD_UI_NONE;
-    winTrustData.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
-    winTrustData.dwUnionChoice = WTD_CHOICE_FILE;
-    winTrustData.pFile = &fileInfo;
-    winTrustData.dwStateAction = WTD_STATEACTION_VERIFY;
-    winTrustData.dwProvFlags = WTD_SAFER_FLAG;
-
-    GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    LONG trustStatus = WinVerifyTrust(nullptr, &policyGuid, &winTrustData);
-
-    winTrustData.dwStateAction = WTD_STATEACTION_CLOSE;
-    WinVerifyTrust(nullptr, &policyGuid, &winTrustData);
-
-    if (trustStatus != ERROR_SUCCESS) {
-        return false;
-    }
-
-    DWORD dwEncoding = 0;
-    DWORD dwContentType = 0;
-    DWORD dwFormatType = 0;
-    HCERTSTORE hStore = nullptr;
-    HCRYPTMSG hMsg = nullptr;
-    if (!CryptQueryObject(
-            CERT_QUERY_OBJECT_FILE,
-            exePath.c_str(),
-            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
-            CERT_QUERY_FORMAT_FLAG_BINARY,
-            0,
-            &dwEncoding,
-            &dwContentType,
-            &dwFormatType,
-            &hStore,
-            &hMsg,
-            nullptr) ||
-        hStore == nullptr ||
-        hMsg == nullptr) {
-        if (hStore != nullptr) CertCloseStore(hStore, 0);
-        if (hMsg != nullptr) CryptMsgClose(hMsg);
-        return false;
-    }
-
-    bool matched = false;
-    DWORD dwSignerInfo = 0;
-    if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, nullptr, &dwSignerInfo) && dwSignerInfo > 0) {
-        std::vector<BYTE> signerBuf(dwSignerInfo);
-        if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, signerBuf.data(), &dwSignerInfo)) {
-            auto* pSignerInfo = reinterpret_cast<PCMSG_SIGNER_INFO>(signerBuf.data());
-            CERT_INFO certLookup{};
-            certLookup.Issuer = pSignerInfo->Issuer;
-            certLookup.SerialNumber = pSignerInfo->SerialNumber;
-            PCCERT_CONTEXT pCertContext = CertFindCertificateInStore(
-                hStore,
-                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-                0,
-                CERT_FIND_SUBJECT_CERT,
-                &certLookup,
-                nullptr
-            );
-            if (pCertContext != nullptr) {
-                wchar_t cnBuf[512] = {};
-                DWORD cnCount = CertGetNameStringW(
-                    pCertContext,
-                    CERT_NAME_ATTR_TYPE,
-                    0,
-                    const_cast<void*>(static_cast<const void*>(szOID_COMMON_NAME)),
-                    cnBuf,
-                    static_cast<DWORD>(std::size(cnBuf))
-                );
-                std::string actualCn = (cnCount > 1)
-                    ? updater::trimWhitespace(wideToUtf8(std::wstring(cnBuf, cnCount - 1)))
-                    : std::string{};
-                std::string actualThumb;
-                if (computeBufferSha256Hex(pCertContext->pbCertEncoded, pCertContext->cbCertEncoded, actualThumb)) {
-                    bool cnOk = expCn.empty() || (!actualCn.empty() && actualCn == expCn);
-                    bool thumbOk = expThumb.empty() || updater::constantTimeEquals(actualThumb, expThumb);
-                    matched = cnOk && thumbOk;
-                }
-                CertFreeCertificateContext(pCertContext);
-            }
-        }
-    }
-
-    CertCloseStore(hStore, 0);
-    CryptMsgClose(hMsg);
-    return matched;
-}
 
 inline std::optional<uint64_t> parseUnsignedDecimalWide(const wchar_t* s) {
     if (!s || *s == L'\0') {
@@ -1262,8 +1083,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
     std::string existingSha;
     bool alreadyVerified = isRegularFileNoReparse(destPath) &&
         computeFileSha256Hex(destPath.wstring(), existingSha) &&
-        updater::constantTimeEquals(existingSha, expectedSha) &&
-        verifyAuthenticodeSignature(destPath.wstring());
+        updater::constantTimeEquals(existingSha, expectedSha);
 
     if (!alreadyVerified) {
         if (onDownloading) {
@@ -1306,21 +1126,6 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
                 updater::UpdateCheckStatus::Error,
                 std::nullopt,
                 "Update checksum verification failed.",
-                source,
-                cleanVersion,
-                currentEpochMs()
-            };
-        }
-        if (!verifyAuthenticodeSignature(tempPath.wstring())) {
-            if (!isReparsePoint(tempPath)) {
-                std::error_code rmEc;
-                std::filesystem::remove(tempPath, rmEc);
-            }
-            if (cancelCtx) cancelCtx->clearSessionEtag();
-            return UpdateCheckOutcome{
-                updater::UpdateCheckStatus::Error,
-                std::nullopt,
-                "Update signature verification failed.",
                 source,
                 cleanVersion,
                 currentEpochMs()
@@ -1453,8 +1258,7 @@ inline bool launchStagedUpdater(
         return false;
     }
     std::string liveSha;
-    if (!computeFileSha256Hex(stagedExePath, liveSha) || !updater::constantTimeEquals(liveSha, expectedSha256) ||
-        !verifyAuthenticodeSignature(stagedExePath)) {
+    if (!computeFileSha256Hex(stagedExePath, liveSha) || !updater::constantTimeEquals(liveSha, expectedSha256)) {
         return false;
     }
     DWORD pid = GetCurrentProcessId();
@@ -1565,7 +1369,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     std::error_code ec;
     uintmax_t selfSize = std::filesystem::file_size(src, ec);
     std::string selfSha;
-    if (ec || selfSize == 0 || !computeFileSha256Hex(selfPath, selfSha) || !verifyAuthenticodeSignature(selfPath)) {
+    if (ec || selfSize == 0 || !computeFileSha256Hex(selfPath, selfSha)) {
         return 1;
     }
 
@@ -1630,8 +1434,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     ec.clear();
     uintmax_t copiedSize = std::filesystem::file_size(newPathObj, ec);
     if (ec || !isRegularFileNoReparse(newPathObj) || copiedSize != selfSize ||
-        !computeFileSha256Hex(targetNew, copiedSha) || !updater::constantTimeEquals(copiedSha, selfSha) ||
-        !verifyAuthenticodeSignature(targetNew)) {
+        !computeFileSha256Hex(targetNew, copiedSha) || !updater::constantTimeEquals(copiedSha, selfSha)) {
         DeleteFileW(targetNew.c_str());
         return 2;
     }

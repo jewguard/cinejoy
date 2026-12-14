@@ -2,7 +2,6 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
-import Security
 
 enum MacUpdateSource: String {
     case github = "github"
@@ -511,10 +510,7 @@ private final class UpdaterSessionCoordinator: NSObject, URLSessionDataDelegate,
 
 final class GitHubUpdater {
     typealias ProcessLauncher = (URL, [String]) throws -> Void
-    typealias CodesignVerifier = (URL) -> Bool
     typealias MockTransport = (URLRequest) -> MacFetchResult?
-
-    private static let adhocSignatureFlag: UInt32 = 0x2
 
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!
     static let latestGiteaReleaseAPIURL = URL(string: "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest")!
@@ -540,7 +536,6 @@ final class GitHubUpdater {
     private let updatesRootOverride: URL?
     private let targetBundleOverride: URL?
     private let processLauncher: ProcessLauncher
-    private let codesignVerifier: CodesignVerifier
     private let mockTransport: MockTransport?
     private let sessionCoordinator = UpdaterSessionCoordinator()
     private let checkLock = NSLock()
@@ -627,15 +622,11 @@ final class GitHubUpdater {
         updatesRootOverride: URL? = nil,
         targetBundleOverride: URL? = nil,
         processLauncher: ProcessLauncher? = nil,
-        codesignVerifier: CodesignVerifier? = nil,
         mockTransport: MockTransport? = nil
     ) {
         self.currentVersion = currentVersion
         self.updatesRootOverride = updatesRootOverride
         self.targetBundleOverride = targetBundleOverride
-        self.codesignVerifier = codesignVerifier ?? { bundleURL in
-            Self.verifyCodesignStrict(bundleURL)
-        }
         self.mockTransport = mockTransport
         self.processLauncher = processLauncher ?? { exeURL, args in
             let proc = Process()
@@ -763,84 +754,6 @@ final class GitHubUpdater {
             return false
         }
         return bundleId == expectedBundleIdentifier
-    }
-
-    static func isValidTeamIdentifier(_ raw: String?) -> Bool {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              trimmed.count == 10 else {
-            return false
-        }
-        return trimmed.unicodeScalars.allSatisfy { scalar in
-            (scalar.value >= 0x30 && scalar.value <= 0x39) ||
-                (scalar.value >= 0x41 && scalar.value <= 0x5A)
-        }
-    }
-
-    static func expectedTeamIdentifier(from infoDictionary: [String: Any]? = Bundle.main.infoDictionary) -> String? {
-        guard let raw = infoDictionary?["CineJoyExpectedTeamID"] as? String else {
-            return nil
-        }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isValidTeamIdentifier(trimmed) else {
-            return nil
-        }
-        return trimmed
-    }
-
-    static func buildCodesignRequirementString(expectedTeamID: String?) -> String? {
-        guard let raw = expectedTeamID?.trimmingCharacters(in: .whitespacesAndNewlines),
-              isValidTeamIdentifier(raw) else {
-            return nil
-        }
-        return "anchor apple generic and identifier \"\(expectedBundleIdentifier)\" and certificate leaf[subject.OU] = \"\(raw)\""
-    }
-
-    static func verifyCodesignStrict(_ bundleURL: URL, expectedTeamIDOverride: String? = nil) -> Bool {
-        guard !isSymbolicLink(at: bundleURL),
-              let expectedTeam = expectedTeamIDOverride ?? expectedTeamIdentifier(),
-              let reqString = buildCodesignRequirementString(expectedTeamID: expectedTeam) else {
-            return false
-        }
-        var staticCode: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(bundleURL as CFURL, SecCSFlags(), &staticCode) == errSecSuccess,
-              let code = staticCode else {
-            return false
-        }
-        var requirement: SecRequirement?
-        guard SecRequirementCreateWithString(reqString as CFString, SecCSFlags(), &requirement) == errSecSuccess,
-              let req = requirement else {
-            return false
-        }
-        let validateFlags = SecCSFlags(
-            rawValue: UInt32(kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures)
-        )
-        var cfError: Unmanaged<CFError>?
-        let status = SecStaticCodeCheckValidityWithErrors(code, validateFlags, req, &cfError)
-        _ = cfError?.takeRetainedValue()
-        guard status == errSecSuccess else {
-            return false
-        }
-        var signingInfo: CFDictionary?
-        let infoFlags = SecCSFlags(rawValue: UInt32(kSecCSSigningInformation))
-        guard SecCodeCopySigningInformation(code, infoFlags, &signingInfo) == errSecSuccess,
-              let info = signingInfo as? [String: Any] else {
-            return false
-        }
-        if let flagsValue = info[kSecCodeInfoFlags as String] as? UInt32,
-           (flagsValue & adhocSignatureFlag) != 0 {
-            return false
-        }
-        if let flagsNum = info[kSecCodeInfoFlags as String] as? NSNumber,
-           (flagsNum.uint32Value & adhocSignatureFlag) != 0 {
-            return false
-        }
-        guard let identifier = info[kSecCodeInfoIdentifier as String] as? String,
-              identifier == expectedBundleIdentifier,
-              let teamID = info[kSecCodeInfoTeamIdentifier as String] as? String,
-              teamID == expectedTeam else {
-            return false
-        }
-        return true
     }
 
     static func validateApplyUpdatePaths(sourceURL: URL, targetURL: URL, updatesRootURL: URL) -> Bool {
@@ -1264,8 +1177,7 @@ final class GitHubUpdater {
         checkLock.unlock()
 
         guard let liveBinarySha = Self.sha256Hex(fileURL: stagedBinary),
-              Self.constantTimeEquals(liveBinarySha, expectedBinarySha),
-              codesignVerifier(stagedApp) else {
+              Self.constantTimeEquals(liveBinarySha, expectedBinarySha) else {
             checkLock.lock()
             hasLaunchedUpdater = false
             checkLock.unlock()
@@ -1559,7 +1471,6 @@ final class GitHubUpdater {
                !Self.isSymbolicLink(at: stagedBinary),
                Self.isPathStrictlyInside(stagedApp, rootURL: root),
                Self.validateBundleInfoPlist(stagedApp),
-               codesignVerifier(stagedApp),
                let liveSha = Self.sha256Hex(fileURL: stagedBinary),
                Self.constantTimeEquals(liveSha, expectedSha) {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
@@ -1866,7 +1777,6 @@ final class GitHubUpdater {
               !Self.isSymbolicLink(at: tempApp),
               !Self.isSymbolicLink(at: tempBinary),
               Self.validateBundleInfoPlist(tempApp),
-              codesignVerifier(tempApp),
               fm.isExecutableFile(atPath: tempBinary.path) else {
             try? fm.removeItem(at: tempExtractDir)
             clearSessionEtag()
@@ -2090,8 +2000,7 @@ final class GitHubUpdater {
 
         let targetURL = URL(fileURLWithPath: rawTarget).standardizedFileURL
         let sourceURL = Bundle.main.bundleURL.standardizedFileURL
-        guard validateApplyUpdatePaths(sourceURL: sourceURL, targetURL: targetURL, updatesRootURL: updatesRoot),
-              verifyCodesignStrict(sourceURL) else {
+        guard validateApplyUpdatePaths(sourceURL: sourceURL, targetURL: targetURL, updatesRootURL: updatesRoot) else {
             return 1
         }
 
@@ -2133,8 +2042,7 @@ final class GitHubUpdater {
             try? fm.removeItem(at: stagingURL)
             try fm.copyItem(at: sourceURL, to: stagingURL)
             guard !isSymbolicLink(at: stagingURL),
-                  validateBundleInfoPlist(stagingURL),
-                  verifyCodesignStrict(stagingURL) else {
+                  validateBundleInfoPlist(stagingURL) else {
                 try? fm.removeItem(at: stagingURL)
                 return 2
             }

@@ -202,16 +202,7 @@ enum MacTestRunner {
 
         assertTrue(!GitHubUpdater.isTargetBundleWritable(URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/CineJoy.app")), "AppTranslocation rejected")
 
-        assertTrue(GitHubUpdater.isValidTeamIdentifier("ABCDE12345"), "valid Apple Team ID accepted")
-        assertTrue(!GitHubUpdater.isValidTeamIdentifier("abcde12345"), "lowercase Team ID rejected")
-        assertTrue(!GitHubUpdater.isValidTeamIdentifier(""), "empty Team ID rejected")
-        assertEqual(GitHubUpdater.expectedTeamIdentifier(from: ["CineJoyExpectedTeamID": "  TEAM123456 \n"]) ?? "", "TEAM123456", "team ID extracted from plist dict")
-        assertTrue(GitHubUpdater.expectedTeamIdentifier(from: ["CineJoyExpectedTeamID": ""]) == nil, "blank team ID fails closed")
-        assertTrue(GitHubUpdater.buildCodesignRequirementString(expectedTeamID: nil) == nil, "requirement fails closed without Team ID")
-        assertTrue((GitHubUpdater.buildCodesignRequirementString(expectedTeamID: "TEAM123456") ?? "").contains("subject.OU"), "requirement pins Team ID OU")
-        assertTrue(!GitHubUpdater.verifyCodesignStrict(stagedApp, expectedTeamIDOverride: "TEAM123456"), "unsigned app bundle rejected even with Team ID")
-        assertTrue(!GitHubUpdater.verifyCodesignStrict(stagedApp, expectedTeamIDOverride: nil), "missing Team ID fails closed")
-
+        assertTrue(GitHubUpdater.validateBundleInfoPlist(stagedApp), "unsigned app bundle with matching identifier stays acceptable")
         var launchCount = 0
         var shouldThrowOnLaunch = true
         let stagedBin = stagedApp.appendingPathComponent("Contents/MacOS/CineJoy")
@@ -445,7 +436,6 @@ enum MacTestRunner {
                 currentVersion: "1.0.7",
                 updatesRootOverride: caseRoot,
                 targetBundleOverride: targetApp,
-                codesignVerifier: { _ in true },
                 mockTransport: { req in
                     let abs = req.url?.absoluteString ?? ""
                     if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
@@ -481,7 +471,6 @@ enum MacTestRunner {
             currentVersion: "1.0.7",
             updatesRootOverride: emptyJsonRoot,
             targetBundleOverride: targetApp,
-            codesignVerifier: { _ in true },
             mockTransport: { req in
                 let abs = req.url?.absoluteString ?? ""
                 if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
@@ -507,7 +496,6 @@ enum MacTestRunner {
             currentVersion: "1.0.7",
             updatesRootOverride: updatesRoot.appendingPathComponent("case-offline", isDirectory: true),
             targetBundleOverride: targetApp,
-            codesignVerifier: { _ in true },
             mockTransport: { _ in nil }
         )
         let offlineRes = runMacCheck(offlineUpdater)
@@ -519,7 +507,6 @@ enum MacTestRunner {
             currentVersion: "1.0.7",
             updatesRootOverride: updatesRoot.appendingPathComponent("case-bad-sha", isDirectory: true),
             targetBundleOverride: targetApp,
-            codesignVerifier: { _ in true },
             mockTransport: { req in
                 let abs = req.url?.absoluteString ?? ""
                 if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
@@ -549,7 +536,6 @@ enum MacTestRunner {
             currentVersion: "1.0.7",
             updatesRootOverride: updatesRoot.appendingPathComponent("case-downgrade", isDirectory: true),
             targetBundleOverride: targetApp,
-            codesignVerifier: { _ in true },
             mockTransport: { req in
                 let abs = req.url?.absoluteString ?? ""
                 if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {

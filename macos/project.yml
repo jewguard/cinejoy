@@ -29,7 +29,6 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         ENABLE_HARDENED_RUNTIME: "NO"
         COMBINE_HIDPI_IMAGES: "YES"
-        CINEJOY_EXPECTED_TEAM_ID: ""
       configs:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
