@@ -228,6 +228,9 @@ jobs:
       - name: Install XcodeGen
         run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
+      - name: Report signing mode
+        run: echo "::warning::macOS builds are unsigned; release assets are trusted via HTTPS hosts and SHA256SUMS.txt."
+
       - name: Generate macOS Xcode project
         run: xcodegen generate --spec macos/project.yml --project macos
 
@@ -262,7 +265,11 @@ jobs:
           BIN_PATH="${APP_PATH}/Contents/MacOS/CineJoy"
           test -x "${BIN_PATH}"
           test "$(lipo -archs "${BIN_PATH}")" = "arm64"
-          codesign --verify --deep --strict "${APP_PATH}"
+          if codesign --verify --deep --strict "${APP_PATH}" >/dev/null 2>&1; then
+            echo "macOS app signature verified."
+          else
+            echo "::warning::macOS app is unsigned; publishing unsigned build verified by SHA256SUMS.txt."
+          fi
           test -s "${APP_PATH}/Contents/Resources/AppIcon.icns"
           test -s "${APP_PATH}/Contents/Resources/Assets.car"
           mkdir -p "${RUNNER_TEMP}/dist"
@@ -307,6 +314,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+
+      - name: Report signing mode
+        shell: pwsh
+        run: Write-Host "::warning::Windows builds are unsigned; release assets are trusted via HTTPS hosts and SHA256SUMS.txt."
 
       - name: Install Microsoft.Web.WebView2 NuGet package
         shell: pwsh
