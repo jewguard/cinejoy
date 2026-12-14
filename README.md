@@ -169,7 +169,7 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 
 ## Community
 
-This is an unofficial open-source project. Support and updates are shared in the [Discord server](https://discord.gg/3yvFVcJMVF) and on [GitHub Releases](https://github.com/jewguard/cinejoy/releases).
+This is an unofficial open-source project. Support and updates are shared in the [Discord server](https://discord.gg/3yvFVcJMVF) and on [GitHub Releases](https://github.com/jewguard/cinejoy/releases). An AI support agent is available on Discord for install help, update questions, and troubleshooting.
 
 ## License
 
