@@ -423,7 +423,9 @@ enum MacTestRunner {
         func runMacCheck(_ updater: GitHubUpdater, manual: Bool = true) -> MacUpdateCheckResult {
             var got: MacUpdateCheckResult?
             updater.checkForUpdateDetailed(manual: manual) { res in
-                got = res
+                if res.status != .downloading {
+                    got = res
+                }
             }
             let deadline = Date().addingTimeInterval(5.0)
             while got == nil && Date() < deadline {
