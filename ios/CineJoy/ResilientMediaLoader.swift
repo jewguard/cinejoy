@@ -31,14 +31,16 @@ private final class SharedSessionRouter: NSObject, URLSessionDataDelegate {
 
     private func loader(for taskIdentifier: Int, removeIfCompleted: Bool = false) -> ResilientMediaLoader? {
         lock.lock()
-        defer { lock.unlock() }
         guard let box = tasks[taskIdentifier] else {
+            lock.unlock()
             return nil
         }
-        if removeIfCompleted || box.value == nil {
+        let resolved = box.value
+        if removeIfCompleted || resolved == nil {
             tasks.removeValue(forKey: taskIdentifier)
         }
-        return box.value
+        lock.unlock()
+        return resolved
     }
 
     func urlSession(
@@ -233,31 +235,35 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     deinit {
-        invalidate()
+        performInvalidationCleanup()
     }
 
     func invalidate() {
         workQueue.async { [weak self] in
-            guard let self = self, !self.isInvalidated else { return }
-            self.isInvalidated = true
-            for entry in self.pendingRetries.values {
-                entry.workItem.cancel()
-                if !entry.loadingRequest.isFinished {
-                    entry.loadingRequest.finishLoading(with: URLError(.cancelled))
-                }
-            }
-            self.pendingRetries.removeAll()
-            let taskIds = Array(self.activeLoads.keys)
-            for state in self.activeLoads.values {
-                state.task?.cancel()
-                if !state.loadingRequest.isFinished {
-                    state.loadingRequest.finishLoading(with: URLError(.cancelled))
-                }
-            }
-            self.activeLoads.removeAll()
-            self.loadByRequest.removeAll()
-            self.sessionRouter.unregister(taskIdentifiers: taskIds)
+            self?.performInvalidationCleanup()
         }
+    }
+
+    private func performInvalidationCleanup() {
+        guard !isInvalidated else { return }
+        isInvalidated = true
+        for entry in pendingRetries.values {
+            entry.workItem.cancel()
+            if !entry.loadingRequest.isFinished {
+                entry.loadingRequest.finishLoading(with: URLError(.cancelled))
+            }
+        }
+        pendingRetries.removeAll()
+        let taskIds = Array(activeLoads.keys)
+        for state in activeLoads.values {
+            state.task?.cancel()
+            if !state.loadingRequest.isFinished {
+                state.loadingRequest.finishLoading(with: URLError(.cancelled))
+            }
+        }
+        activeLoads.removeAll()
+        loadByRequest.removeAll()
+        sessionRouter.unregister(taskIdentifiers: taskIds)
     }
 
     func resourceLoader(
