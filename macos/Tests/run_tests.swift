@@ -131,7 +131,20 @@ enum MacTestRunner {
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "http://cdn.example/frame"), isMainFrame: false), "http subframe rejected")
 
         let contentRules = AdBlockerRules.buildContentRuleListJSON() ?? ""
-        assertTrue(contentRules.contains("a\\.wing\\.st") && contentRules.contains("ignore-previous-rules"), "content rule list built with tracker block and service exemptions")
+        let ruleObjects = (try? JSONSerialization.jsonObject(with: Data(contentRules.utf8))) as? [[String: Any]] ?? []
+        let blocksTracker = ruleObjects.contains { rule in
+            let trigger = rule["trigger"] as? [String: Any]
+            let action = rule["action"] as? [String: Any]
+            return (trigger?["url-filter"] as? String)?.contains(NSRegularExpression.escapedPattern(for: "a.wing.st")) == true &&
+                (action?["type"] as? String) == "block"
+        }
+        let exemptsServices = ruleObjects.contains { rule in
+            let trigger = rule["trigger"] as? [String: Any]
+            let action = rule["action"] as? [String: Any]
+            return (trigger?["url-filter"] as? String)?.contains(NSRegularExpression.escapedPattern(for: "api2.wing.st")) == true &&
+                (action?["type"] as? String) == "ignore-previous-rules"
+        }
+        assertTrue(blocksTracker && exemptsServices, "content rule list built with tracker block and service exemptions")
 
         assertTrue(GitHubUpdater.isNewerVersion(tag: "v1.0.4", currentVersion: "1.0.3"), "v1.0.4 > 1.0.3")
         assertTrue(GitHubUpdater.isNewerVersion(tag: "  v1.0.4\n", currentVersion: "1.0.3"), "trimmed v1.0.4 > 1.0.3")

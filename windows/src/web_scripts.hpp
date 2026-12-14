@@ -2845,8 +2845,8 @@ LR"CJJS28(            document.documentElement.classList.remove("cinejoy-watch-a
         attachDomHooks();
     }
 })();
-)CJJS28"
-}};
+)CJJS28",
+};
 
 inline std::wstring buildDocumentStartScript() {
     std::wstring script;
