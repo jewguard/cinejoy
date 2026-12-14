@@ -476,6 +476,15 @@ jobs:
               lines.extend(f"- {item}" for item in removed)
               lines.append("")
 
+          footer_path = ".github/RELEASE_NOTES.md"
+          try:
+              with open(footer_path, "r", encoding="utf-8") as f_footer:
+                  footer = f_footer.read().strip()
+              if footer:
+                  lines.extend([footer, ""])
+          except FileNotFoundError:
+              pass
+
           with open("release-notes.md", "w", encoding="utf-8") as fh:
               fh.write("\n".join(lines).strip() + "\n")
           PY
