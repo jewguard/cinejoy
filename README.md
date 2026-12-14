@@ -11,7 +11,6 @@
 [![Latest release](https://img.shields.io/github/v/release/jewguard/cinejoy?style=for-the-badge&label=latest&color=e50914)](https://github.com/jewguard/cinejoy/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jewguard/cinejoy/total?style=for-the-badge&color=1f1f1f)](https://github.com/jewguard/cinejoy/releases)
 [![Stars](https://img.shields.io/github/stars/jewguard/cinejoy?style=for-the-badge)](https://github.com/jewguard/cinejoy/stargazers)
-[![Website](https://img.shields.io/badge/cinejoy.pk-open-1f1f1f?style=for-the-badge)](https://cinejoy.pk)
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3yvFVcJMVF)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1f1f1f?style=for-the-badge)](LICENSE)
 
