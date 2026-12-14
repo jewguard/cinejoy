@@ -183,6 +183,8 @@ This client is a native WebView wrapper around a public website. It does not hos
 
 All trademarks, product names, and logos belong to their respective owners. Any copyright or DMCA inquiries should be directed to the third-party providers hosting the underlying content.
 
+Users are responsible for complying with the laws in their country and the terms of any website they access through this app.
+
 <div align="center">
 <br>
 <sub>All releases and checksums are published on <a href="https://github.com/jewguard/cinejoy/releases">GitHub Releases</a>.</sub>
