@@ -1082,11 +1082,10 @@ enum DesktopWebScripts {
                     try {
                         fetchPromise = origFetch(callArgs.input, callArgs.init);
                     } catch (syncErr) {
-                        var syncTimedOut = handle.timedOut;
                         var syncCallerAborted = handle.callerAborted;
                         handle.settled = true;
                         handle.clear();
-                        if (syncTimedOut || syncCallerAborted || (signal && signal.aborted)) {
+                        if (handle.timedOut || syncCallerAborted || (signal && signal.aborted)) {
                             return Promise.reject(createAbortError());
                         }
                         return Promise.reject(syncErr);

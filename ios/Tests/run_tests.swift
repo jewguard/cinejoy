@@ -280,7 +280,7 @@ enum IOSTestRunner {
         assertTrue(iosDocStart.contains("https://recaps.wing.st"), "iOS recaps preconnect present")
         assertTrue(iosDocStart.contains("https://subs2.wing.st/sub/"), "iOS subs2 subtitle retry present")
         assertTrue(iosDocStart.contains(".login-panel"), "iOS .login-panel notice mount present")
-        assertTrue(iosDocStart.contains("webkitCurrentPlaybackTargetIsWireless"), "iOS AirPlay release guard present")
+        assertTrue(iosDocEnd.contains("webkitCurrentPlaybackTargetIsWireless"), "iOS AirPlay release guard present")
         assertTrue(iosDocEnd.contains("preferStorage"), "iOS storage zoom precedence present")
         assertTrue(iosDocStart.contains("Storage.prototype.setItem"), "iOS same-tab setItem hook in page world")
         assertTrue(iosDocStart.contains("__cj_route_changed"), "iOS route event dispatched from page world")
