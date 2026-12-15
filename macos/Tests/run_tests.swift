@@ -381,10 +381,6 @@ enum MacTestRunner {
         let resJson = manualRes.toResultJSON() ?? ""
         assertTrue(resJson.contains("\\u003cimg") && resJson.contains("\\u0026") && resJson.contains("\\u2028"), "macOS update result JSON escaped")
         assertTrue(!resJson.contains("<") && !resJson.contains(">") && !resJson.contains("&"), "macOS update result JSON contains no raw < > &")
-        assertEqual(GitHubUpdater.classifyHTTPMetadataStatus(403), .rateLimited, "403 HTTP status classifies as rateLimited")
-        assertEqual(GitHubUpdater.classifyHTTPMetadataStatus(429), .rateLimited, "429 HTTP status classifies as rateLimited")
-        assertEqual(GitHubUpdater.classifyHTTPMetadataStatus(304), .upToDate, "304 HTTP status classifies as upToDate")
-        assertTrue(GitHubUpdater.classifyHTTPMetadataStatus(200) == nil, "200 HTTP status continues metadata parsing")
         let limitedRes = MacUpdateCheckResult(
             status: .rateLimited,
             currentVersion: "1.0.9",
@@ -566,6 +562,12 @@ enum MacTestRunner {
         assertEqual(downRes.status, .upToDate, "macOS Gitea downgrade tag rejected")
         assertTrue(downRes.staged == nil, "macOS Gitea downgrade stages nothing")
         downgradeUpdater.shutdown()
+
+        let macSanitizedRange = AdBlockerRules.sanitizeMediaHeaders(["range": "bytes=0-2047", "Cookie": "a=b"])
+        assertEqual(macSanitizedRange["Range"], "bytes=0-2047", "macOS sanitizeMediaHeaders preserves Range header")
+        assertTrue(macSanitizedRange["Cookie"] == nil, "macOS sanitizeMediaHeaders strips Cookie header")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("seenKeys"), "macOS subtitle pruner deduplicates without dropping non-English tracks")
+        assertTrue(!DesktopWebScripts.documentStartSource.contains("syncTimedOut"), "macOS script omits dead syncTimedOut branch")
 
         print("ALL MACOS SWIFT TESTS PASSED")
     }

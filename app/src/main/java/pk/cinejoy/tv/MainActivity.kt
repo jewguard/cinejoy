@@ -711,12 +711,24 @@ class MainActivity : AppCompatActivity() {
                 if (BuildConfig.IS_TV_PLATFORM) {
                     apply4kDisplayMode(is4k)
                 }
+            },
+            onPlaybackClosed = { positionMs ->
+                reportNativePlayerPositionToWeb(positionMs)
             }
         )
         controller.applyFitMode(pendingVideoFitMode)
         exoPlayerController = controller
         lifecycle.addObserver(controller)
         return controller
+    }
+
+    private fun reportNativePlayerPositionToWeb(positionMs: Long) {
+        if (positionMs <= 0L || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        val seconds = positionMs / 1000.0
+        val js = "(function(){try{var v=document.querySelector('video');if(v&&isFinite($seconds)&&$seconds>1){try{v.currentTime=$seconds;}catch(e){}}document.dispatchEvent(new CustomEvent('__cj_native_player_closed',{detail:{positionMs:$positionMs,positionSeconds:$seconds}}));}catch(e){}})();"
+        cinejoyWebView.evaluateJavascript(js, null)
     }
 
     private fun runUpdateCheck() {
@@ -1506,6 +1518,16 @@ class MainActivity : AppCompatActivity() {
 
         val player = exoPlayerController
         if (player != null && player.isVisible()) {
+            val isDpadNavKey = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == KeyEvent.KEYCODE_ENTER ||
+                keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+            if (player.isControllerVisible() && isDpadNavKey) {
+                return super.dispatchKeyEvent(event)
+            }
             if (isHandledRemoteKey(keyCode)) {
                 if (action == KeyEvent.ACTION_DOWN) {
                     player.handleKeyEvent(keyCode)

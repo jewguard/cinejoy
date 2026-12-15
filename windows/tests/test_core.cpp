@@ -561,6 +561,14 @@ int main() {
         expect(downgradeOut.status == UpdateCheckStatus::UpToDate, "Windows Gitea downgrade tag rejected");
     }
 
+    {
+        const std::wstring script = cinejoy::scripts::buildDocumentStartScript();
+        expect(script.find(L"exitNativeFullscreen") != std::wstring::npos, "Windows script handles Escape via exitNativeFullscreen");
+        expect(script.find(L"if (!isDownload && isAutoUpdateEnabled())") != std::wstring::npos, "Windows Later toast checks isAutoUpdateEnabled");
+        expect(script.find(L"syncTimedOut") == std::wstring::npos, "Windows script omits dead syncTimedOut branch");
+        expect(script.find(L"seenKeys") != std::wstring::npos, "Windows subtitle pruner deduplicates without dropping non-English tracks");
+    }
+
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
     return 0;
 }

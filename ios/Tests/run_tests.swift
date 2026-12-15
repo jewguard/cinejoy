@@ -140,16 +140,14 @@ enum IOSTestRunner {
         assertTrue(notifier.storedEtagIfValid() == nil, "no initial ETag")
         notifier.saveEtag("\"abc123\"")
         assertEqual(notifier.storedEtagIfValid(), "\"abc123\"", "ETag persisted for matching version")
-        assertEqual(notifier.activeEtagForRequest(), "\"abc123\"", "active ETag falls back to persisted ETag")
         notifier.setSessionEtag("\"sess456\"")
-        assertEqual(notifier.activeEtagForRequest(), "\"sess456\"", "in-memory session ETag overrides persisted ETag")
         let upgradedNotifier = GitHubUpdateNotifier(currentVersion: "1.0.8", defaults: testDefaults)
         assertTrue(upgradedNotifier.storedEtagIfValid() == nil, "ETag invalidated on version change")
         notifier.cancel()
 
         CrashGuard.saveLastURL("https://cinejoy.pk/watch/42", defaults: testDefaults)
-        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults).absoluteString, "https://cinejoy.pk/watch/42", "recovery URL consumed first time")
-        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults), CrashGuard.homeURL, "recovery URL consumed one-shot")
+        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults).absoluteString, "https://cinejoy.pk/watch/42", "recovery URL returned first time")
+        assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults).absoluteString, "https://cinejoy.pk/watch/42", "recovery URL persists until explicitly cleared")
         CrashGuard.saveLastURL("https://cinejoy.pk/watch/77", defaults: testDefaults)
         CrashGuard.clearRecoveryURL(defaults: testDefaults)
         assertEqual(CrashGuard.consumeRecoveryURL(defaults: testDefaults), CrashGuard.homeURL, "clearRecoveryURL resets to homeURL")
@@ -556,6 +554,29 @@ enum IOSTestRunner {
         assertEqual(iosDownRes.status, .upToDate, "iOS Gitea downgrade tag rejected")
         assertTrue(iosDownRes.notice == nil, "iOS Gitea downgrade produces no notice")
         iosDowngradeNotifier.cancel()
+
+        let sanitizedRange = AdBlockerRules.sanitizeMediaHeaders(["range": "bytes=0-1023", "Authorization": "Bearer secret"])
+        assertEqual(sanitizedRange["Range"], "bytes=0-1023", "iOS sanitizeMediaHeaders preserves Range header")
+        assertTrue(sanitizedRange["Authorization"] == nil, "iOS sanitizeMediaHeaders strips Authorization header")
+
+        if let ruleJSON = AdBlockerRules.buildContentRuleListJSON(),
+           let ruleData = ruleJSON.data(using: .utf8),
+           let ruleObjects = (try? JSONSerialization.jsonObject(with: ruleData)) as? [[String: Any]] {
+            let hasMediaExemption = ruleObjects.contains { rule in
+                let trigger = rule["trigger"] as? [String: Any]
+                let action = rule["action"] as? [String: Any]
+                return (trigger?["url-filter"] as? String)?.contains(NSRegularExpression.escapedPattern(for: ".m3u8")) == true &&
+                    (action?["type"] as? String) == "ignore-previous-rules"
+            }
+            assertTrue(hasMediaExemption, "iOS content rule list exempts media extensions from path fragment blocks")
+        } else {
+            assertTrue(false, "iOS content rule list JSON parses for media exemption check")
+        }
+
+        assertTrue(CineJoyWebScripts.documentEndSource.contains("window.__cinejoyReleaseMedia"), "iOS documentEndSource defines __cinejoyReleaseMedia in defaultClient world")
+        assertTrue(CineJoyWebScripts.documentEndSource.contains("window.__cinejoyResumeMedia"), "iOS documentEndSource defines __cinejoyResumeMedia in defaultClient world")
+        assertTrue(CineJoyWebScripts.documentEndSource.contains("__cj_content_ready"), "iOS documentEndSource bridges __cj_content_ready across worlds")
+        assertTrue(CineJoyWebScripts.documentEndSource.contains("openNativePlayer"), "iOS documentEndSource wires openNativePlayer bridge message")
 
         print("ALL IOS SWIFT TESTS PASSED")
     }

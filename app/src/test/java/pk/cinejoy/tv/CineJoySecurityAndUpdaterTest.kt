@@ -819,6 +819,15 @@ class CineJoySecurityAndUpdaterTest {
         }
     }
 
+    @Test
+    fun adBlockerHandlesUnescapedUriCharsAndFailsClosed() {
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://a.wing.st/ad?q=[1]"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://doubleclick.net/track?a=hello world"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https://doubleclick.net\\@cinejoy.pk/ad"))
+        assertTrue(AdBlockerFilter.isBlockedUrl("https:///missing-host"))
+        assertFalse(AdBlockerFilter.isBlockedUrl("https://cinejoy.pk/watch/123?q=hello world"))
+    }
+
     private fun createInMemoryPrefs(): SharedPreferences {
         val backing = mutableMapOf<String, Any?>()
         lateinit var editorProxy: SharedPreferences.Editor

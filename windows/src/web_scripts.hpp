@@ -426,55 +426,52 @@ LR"CJJS3(                "https://api2.wing.st",
                 return;
             }
             var tracks = video.querySelectorAll("track");
-            if (tracks.length <= 8) {
+            if (tracks.length <= 1) {
                 return;
             }
-            var navLang = "";
-            try {
-                navLang = String((navigator.language || "").split("-")[0] || "").toLowerCase();
-            } catch (eLang) {}
-            var keepMap = {};
-            var priDefault = [];
-            var priUserLang = [];
-            var priEnglish = [];
-            var kept = 0;
+            var seenKeys = {};
             for (var i = 0; i < tracks.length; i++) {
                 var t = tracks[i];
-                var src = t.src || (t.getAttribute && t.getAttribute("src")) || "";
-                var lang = String((t.getAttribute && t.getAttribute("srclang")) || "").toLowerCase();
+                var src = String(t.src || (t.getAttribute && t.getAttribute("src")) || "").trim();
+                var lang = String((t.getAttribute && t.getAttribute("srclang")) || "").trim().toLowerCase();
+                var label = String((t.getAttribute && t.getAttribute("label")) || "").trim().toLowerCase();
                 var isLoaded = src.indexOf("blob:") === 0 || (t.track && (t.track.mode === "showing" || (t.track.cues && t.track.cues.length > 0)));
                 if (isLoaded) {
-                    keepMap[i] = true;
-                    kept++;
-                } else if (t.hasAttribute && t.hasAttribute("default")) {
-)CJJS3",
-LR"CJJS4(                    priDefault.push(i);
-                } else if (navLang && (lang === navLang || lang.indexOf(navLang) === 0)) {
-                    priUserLang.push(i);
-                } else if (lang === "en" || lang === "eng") {
-                    priEnglish.push(i);
-                }
-            }
-            var buckets = [priDefault, priUserLang, priEnglish];
-            for (var b = 0; b < buckets.length && kept < 8; b++) {
-                var bucket = buckets[b];
-                for (var k = 0; k < bucket.length && kept < 8; k++) {
-                    keepMap[bucket[k]] = true;
-                    kept++;
-                }
-            }
-            for (var r = 0; r < tracks.length; r++) {
-                if (keepMap[r]) {
+                    if (src) {
+                        seenKeys["s:" + src] = true;
+                    } else if (lang || label) {
+                        seenKeys["m:" + lang + "|" + label] = true;
+                    }
                     continue;
                 }
-                var node = tracks[r];
-                try {
-                    if (node.track) {
-                        node.track.mode = "disabled";
+                var isDuplicate = false;
+)CJJS3",
+LR"CJJS4(                if (src) {
+                    var key = "s:" + src;
+                    if (seenKeys[key]) {
+                        isDuplicate = true;
+                    } else {
+                        seenKeys[key] = true;
                     }
-                } catch (eTrk) {}
-                if (node.parentNode) {
-                    node.parentNode.removeChild(node);
+                } else if (lang || label) {
+                    var metaKey = "m:" + lang + "|" + label;
+                    if (seenKeys[metaKey]) {
+                        isDuplicate = true;
+                    } else {
+                        seenKeys[metaKey] = true;
+                    }
+                } else {
+                    isDuplicate = true;
+                }
+                if (isDuplicate) {
+                    try {
+                        if (t.track) {
+                            t.track.mode = "disabled";
+                        }
+                    } catch (eTrk) {}
+                    if (t.parentNode) {
+                        t.parentNode.removeChild(t);
+                    }
                 }
             }
         } catch (e) {}
@@ -1176,23 +1173,16 @@ LR"CJJS10(                            try { raHdr = response.headers.get("retry-
                     try {
                         fetchPromise = origFetch(callArgs.input, callArgs.init);
                     } catch (syncErr) {
-                        var syncTimedOut = handle.timedOut;
                         var syncCallerAborted = handle.callerAborted;
                         handle.settled = true;
                         handle.clear();
                         if (syncCallerAborted || (signal && signal.aborted)) {
                             return Promise.reject(createAbortError());
                         }
-                        if (syncTimedOut && attempt < maxRetries) {
-                            var syncDelay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
-                            return waitWithAbort(syncDelay, signal).then(function() {
-                                return execAttempt(attempt + 1);
-                            });
-                        }
                         if (authRetry) {
                             showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
                         }
-                        return Promise.reject(syncTimedOut ? createAbortError() : syncErr);
+                        return Promise.reject(syncErr);
                     }
 
                     return fetchPromise.then(function(response) {
@@ -1603,6 +1593,23 @@ LR"CJJS15(                } else if (!hasClass && !vid.classList.contains(target
             return;
         }
         var key = (ev.key || "").toLowerCase();
+        if (key === "escape") {
+            if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement)) {
+                return;
+            }
+            if (document.fullscreenElement || document.webkitFullscreenElement) {
+                return;
+            }
+            var openDialogs = document.querySelectorAll('.preview, .login-backdrop, .add-menu, .menu-panel, .settings-popover, .server-panel, [role="dialog"], [aria-modal="true"], [role="menu"]');
+            for (var oi = 0; oi < openDialogs.length; oi++) {
+                var ds = window.getComputedStyle(openDialogs[oi]);
+                if (ds && ds.display !== "none" && ds.visibility !== "hidden") {
+                    return;
+                }
+            }
+            postNative({ type: "exitNativeFullscreen" });
+            return;
+        }
         if (key !== "f") {
             return;
         }
@@ -2511,7 +2518,7 @@ LR"CJJS25(                var dot = document.createElement("span");
 )CJJS25",
 LR"CJJS26(                st.dismissedVersion = payload.version;
                 postNative({ type: "dismissUpdateBanner" });
-                if (!isDownload) {
+                if (!isDownload && isAutoUpdateEnabled()) {
                     card.setAttribute("data-cj-toast", "1");
                     card.textContent = "";
                     var note = document.createElement("div");

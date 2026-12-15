@@ -570,10 +570,28 @@ object AdBlockerFilter {
     }
 
     fun isBlockedUrl(rawUrl: String?): Boolean {
-        val parsed = parseJavaUri(rawUrl) ?: return false
-        val host = parsed.host?.trim()?.trimEnd('.')?.lowercase(Locale.US) ?: return false
-        if (host.isEmpty()) {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
             return false
+        }
+        val parsed = parseJavaUri(trimmed)
+        val host: String
+        val path: String
+        if (parsed != null) {
+            host = parsed.host?.trim()?.trimEnd('.')?.lowercase(Locale.US) ?: ""
+            path = (parsed.rawPath ?: parsed.path ?: "").lowercase(Locale.US)
+        } else {
+            val fallback = parseFallbackUrlParts(trimmed)
+            if (fallback == null) {
+                val lowerRaw = trimmed.lowercase(Locale.US)
+                return lowerRaw.startsWith("http://") || lowerRaw.startsWith("https://")
+            }
+            host = fallback.first
+            path = fallback.second
+        }
+        if (host.isEmpty()) {
+            val lowerRaw = trimmed.lowercase(Locale.US)
+            return lowerRaw.startsWith("http://") || lowerRaw.startsWith("https://")
         }
         if (hostMatchesDomain(host, "a.wing.st")) {
             return true
@@ -584,13 +602,12 @@ object AdBlockerFilter {
         if (matchesBlockedDomain(host)) {
             return true
         }
-        val path = (parsed.rawPath ?: parsed.path ?: "").lowercase(Locale.US)
         for (ext in MEDIA_EXTENSIONS) {
             if (path.endsWith(ext)) {
                 return false
             }
         }
-        val fullTarget = rawUrl!!.trim().lowercase(Locale.US)
+        val fullTarget = trimmed.lowercase(Locale.US)
         for (fragment in BLOCKED_PATH_FRAGMENTS) {
             if (fullTarget.contains(fragment)) {
                 return true
@@ -601,6 +618,47 @@ object AdBlockerFilter {
 
     fun isBlocked(uri: Uri?): Boolean {
         return isBlockedUrl(uri?.toString())
+    }
+
+    private fun parseFallbackUrlParts(trimmed: String): Pair<String, String>? {
+        val schemeIdx = trimmed.indexOf("://")
+        if (schemeIdx <= 0) {
+            return null
+        }
+        val rest = trimmed.substring(schemeIdx + 3)
+        val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' || it == '\\' }
+        if (authorityEnd >= 0 && rest[authorityEnd] == '\\') {
+            return null
+        }
+        try {
+            val androidUri = Uri.parse(trimmed)
+            val uriHost = androidUri?.host?.trim()?.trimEnd('.')?.lowercase(Locale.US)
+            if (!uriHost.isNullOrEmpty()) {
+                val uriPath = (androidUri.path ?: "").lowercase(Locale.US)
+                return Pair(uriHost, uriPath)
+            }
+        } catch (_: Throwable) {
+        }
+        val authority = if (authorityEnd >= 0) rest.substring(0, authorityEnd) else rest
+        val hostPort = authority.substringAfterLast('@')
+        val hostRaw = if (hostPort.startsWith("[")) {
+            val endBracket = hostPort.indexOf(']')
+            if (endBracket > 0) hostPort.substring(0, endBracket + 1) else hostPort
+        } else {
+            hostPort.substringBefore(':')
+        }
+        val host = hostRaw.trim().trimEnd('.').lowercase(Locale.US)
+        if (host.isEmpty()) {
+            return null
+        }
+        val pathPart = if (authorityEnd >= 0 && rest[authorityEnd] == '/') {
+            val afterSlash = rest.substring(authorityEnd)
+            val pathEnd = afterSlash.indexOfFirst { it == '?' || it == '#' }
+            if (pathEnd >= 0) afterSlash.substring(0, pathEnd) else afterSlash
+        } else {
+            ""
+        }
+        return Pair(host, pathPart.lowercase(Locale.US))
     }
 
     private fun parseJavaUri(rawUrl: String?): URI? {

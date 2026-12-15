@@ -25,6 +25,12 @@ elseif(CMAKE_VS_PLATFORM_NAME STREQUAL "Win32" OR CMAKE_SYSTEM_PROCESSOR MATCHES
 endif()
 
 if(WEBVIEW2_DIR)
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/app.manifest"
+        @ONLY
+    )
+
     add_executable(cinejoy-windows WIN32
         src/main.cpp
         src/app.rc
@@ -42,6 +48,7 @@ if(WEBVIEW2_DIR)
     )
 
     target_include_directories(cinejoy-windows PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${WEBVIEW2_DIR}/build/native/include"
     )

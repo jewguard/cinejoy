@@ -23,7 +23,6 @@ enum CrashGuard {
 
     static func consumeRecoveryURL(defaults: UserDefaults = .standard) -> URL {
         let saved = defaults.string(forKey: lastUrlKey)
-        defaults.removeObject(forKey: lastUrlKey)
         if let saved = saved,
            let url = URL(string: saved),
            AdBlockerRules.isCineJoyHttpsURL(url) {

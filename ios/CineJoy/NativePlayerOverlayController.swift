@@ -36,10 +36,16 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var shouldRestoreOnForeground = false
     private var currentFitMode: String = "contain"
     private let onVisibilityChanged: (Bool) -> Void
+    private let onPlaybackClosed: (Double) -> Void
 
-    init(hostViewController: UIViewController, onVisibilityChanged: @escaping (Bool) -> Void) {
+    init(
+        hostViewController: UIViewController,
+        onVisibilityChanged: @escaping (Bool) -> Void,
+        onPlaybackClosed: @escaping (Double) -> Void = { _ in }
+    ) {
         self.hostViewController = hostViewController
         self.onVisibilityChanged = onVisibilityChanged
+        self.onPlaybackClosed = onPlaybackClosed
         super.init()
     }
 
@@ -111,7 +117,35 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     func close() {
+        let wasActive = activeURLString != nil || isPresented
+        let finalSeconds = currentPlaybackSeconds()
         resetPlayerState(notifyVisibility: true)
+        if wasActive && finalSeconds > 0 {
+            onPlaybackClosed(finalSeconds)
+        }
+    }
+
+    private func currentPlaybackSeconds() -> Double {
+        if let player = player {
+            let secs = CMTimeGetSeconds(player.currentTime())
+            if secs.isFinite && secs > 0 {
+                return secs
+            }
+        }
+        return savedPositionSeconds.isFinite ? max(0, savedPositionSeconds) : 0
+    }
+
+    private func presentPlaybackErrorAlert() {
+        guard let host = hostViewController, host.presentedViewController == nil else {
+            return
+        }
+        let alert = UIAlertController(
+            title: "Playback Error",
+            message: "Unable to play this stream in the native player. Returning to the web player.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        host.present(alert, animated: true)
     }
 
     private func resetPlayerState(notifyVisibility: Bool) {
@@ -271,6 +305,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                     if let nsErr = item.error as NSError?,
                        (nsErr.code == NSURLErrorFileDoesNotExist || nsErr.code == NSURLErrorNoPermissionsToReadFile || nsErr.code == NSURLErrorBadServerResponse) {
                         self.close()
+                        self.presentPlaybackErrorAlert()
                     } else {
                         self.schedulePlaybackRetry()
                     }
@@ -411,7 +446,18 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     @objc private func handleOverlayTap() {
-        wakeTopChromeBar()
+        if let bar = topChromeBar, !bar.isHidden && bar.alpha > 0.5 {
+            hideTopChromeBar()
+        } else {
+            wakeTopChromeBar()
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let bar = topChromeBar, let touchedView = touch.view, touchedView.isDescendant(of: bar) {
+            return false
+        }
+        return true
     }
 
     func gestureRecognizer(
@@ -419,6 +465,18 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         return true
+    }
+
+    private func hideTopChromeBar() {
+        cancelControlsHideTimer()
+        guard let bar = topChromeBar else { return }
+        UIView.animate(withDuration: 0.18, animations: {
+            bar.alpha = 0.0
+        }, completion: { _ in
+            if bar.alpha == 0.0 {
+                bar.isHidden = true
+            }
+        })
     }
 
     private func wakeTopChromeBar() {
@@ -455,6 +513,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
               let urlString = activeURLString,
               let originalURL = URL(string: urlString) else {
             close()
+            presentPlaybackErrorAlert()
             return
         }
         if let player = player {

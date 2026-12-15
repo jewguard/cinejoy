@@ -1233,14 +1233,6 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
     };
 }
 
-inline std::optional<StagedUpdate> checkAndStageLatest(
-    const std::string& currentVersion,
-    const std::string& alreadyStagedVersion,
-    UpdateCancelContext* cancelCtx
-) {
-    return checkAndStageLatestDetailed(currentVersion, alreadyStagedVersion, cancelCtx, false).staged;
-}
-
 inline bool launchStagedUpdater(
     const std::wstring& stagedExePath,
     const std::string& expectedSha256,
