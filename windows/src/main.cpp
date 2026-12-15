@@ -240,6 +240,7 @@ struct AppState {
     bool needsWebViewRecreation = false;
     bool pendingNavRetryOnRestore = false;
     bool updateTimersPaused = false;
+    bool initialUpdateCheckTriggered = false;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
     ComPtr<ICoreWebView2Environment> env;
     ComPtr<ICoreWebView2Controller> controller;
@@ -993,6 +994,8 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         PostMessageW(gState->hwnd, WM_APP_CONFIRM_AUTO_UPDATE, *enabledVal ? 1 : 0, 0);
     } else if (*msgType == "toggleFullscreen") {
         setBorderlessFullscreen(gState->hwnd, !gState->isBorderlessFullscreen);
+    } else if (*msgType == "exitNativeFullscreen") {
+        setBorderlessFullscreen(gState->hwnd, false);
     }
 }
 
@@ -1517,12 +1520,6 @@ void attachAdblockAndNavPolicies(
                     args->put_Cancel(TRUE);
                 } else if (!isPopup) {
                     cancelBlankWatchdog();
-                    if (gState) {
-                        gState->currentMainFrameSource = uriUtf8;
-                        gState->currentBridgeToken = cinejoy::adblock::isCineJoyHttpsUrl(uriUtf8)
-                            ? generateBridgeTokenHex()
-                            : std::string{};
-                    }
                 }
                 return S_OK;
             }
@@ -1948,6 +1945,9 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                 gState->webview->add_NavigationCompleted(
                     Callback<ICoreWebView2NavigationCompletedEventHandler>(
                         [hwnd](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                            if (!args || !sender) {
+                                return S_OK;
+                            }
                             BOOL isSuccess = FALSE;
                             args->get_IsSuccess(&isSuccess);
                             INT httpStatus = 0;
@@ -1973,7 +1973,7 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                                         gState->currentBridgeToken.clear();
                                     }
                                     dismissSplash();
-                                } else if (gState && gState->currentBridgeToken.empty()) {
+                                } else if (gState) {
                                     gState->currentBridgeToken = generateBridgeTokenHex();
                                 }
                                 hideErrorOverlay();
@@ -2091,9 +2091,6 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                                 gState->lastNativeUserInputTickMs = GetTickCount64();
                                 if (vkey == VK_F11 && !keyStatus.WasKeyDown) {
                                     setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
-                                    args->put_Handled(TRUE);
-                                } else if (vkey == VK_ESCAPE && gState->isBorderlessFullscreen) {
-                                    setBorderlessFullscreen(hwnd, false);
                                     args->put_Handled(TRUE);
                                 }
                             }
@@ -2319,7 +2316,6 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
             onDownloading
         );
 
-        bool postReady = false;
         bool wantManual = manualMode;
         std::string manualResultJson;
         {
@@ -2341,7 +2337,6 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
                         stateRef->stagedUpdate = std::move(*outcome.staged);
                     }
                     if (stateRef->stagedUpdate.has_value()) {
-                        postReady = true;
                         if (wantManual) {
                             if (stateRef->dismissedBannerVersion == stateRef->stagedUpdate->version) {
                                 stateRef->dismissedBannerVersion.clear();
@@ -2380,7 +2375,6 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
                         if (stateRef->persistedDismissedDownloadVersion == stateRef->stagedUpdate->version) {
                             stateRef->persistedDismissedDownloadVersion.clear();
                         }
-                        postReady = true;
                         manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
                             cinejoy::updater::UpdateCheckStatus::Available,
                             "Update available.",
@@ -2559,6 +2553,9 @@ void handleRestoreFromMinimize() {
         }
         if (gState->updateTimersPaused && gState->hwnd && IsWindow(gState->hwnd)) {
             gState->updateTimersPaused = false;
+            if (!gState->initialUpdateCheckTriggered) {
+                SetTimer(gState->hwnd, kUpdateInitialTimerId, cinejoy::updater::kUpdateInitialCheckDelayMs, nullptr);
+            }
             SetTimer(gState->hwnd, kUpdatePeriodicTimerId, cinejoy::updater::kUpdateCheckIntervalMs, nullptr);
         }
         if (gState->pendingExitFullscreen) {
@@ -2683,6 +2680,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (wParam == kUpdateInitialTimerId) {
                 KillTimer(hwnd, kUpdateInitialTimerId);
+                if (gState) {
+                    gState->initialUpdateCheckTriggered = true;
+                }
                 triggerBackgroundUpdateCheck(hwnd);
                 return 0;
             }

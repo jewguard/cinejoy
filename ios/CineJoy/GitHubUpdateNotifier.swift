@@ -588,16 +588,6 @@ final class GitHubUpdateNotifier {
         lock.unlock()
     }
 
-    func activeEtagForRequest() -> String? {
-        lock.lock()
-        let memEtag = sessionEtag
-        lock.unlock()
-        if let memEtag = memEtag, !memEtag.isEmpty {
-            return memEtag
-        }
-        return storedEtagIfValid()
-    }
-
     func dismissCurrentNotice() {
         lock.lock()
         let version = latestNotice?.version
@@ -627,14 +617,6 @@ final class GitHubUpdateNotifier {
                 for (_, cb) in queued {
                     cb(res)
                 }
-            }
-        }
-    }
-
-    func checkForUpdate(completion: @escaping (IOSUpdateNotice?) -> Void) {
-        checkForUpdateDetailed(manual: false) { result in
-            if result.status == .available, let notice = result.notice {
-                completion(notice)
             }
         }
     }
@@ -875,8 +857,8 @@ final class GitHubUpdateNotifier {
         }
         if !manualWaiters.isEmpty {
             if usedEtag {
-                for idx in manualWaiters.indices {
-                    checkForUpdateDetailed(manual: true, completion: manualWaiters[idx])
+                checkForUpdateDetailed(manual: true) { result in
+                    dispatchAll(manualWaiters, result)
                 }
             } else if let cached = existingNotice {
                 dispatchAll(manualWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", source: .github, currentVersion: currentVersion, latestVersion: cached.version, lastCheckedAtMs: nowMs))

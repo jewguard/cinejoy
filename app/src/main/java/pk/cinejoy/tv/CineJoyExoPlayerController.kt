@@ -43,7 +43,8 @@ class CineJoyExoPlayerController(
     private val derivedUserAgent: String,
     private val isInPipProvider: () -> Boolean,
     private val onStateChanged: (Boolean) -> Unit,
-    private val on4kPlaybackChanged: (Boolean) -> Unit = {}
+    private val on4kPlaybackChanged: (Boolean) -> Unit = {},
+    private val onPlaybackClosed: (Long) -> Unit = {}
 ) : DefaultLifecycleObserver {
 
     companion object {
@@ -275,15 +276,18 @@ class CineJoyExoPlayerController(
                 PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
                 PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                 PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> {
+                    notifyFatalPlaybackError()
                     closePlayer()
                     return
                 }
             }
             val url = activeUrl ?: run {
+                notifyFatalPlaybackError()
                 closePlayer()
                 return
             }
             if (retryCount >= MAX_PLAYBACK_RETRIES) {
+                notifyFatalPlaybackError()
                 closePlayer()
                 return
             }
@@ -304,6 +308,8 @@ class CineJoyExoPlayerController(
     }
 
     fun isVisible(): Boolean = playerView.visibility == View.VISIBLE
+
+    fun isControllerVisible(): Boolean = playerView.isControllerFullyVisible
 
     fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
 
@@ -332,6 +338,9 @@ class CineJoyExoPlayerController(
 
     fun closePlayer() {
         cancelPendingRetry()
+        val finalPosMs = (if (hasReachedReady) exoPlayer?.currentPosition else savedPositionMs)
+            ?.coerceAtLeast(0L) ?: savedPositionMs
+        val wasActive = activeUrl != null || isVisible()
         activeUrl = null
         activeHeaders = emptyMap()
         savedPositionMs = 0L
@@ -347,6 +356,19 @@ class CineJoyExoPlayerController(
             on4kPlaybackChanged(false)
         }
         onStateChanged(false)
+        if (wasActive && finalPosMs > 0L) {
+            onPlaybackClosed(finalPosMs)
+        }
+    }
+
+    private fun notifyFatalPlaybackError() {
+        if (!activity.isDestroyed && !activity.isFinishing) {
+            android.widget.Toast.makeText(
+                activity,
+                "Playback error. Returning to web player.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     fun releaseForBackground() {

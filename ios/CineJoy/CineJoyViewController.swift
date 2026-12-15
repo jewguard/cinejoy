@@ -184,6 +184,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     private var webView: WKWebView!
     private var compiledContentRuleList: WKContentRuleList?
+    private var hasStartedInitialLoad = false
     private var nativePlayerController: NativePlayerOverlayController!
     private let updateNotifier = GitHubUpdateNotifier()
     private var pendingUpdateBannerJSON: String?
@@ -230,26 +231,48 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         super.viewDidLoad()
         view.backgroundColor = backgroundDark
 
-        nativePlayerController = NativePlayerOverlayController(hostViewController: self) { [weak self] visible in
-            guard let self = self else { return }
-            self.webView?.setAllMediaPlaybackSuspended(visible, completionHandler: nil)
-            self.setNeedsStatusBarAppearanceUpdate()
-            self.setNeedsUpdateOfHomeIndicatorAutoHidden()
-        }
+        nativePlayerController = NativePlayerOverlayController(
+            hostViewController: self,
+            onVisibilityChanged: { [weak self] visible in
+                guard let self = self else { return }
+                self.webView?.setAllMediaPlaybackSuspended(visible, completionHandler: nil)
+                self.setNeedsStatusBarAppearanceUpdate()
+                self.setNeedsUpdateOfHomeIndicatorAutoHidden()
+            },
+            onPlaybackClosed: { [weak self] seconds in
+                self?.reportNativePlayerPositionToWeb(seconds)
+            }
+        )
 
         configureWebView()
         attachBrandedSplashOverlay()
         observeKeyboardReset()
-        AdBlockerRules.compileContentRuleList { [weak self] ruleList in
-            guard let self = self, let list = ruleList else { return }
-            self.compiledContentRuleList = list
-            self.webView.configuration.userContentController.add(list)
-        }
-
         scheduleUpdateChecks()
 
         let initialURL = CrashGuard.consumeRecoveryURL()
-        webView.load(URLRequest(url: initialURL))
+        AdBlockerRules.compileContentRuleList { [weak self] ruleList in
+            guard let self = self else { return }
+            if let list = ruleList {
+                self.compiledContentRuleList = list
+                self.webView.configuration.userContentController.add(list)
+            }
+            self.startInitialLoadIfNeeded(initialURL)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.startInitialLoadIfNeeded(initialURL)
+        }
+    }
+
+    private func startInitialLoadIfNeeded(_ url: URL) {
+        guard !hasStartedInitialLoad else { return }
+        hasStartedInitialLoad = true
+        webView.load(URLRequest(url: url))
+    }
+
+    private func reportNativePlayerPositionToWeb(_ seconds: Double) {
+        guard seconds.isFinite && seconds > 1.0 else { return }
+        let js = "(function(){try{var v=document.querySelector('video');if(v&&isFinite(\(seconds))&&\(seconds)>1){try{v.currentTime=\(seconds);}catch(e){}}var r=document.documentElement;if(r){r.setAttribute('data-cj-native-player-closed',JSON.stringify({positionSeconds:\(seconds)}));}try{document.dispatchEvent(new CustomEvent('__cj_native_player_closed'));}finally{if(r){r.removeAttribute('data-cj-native-player-closed');}}}catch(e){}})();"
+        evaluateInBridgeWorld(js)
     }
 
     private func attachBrandedSplashOverlay() {

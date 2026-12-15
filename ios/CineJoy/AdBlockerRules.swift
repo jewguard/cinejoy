@@ -137,7 +137,8 @@ enum AdBlockerRules {
         "origin": "Origin",
         "user-agent": "User-Agent",
         "accept": "Accept",
-        "accept-language": "Accept-Language"
+        "accept-language": "Accept-Language",
+        "range": "Range"
     ]
 
     static func hasRawUserInfo(_ url: URL) -> Bool {
@@ -586,11 +587,11 @@ enum AdBlockerRules {
 
     static func buildContentRuleListJSON() -> String? {
         var rules: [[String: Any]] = []
-        for domain in blockedHosts.sorted() {
-            let escaped = NSRegularExpression.escapedPattern(for: domain)
+        for fragment in blockedPathFragments {
+            let escaped = NSRegularExpression.escapedPattern(for: fragment)
             let rule: [String: Any] = [
                 "trigger": [
-                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
+                    "url-filter": escaped
                 ],
                 "action": [
                     "type": "block"
@@ -598,11 +599,23 @@ enum AdBlockerRules {
             ]
             rules.append(rule)
         }
-        for fragment in blockedPathFragments {
-            let escaped = NSRegularExpression.escapedPattern(for: fragment)
+        for ext in mediaExtensions.sorted() {
+            let escaped = NSRegularExpression.escapedPattern(for: ext)
             let rule: [String: Any] = [
                 "trigger": [
-                    "url-filter": escaped
+                    "url-filter": "^https?://[^?#]+" + escaped + "([?#]|$)"
+                ],
+                "action": [
+                    "type": "ignore-previous-rules"
+                ]
+            ]
+            rules.append(rule)
+        }
+        for domain in blockedHosts.sorted() {
+            let escaped = NSRegularExpression.escapedPattern(for: domain)
+            let rule: [String: Any] = [
+                "trigger": [
+                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
                 ],
                 "action": [
                     "type": "block"

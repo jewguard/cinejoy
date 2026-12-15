@@ -71,6 +71,8 @@ object PlatformWebEngine {
                         window.__cinejoyNative.setWatchSurfaceTransparent(_tk, !!(item.payload && item.payload.transparent));
                     } else if (item.name === "setWebVideoPlaying") {
                         window.__cinejoyNative.setWebVideoPlaying(_tk, !!(item.payload && item.payload.playing));
+                    } else if (item.name === "setVideoFitMode") {
+                        window.__cinejoyNative.setVideoFitMode(_tk, (item.payload && item.payload.mode) || "contain");
                     } else {
                         window.__cinejoyNative[item.name](_tk);
                     }

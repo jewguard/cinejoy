@@ -1042,19 +1042,6 @@ final class GitHubUpdater {
         checkLock.unlock()
     }
 
-    static func classifyHTTPMetadataStatus(_ statusCode: Int) -> MacUpdateCheckStatus? {
-        switch statusCode {
-        case 304:
-            return .upToDate
-        case 403, 429:
-            return .rateLimited
-        case 200:
-            return nil
-        default:
-            return .error
-        }
-    }
-
     func checkForUpdate(completion: @escaping (MacStagedUpdate?) -> Void) {
         checkForUpdateDetailed(manual: false) { result in
             completion(result.status == .available ? result.staged : nil)
