@@ -602,6 +602,11 @@ enum IOSTestRunner {
         assertTrue(CineJoyWebScripts.documentEndSource.contains("window.__cinejoyResumeMedia"), "iOS documentEndSource defines __cinejoyResumeMedia in defaultClient world")
         assertTrue(CineJoyWebScripts.documentEndSource.contains("__cj_content_ready"), "iOS documentEndSource bridges __cj_content_ready across worlds")
         assertTrue(CineJoyWebScripts.documentEndSource.contains("openNativePlayer"), "iOS documentEndSource wires openNativePlayer bridge message")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("pictureInPictureEnabled"), "iOS documentStartSource polyfills pictureInPictureEnabled")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("pictureInPictureElement"), "iOS documentStartSource polyfills pictureInPictureElement")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("exitPictureInPicture"), "iOS documentStartSource polyfills exitPictureInPicture")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("webkitSetPresentationMode"), "iOS documentStartSource bridges requestPictureInPicture to webkitSetPresentationMode")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("_cjPipHandled"), "iOS documentStartSource guards PiP click fallback against double-toggle")
 
         print("ALL IOS SWIFT TESTS PASSED")
     }

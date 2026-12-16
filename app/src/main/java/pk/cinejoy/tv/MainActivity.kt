@@ -1496,6 +1496,15 @@ class MainActivity : AppCompatActivity() {
                         setOf("https://cinejoy.pk", "https://www.cinejoy.pk")
                     )
                 }
+            } else {
+                val earlyMobileScript = PlatformWebEngine.buildEarlyMobileDocumentStartScript()
+                if (earlyMobileScript.isNotBlank()) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        targetWebView,
+                        earlyMobileScript,
+                        setOf("https://cinejoy.pk", "https://www.cinejoy.pk")
+                    )
+                }
             }
         } else {
             targetWebView.addJavascriptInterface(CineJoyNativeBridge(), NATIVE_BRIDGE_NAME)

@@ -838,6 +838,26 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(MainActivity.shouldEnterPictureInPicture(false, 34, false, false, true))
     }
 
+    @Test
+    fun platformEngineConfiguresPictureInPicturePerFlavor() {
+        val mainScript = PlatformWebEngine.buildDocumentStartScript()
+        if (PlatformWebEngine.IS_TV_ENGINE) {
+            val earlyTv = PlatformWebEngine.buildEarlyTvDocumentStartScript()
+            assertTrue(PlatformWebEngine.buildEarlyMobileDocumentStartScript().isEmpty())
+            assertTrue(earlyTv.contains("pictureInPictureEnabled"))
+            assertTrue(earlyTv.contains("disablePictureInPicture"))
+            assertTrue(earlyTv.contains("Picture in Picture"))
+            assertTrue(mainScript.contains("Picture in Picture"))
+        } else {
+            val earlyMobile = PlatformWebEngine.buildEarlyMobileDocumentStartScript()
+            assertTrue(PlatformWebEngine.buildEarlyTvDocumentStartScript().isEmpty())
+            assertTrue(earlyMobile.contains("pictureInPictureEnabled"))
+            assertTrue(earlyMobile.contains("__cinejoyRequestMobilePip"))
+            assertTrue(mainScript.contains("width: 320, height: 180"))
+            assertTrue(mainScript.contains("reportVideoPlaying(true)"))
+        }
+    }
+
     private fun createInMemoryPrefs(): SharedPreferences {
         val backing = mutableMapOf<String, Any?>()
         lateinit var editorProxy: SharedPreferences.Editor

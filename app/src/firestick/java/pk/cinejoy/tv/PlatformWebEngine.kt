@@ -27,6 +27,8 @@ object PlatformWebEngine {
 
     fun buildEarlyTvDocumentStartScript(): String = earlyTvDocumentStartScript
 
+    fun buildEarlyMobileDocumentStartScript(): String = ""
+
     private fun buildEarlyTvScript(): String {
         return """
 (function() {
@@ -81,6 +83,7 @@ object PlatformWebEngine {
                     ".glass-header, .glass-panel, .glass-card, .glass-bg, .bulletin, [class*=\"backdrop-blur\"] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }" +
                     "[class*=\"blur-\"]:not([class*=\"backdrop-blur\"]), .ambient-bleed, .snowfall, .snowfall canvas { display: none !important; }" +
                     ".player-root button[aria-label=\"Fullscreen\"], .player-root button[aria-label=\"Exit fullscreen\"], .player-root button[aria-label=\"Exit Fullscreen\"] { display: none !important; }" +
+                    ".player-root button[aria-label=\"Picture in Picture\"], .player-root button[title=\"Picture in Picture\"], .player-root button[aria-label*=\"picture in picture\" i], .player-root button[aria-label*=\"picture-in-picture\" i], .player-root button[title*=\"picture in picture\" i], .player-root button[title*=\"picture-in-picture\" i], .player-root [data-pip], .player-root .pip-button, .player-root .vjs-picture-in-picture-control { display: none !important; }" +
                     "html.cinejoy-watch-active .player-root { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; width: 100dvw !important; height: 100dvh !important; max-width: 100vw !important; max-height: 100vh !important; max-width: 100dvw !important; max-height: 100dvh !important; overflow: hidden !important; }";
                 target.appendChild(st);
             }
@@ -104,6 +107,24 @@ object PlatformWebEngine {
     if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", applyEarlyHeadHints, { once: true });
     }
+    try {
+        if (typeof Document !== "undefined" && Document.prototype) {
+            Object.defineProperty(Document.prototype, "pictureInPictureEnabled", {
+                get: function() { return false; },
+                configurable: true
+            });
+        }
+        if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype) {
+            Object.defineProperty(HTMLVideoElement.prototype, "disablePictureInPicture", {
+                get: function() { return true; },
+                set: function() {},
+                configurable: true
+            });
+            HTMLVideoElement.prototype.requestPictureInPicture = function() {
+                return Promise.reject(new Error("Picture-in-Picture is not supported"));
+            };
+        }
+    } catch (eNoPip) {}
 })();
 """
     }
@@ -904,6 +925,9 @@ object PlatformWebEngine {
             " display: none !important;" +
             " }" +
             ".player-root button[aria-label=\"Fullscreen\"], .player-root button[aria-label=\"Exit fullscreen\"], .player-root button[aria-label=\"Exit Fullscreen\"] {" +
+            " display: none !important;" +
+            " }" +
+            ".player-root button[aria-label=\"Picture in Picture\"], .player-root button[title=\"Picture in Picture\"], .player-root button[aria-label*=\"picture in picture\" i], .player-root button[aria-label*=\"picture-in-picture\" i], .player-root button[title*=\"picture in picture\" i], .player-root button[title*=\"picture-in-picture\" i], .player-root [data-pip], .player-root .pip-button, .player-root .vjs-picture-in-picture-control {" +
             " display: none !important;" +
             " }" +
             "html." + WATCH_CLASS + " .player-root {" +

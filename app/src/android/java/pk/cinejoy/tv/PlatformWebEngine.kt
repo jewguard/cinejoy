@@ -18,6 +18,44 @@ object PlatformWebEngine {
 
     fun buildEarlyTvDocumentStartScript(): String = ""
 
+    fun buildEarlyMobileDocumentStartScript(): String {
+        return """
+(function() {
+    if (window !== window.top) {
+        return;
+    }
+    if (location.protocol !== "https:" || !/^(www\.)?cinejoy\.pk$/i.test(location.hostname)) {
+        return;
+    }
+    try {
+        if (typeof Document !== "undefined" && Document.prototype) {
+            Object.defineProperty(Document.prototype, "pictureInPictureEnabled", {
+                get: function() { return true; },
+                configurable: true
+            });
+        }
+    } catch (ePipProp) {}
+    try {
+        if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype && !HTMLVideoElement.prototype.__cjPipHooked) {
+            HTMLVideoElement.prototype.__cjPipHooked = true;
+            HTMLVideoElement.prototype.requestPictureInPicture = function() {
+                if (typeof window.__cinejoyRequestMobilePip === "function") {
+                    window.__cinejoyRequestMobilePip();
+                } else {
+                    try {
+                        if (typeof CustomEvent === "function") {
+                            document.dispatchEvent(new CustomEvent("__cj_request_pip"));
+                        }
+                    } catch (eEvt) {}
+                }
+                return Promise.resolve({ width: 320, height: 180, addEventListener: function(){}, removeEventListener: function(){} });
+            };
+        }
+    } catch (ePipHook) {}
+})();
+"""
+    }
+
     fun buildScript(bridgeToken: String): String {
         val safeToken = if (bridgeToken.matches(Regex("^[0-9a-f]{64}$"))) bridgeToken else ""
         return scriptTemplate.replace("__CJ_BRIDGE_TOKEN__", safeToken)
@@ -577,6 +615,12 @@ object PlatformWebEngine {
     window.addEventListener("popstate", scheduleImmediateRefresh);
 
     function requestNativePip() {
+        try {
+            var pv = document.querySelector("video");
+            if (pv && !pv.paused && !pv.ended) {
+                reportVideoPlaying(true);
+            }
+        } catch (eSyncPlay) {}
         if (!postNativeAction("enterPictureInPicture", {}) && window.__cinejoyNative && typeof window.__cinejoyNative.enterPictureInPicture === "function") {
             try {
                 if (isValidBridgeToken(_tk)) {
@@ -585,6 +629,10 @@ object PlatformWebEngine {
             } catch (ePipNative) {}
         }
     }
+    window.__cinejoyRequestMobilePip = requestNativePip;
+    document.addEventListener("__cj_request_pip", function() {
+        requestNativePip();
+    });
 
     try {
         if (typeof Document !== "undefined" && Document.prototype) {
@@ -600,7 +648,7 @@ object PlatformWebEngine {
             HTMLVideoElement.prototype.__cjPipHooked = true;
             HTMLVideoElement.prototype.requestPictureInPicture = function() {
                 requestNativePip();
-                return Promise.resolve(null);
+                return Promise.resolve({ width: 320, height: 180, addEventListener: function(){}, removeEventListener: function(){} });
             };
         }
     } catch (ePipHook) {}

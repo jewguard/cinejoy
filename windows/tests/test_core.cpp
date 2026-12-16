@@ -567,6 +567,13 @@ int main() {
         expect(script.find(L"if (!isDownload && isAutoUpdateEnabled())") != std::wstring::npos, "Windows Later toast checks isAutoUpdateEnabled");
         expect(script.find(L"syncTimedOut") == std::wstring::npos, "Windows script omits dead syncTimedOut branch");
         expect(script.find(L"seenKeys") != std::wstring::npos, "Windows subtitle pruner deduplicates without dropping non-English tracks");
+        expect(script.find(L"togglePictureInPicture") != std::wstring::npos, "Windows script posts togglePictureInPicture");
+        expect(script.find(L"exitPictureInPicture") != std::wstring::npos, "Windows script posts exitPictureInPicture");
+        expect(script.find(L"__cinejoySetPipActive") != std::wstring::npos, "Windows script exposes __cinejoySetPipActive");
+        expect(script.find(L"cinejoy-pip-active") != std::wstring::npos, "Windows script toggles cinejoy-pip-active class");
+        expect(script.find(L"pictureInPictureEnabled") != std::wstring::npos, "Windows script enables pictureInPictureEnabled");
+        expect(script.find(L"pictureInPictureElement") != std::wstring::npos, "Windows script exposes pictureInPictureElement");
+        expect(script.find(L"_cjPipHandled") != std::wstring::npos, "Windows script guards PiP click fallback against double-toggle");
     }
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";

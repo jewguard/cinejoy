@@ -235,6 +235,10 @@ struct AppState {
     bool initFailureHandled = false;
     bool isBorderlessFullscreen = false;
     bool pendingExitFullscreen = false;
+    bool isPipMode = false;
+    WINDOWPLACEMENT prePipPlacement{sizeof(WINDOWPLACEMENT)};
+    DWORD prePipStyle = 0;
+    DWORD prePipExStyle = 0;
     bool isWindowMinimized = false;
     bool isWebViewSuspended = false;
     bool needsWebViewRecreation = false;
@@ -658,6 +662,65 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
     resizeWebView();
 }
 
+void setPictureInPictureMode(HWND hwnd, bool enable) {
+    if (!gState || !hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) return;
+    if (gState->isPipMode == enable) return;
+    if (enable) {
+        if (gState->isBorderlessFullscreen) {
+            setBorderlessFullscreen(hwnd, false);
+        }
+        gState->prePipPlacement.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hwnd, &gState->prePipPlacement);
+        gState->prePipStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
+        gState->prePipExStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_EXSTYLE));
+        gState->isPipMode = true;
+        DWORD pipStyle = (gState->prePipStyle & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) |
+                         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE;
+        DWORD pipExStyle = (gState->prePipExStyle | WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
+        SetWindowLongW(hwnd, GWL_STYLE, pipStyle);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, pipExStyle);
+        MONITORINFO mi{sizeof(MONITORINFO)};
+        RECT workArea{0, 0, 1280, 720};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            workArea = mi.rcWork;
+        }
+        UINT dpi = getWindowDpiSafe(hwnd);
+        int pipW = MulDiv(480, static_cast<int>(dpi), 96);
+        int pipH = MulDiv(270, static_cast<int>(dpi), 96);
+        int margin = MulDiv(24, static_cast<int>(dpi), 96);
+        int pipX = std::max(workArea.left, workArea.right - pipW - margin);
+        int pipY = std::max(workArea.top, workArea.bottom - pipH - margin);
+        SetWindowPos(hwnd, HWND_TOPMOST, pipX, pipY, pipW, pipH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        if (gState->webview) {
+            gState->webview->ExecuteScript(
+                L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(true); }",
+                nullptr
+            );
+        }
+    } else {
+        gState->isPipMode = false;
+        SetWindowLongW(hwnd, GWL_STYLE, gState->prePipStyle);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, gState->prePipExStyle);
+        SetWindowPlacement(hwnd, &gState->prePipPlacement);
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW
+        );
+        if (gState->webview) {
+            gState->webview->ExecuteScript(
+                L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(false); }",
+                nullptr
+            );
+        }
+    }
+    resizeWebView();
+}
+
 void updateWindowTitle() {
     if (!gState || !gState->hwnd || !IsWindow(gState->hwnd)) {
         return;
@@ -934,6 +997,14 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
     } else if (*msgType == "routeChanged") {
         cancelBlankWatchdog();
         pushUpdateBannerIfReady();
+        if (gState->isPipMode) {
+            const auto* urlField = parsedOpt->getField("url");
+            auto urlStr = urlField ? urlField->asString() : std::nullopt;
+            const std::string& checkUrl = urlStr ? *urlStr : gState->currentMainFrameSource;
+            if (checkUrl.find("/watch/") == std::string::npos) {
+                setPictureInPictureMode(gState->hwnd, false);
+            }
+        }
     } else if (*msgType == "checkForUpdatesNow") {
         triggerManualUpdateCheck(gState->hwnd);
     } else if (*msgType == "applyUpdateNow") {
@@ -996,6 +1067,20 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         setBorderlessFullscreen(gState->hwnd, !gState->isBorderlessFullscreen);
     } else if (*msgType == "exitNativeFullscreen") {
         setBorderlessFullscreen(gState->hwnd, false);
+    } else if (*msgType == "enterPictureInPicture") {
+        if (hasRecentNativeUserInput(gState->hwnd) &&
+            gState->currentMainFrameSource.find("/watch/") != std::string::npos) {
+            setPictureInPictureMode(gState->hwnd, true);
+        }
+    } else if (*msgType == "exitPictureInPicture") {
+        setPictureInPictureMode(gState->hwnd, false);
+    } else if (*msgType == "togglePictureInPicture") {
+        if (gState->isPipMode) {
+            setPictureInPictureMode(gState->hwnd, false);
+        } else if (hasRecentNativeUserInput(gState->hwnd) &&
+                   gState->currentMainFrameSource.find("/watch/") != std::string::npos) {
+            setPictureInPictureMode(gState->hwnd, true);
+        }
     }
 }
 
@@ -1966,6 +2051,9 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                             std::string navUrlUtf8 = cinejoy::win_updater::wideToUtf8(navUrl);
                             if (gState) {
                                 gState->currentMainFrameSource = navUrlUtf8;
+                                if (gState->isPipMode && navUrlUtf8.find("/watch/") == std::string::npos) {
+                                    setPictureInPictureMode(hwnd, false);
+                                }
                             }
                             if (isSuccess) {
                                 if (!cinejoy::adblock::isCineJoyHttpsUrl(navUrlUtf8)) {
@@ -2091,6 +2179,9 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                                 gState->lastNativeUserInputTickMs = GetTickCount64();
                                 if (vkey == VK_F11 && !keyStatus.WasKeyDown) {
                                     setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
+                                    args->put_Handled(TRUE);
+                                } else if (vkey == VK_ESCAPE && !keyStatus.WasKeyDown && gState->isPipMode) {
+                                    setPictureInPictureMode(hwnd, false);
                                     args->put_Handled(TRUE);
                                 }
                             }
@@ -2615,8 +2706,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             if (mmi != nullptr) {
                 UINT dpi = getWindowDpiSafe(hwnd);
-                mmi->ptMinTrackSize.x = MulDiv(800, static_cast<int>(dpi), 96);
-                mmi->ptMinTrackSize.y = MulDiv(500, static_cast<int>(dpi), 96);
+                int minW = (gState && gState->isPipMode) ? 320 : 800;
+                int minH = (gState && gState->isPipMode) ? 180 : 500;
+                mmi->ptMinTrackSize.x = MulDiv(minW, static_cast<int>(dpi), 96);
+                mmi->ptMinTrackSize.y = MulDiv(minH, static_cast<int>(dpi), 96);
             }
             return 0;
         }
@@ -2703,6 +2796,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (wParam == VK_F11 && gState && ((lParam & (1LL << 30)) == 0)) {
                 setBorderlessFullscreen(hwnd, !gState->isBorderlessFullscreen);
+                return 0;
+            }
+            if (wParam == VK_ESCAPE && gState && gState->isPipMode) {
+                setPictureInPictureMode(hwnd, false);
                 return 0;
             }
             if (wParam == VK_ESCAPE && gState && gState->isBorderlessFullscreen) {
@@ -2876,6 +2973,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_CLOSE:
+            if (gState && gState->isPipMode) {
+                setPictureInPictureMode(hwnd, false);
+            }
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
