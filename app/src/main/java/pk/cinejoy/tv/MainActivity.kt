@@ -1,13 +1,19 @@
 package pk.cinejoy.tv
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -36,6 +42,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -63,6 +70,29 @@ class MainActivity : AppCompatActivity() {
         private const val MAX_WEBVIEW_CRASH_RECOVERIES = 3
         private const val CRASH_WINDOW_MS = 30_000L
         private const val BLANK_WATCHDOG_DELAY_MS = 12_000L
+        private const val ACTION_PIP_CONTROL = "pk.cinejoy.tv.ACTION_PIP_CONTROL"
+        private const val EXTRA_PIP_COMMAND = "pip_command"
+        private const val PIP_CMD_REWIND = "rewind"
+        private const val PIP_CMD_TOGGLE_PLAY = "toggle_play"
+        private const val PIP_CMD_FORWARD = "forward"
+        private const val PIP_REQ_REWIND = 1001
+        private const val PIP_REQ_TOGGLE_PLAY = 1002
+        private const val PIP_REQ_FORWARD = 1003
+        private const val PIP_SEEK_DELTA_MS = 10_000L
+        private const val PIP_SEEK_DELTA_SECONDS = 10
+
+        fun shouldEnterPictureInPicture(
+            isTvPlatform: Boolean,
+            sdkInt: Int,
+            isExoPlaying: Boolean,
+            isOnWatchRoute: Boolean,
+            isWebVideoPlaying: Boolean
+        ): Boolean {
+            if (isTvPlatform || sdkInt < Build.VERSION_CODES.O) {
+                return false
+            }
+            return isExoPlaying || (isOnWatchRoute && isWebVideoPlaying)
+        }
         private const val BLANK_PAGE_JS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
 
         fun deriveUserAgent(defaultUa: String, isTvPlatform: Boolean): String {
@@ -251,9 +281,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleBridgeAction(type: String, obj: JSONObject?) {
         when (type) {
-            "releaseVideoOverlay" -> isWebVideoPlaying = false
+            "releaseVideoOverlay" -> {
+                isWebVideoPlaying = false
+                updatePictureInPictureParamsIfActive()
+            }
             "setWatchSurfaceTransparent" -> setWatchSurfaceTransparent(obj?.optBoolean("transparent", false) ?: false)
-            "setWebVideoPlaying" -> isWebVideoPlaying = obj?.optBoolean("playing", false) ?: false
+            "setWebVideoPlaying" -> {
+                isWebVideoPlaying = obj?.optBoolean("playing", false) ?: false
+                updatePictureInPictureParamsIfActive()
+            }
+            "enterPictureInPicture" -> {
+                if (!BuildConfig.IS_TV_PLATFORM && hasRecentNativeUserGesture()) {
+                    tryEnterPictureInPicture()
+                }
+            }
             "setInputFocused" -> isWebInputFocused = obj?.optBoolean("focused", false) ?: false
             "setVideoFitMode" -> {
                 val mode = obj?.optString("mode", "") ?: ""
@@ -550,6 +591,24 @@ class MainActivity : AppCompatActivity() {
                 handlePulseMouseHover()
             }
         }
+
+        @JavascriptInterface
+        fun enterPictureInPicture(token: String?) {
+            runIfTrustedOrigin(token) {
+                handleBridgeAction("enterPictureInPicture", null)
+            }
+        }
+    }
+
+    private var pipReceiverRegistered = false
+    private val pipControlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_CONTROL || isFinishing || isDestroyed) {
+                return
+            }
+            val cmd = intent.getStringExtra(EXTRA_PIP_COMMAND) ?: return
+            handlePipControlCommand(cmd)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -600,6 +659,15 @@ class MainActivity : AppCompatActivity() {
                 val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
                 view.setPadding(0, 0, 0, imeBottom)
                 insets
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pipReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    this,
+                    pipControlReceiver,
+                    IntentFilter(ACTION_PIP_CONTROL),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                pipReceiverRegistered = true
             }
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -714,6 +782,9 @@ class MainActivity : AppCompatActivity() {
             },
             onPlaybackClosed = { positionMs ->
                 reportNativePlayerPositionToWeb(positionMs)
+            },
+            onIsPlayingChangedCallback = {
+                updatePictureInPictureParamsIfActive()
             }
         )
         controller.applyFitMode(pendingVideoFitMode)
@@ -1458,21 +1529,121 @@ class MainActivity : AppCompatActivity() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
     }
 
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (BuildConfig.IS_TV_PLATFORM || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun createPipRemoteAction(
+        requestCode: Int,
+        command: String,
+        iconResId: Int,
+        title: String
+    ): RemoteAction {
+        val intent = Intent(ACTION_PIP_CONTROL)
+            .setPackage(packageName)
+            .putExtra(EXTRA_PIP_COMMAND, command)
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return RemoteAction(Icon.createWithResource(this, iconResId), title, title, pendingIntent)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPictureInPictureParams(): PictureInPictureParams {
+        val player = exoPlayerController
+        val isPlayingNow = if (player != null && player.isVisible()) {
+            player.isPlaying()
+        } else {
+            isWebVideoPlaying
+        }
+        val playPauseIcon = if (isPlayingNow) {
+            android.R.drawable.ic_media_pause
+        } else {
+            android.R.drawable.ic_media_play
+        }
+        val playPauseTitle = if (isPlayingNow) "Pause" else "Play"
+        val actions = listOf(
+            createPipRemoteAction(PIP_REQ_REWIND, PIP_CMD_REWIND, android.R.drawable.ic_media_rew, "Back 10s"),
+            createPipRemoteAction(PIP_REQ_TOGGLE_PLAY, PIP_CMD_TOGGLE_PLAY, playPauseIcon, playPauseTitle),
+            createPipRemoteAction(PIP_REQ_FORWARD, PIP_CMD_FORWARD, android.R.drawable.ic_media_ff, "Forward 10s")
+        )
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(actions)
+            .build()
+    }
+
+    private fun updatePictureInPictureParamsIfActive() {
+        if (BuildConfig.IS_TV_PLATFORM || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isDestroyed) {
             return
         }
-        val shouldPip = exoPlayerController?.isPlaying() == true || (isOnWatchRoute() && isWebVideoPlaying)
-        if (shouldPip) {
+        if (isInPictureInPictureModeCompat()) {
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
+                setPictureInPictureParams(buildPictureInPictureParams())
             } catch (_: Throwable) {
             }
         }
+    }
+
+    private fun handlePipControlCommand(command: String) {
+        val player = exoPlayerController
+        if (player != null && player.isVisible()) {
+            when (command) {
+                PIP_CMD_REWIND -> player.seekByMs(-PIP_SEEK_DELTA_MS)
+                PIP_CMD_TOGGLE_PLAY -> player.togglePlayPause()
+                PIP_CMD_FORWARD -> player.seekByMs(PIP_SEEK_DELTA_MS)
+            }
+            updatePictureInPictureParamsIfActive()
+            return
+        }
+        if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        val js = when (command) {
+            PIP_CMD_REWIND -> "(function(){try{var v=document.querySelector('video');if(v){v.currentTime=Math.max(0,(v.currentTime||0)-$PIP_SEEK_DELTA_SECONDS);}}catch(e){}})();"
+            PIP_CMD_TOGGLE_PLAY -> "(function(){try{var v=document.querySelector('video');if(v){if(v.paused){v.play();}else{v.pause();}}}catch(e){}})();"
+            PIP_CMD_FORWARD -> "(function(){try{var v=document.querySelector('video');if(v){var d=isFinite(v.duration)&&v.duration>0?v.duration:Infinity;v.currentTime=Math.min(d,(v.currentTime||0)+$PIP_SEEK_DELTA_SECONDS);}}catch(e){}})();"
+            else -> return
+        }
+        cinejoyWebView.evaluateJavascript(js, null)
+    }
+
+    private fun applyWebPipSubtitleStyle(inPip: Boolean) {
+        if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        val js = if (inPip) {
+            "(function(){try{var s=document.getElementById('cinejoy-pip-subtitle-style');if(!s){s=document.createElement('style');s.id='cinejoy-pip-subtitle-style';s.textContent='.lp-subtitle,.lp-subtitle *{font-size:11px !important;line-height:1.15 !important;padding:1px 3px !important;}video::cue{font-size:11px !important;line-height:1.15 !important;}';(document.head||document.documentElement).appendChild(s);}document.documentElement.classList.add('cinejoy-pip-active');}catch(e){}})();"
+        } else {
+            "(function(){try{var s=document.getElementById('cinejoy-pip-subtitle-style');if(s&&s.parentNode){s.parentNode.removeChild(s);}document.documentElement.classList.remove('cinejoy-pip-active');}catch(e){}})();"
+        }
+        cinejoyWebView.evaluateJavascript(js, null)
+    }
+
+    private fun tryEnterPictureInPicture(): Boolean {
+        if (isFinishing || isDestroyed) {
+            return false
+        }
+        val shouldPip = shouldEnterPictureInPicture(
+            isTvPlatform = BuildConfig.IS_TV_PLATFORM,
+            sdkInt = Build.VERSION.SDK_INT,
+            isExoPlaying = exoPlayerController?.isPlaying() == true,
+            isOnWatchRoute = isOnWatchRoute(),
+            isWebVideoPlaying = isWebVideoPlaying
+        )
+        if (!shouldPip || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return false
+        }
+        return try {
+            enterPictureInPictureMode(buildPictureInPictureParams())
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        tryEnterPictureInPicture()
     }
 
     override fun onPictureInPictureModeChanged(
@@ -1480,7 +1651,11 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (!isInPictureInPictureMode && !isWebViewDestroyed) {
+        exoPlayerController?.setPipSubtitleScale(isInPictureInPictureMode)
+        applyWebPipSubtitleStyle(isInPictureInPictureMode)
+        if (isInPictureInPictureMode) {
+            updatePictureInPictureParamsIfActive()
+        } else if (!isWebViewDestroyed) {
             enterFullscreenImmersiveMode()
         }
     }
@@ -1849,6 +2024,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            try {
+                unregisterReceiver(pipControlReceiver)
+            } catch (_: Throwable) {
+            }
+            pipReceiverRegistered = false
+        }
         try {
             activeConfirmDialog?.dismiss()
         } catch (_: Throwable) {

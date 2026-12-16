@@ -539,3 +539,46 @@ jobs:
             --title "CineJoy ${TAG_NAME}" \
             --notes-file release-notes.md \
             --latest
+
+      - name: Sync Gitea Mirror Release
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEA_TOKEN:-}" ]; then
+            exit 0
+          fi
+          TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
+          API_BASE="https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases"
+          EXISTING_ID="$(curl -sS -H "Authorization: token ${GITEA_TOKEN}" "${API_BASE}/tags/${TAG_NAME}" | python3 -c 'import sys, json
+          try:
+              data = json.load(sys.stdin)
+              print(data.get("id", ""))
+          except Exception:
+              print("")')"
+          if [ -n "${EXISTING_ID}" ]; then
+            curl -fsSL -X DELETE -H "Authorization: token ${GITEA_TOKEN}" "${API_BASE}/${EXISTING_ID}" >/dev/null
+          fi
+          PAYLOAD="$(TAG_NAME="${TAG_NAME}" python3 -c 'import json, os
+          body = open("release-notes.md", "r", encoding="utf-8").read()
+          tag = os.environ["TAG_NAME"]
+          print(json.dumps({"tag_name": tag, "name": f"CineJoy {tag}", "body": body, "draft": False, "prerelease": False}))')"
+          RELEASE_ID="$(curl -fsSL -X POST \
+            -H "Authorization: token ${GITEA_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "${PAYLOAD}" \
+            "${API_BASE}" | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')"
+          for ASSET in \
+            ./release-assets/cinejoy-firestick.apk \
+            ./release-assets/cinejoy-android.apk \
+            ./release-assets/cinejoy-ios.ipa \
+            ./release-assets/cinejoy-macos-arm64.zip \
+            ./release-assets/cinejoy-macos-arm64.dmg \
+            ./release-assets/cinejoy-windows.exe \
+            ./release-assets/SHA256SUMS.txt; do
+            NAME="$(basename "${ASSET}")"
+            curl -fsSL -X POST \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -F "attachment=@${ASSET}" \
+              "${API_BASE}/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
+          done

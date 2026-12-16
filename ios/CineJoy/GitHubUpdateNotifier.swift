@@ -297,7 +297,7 @@ final class GitHubUpdateNotifier {
     private var _lastCheckedAtMs: Int64 = 0
 
     init(
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.9",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.34",
         defaults: UserDefaults = .standard,
         metadataFetcher: MetadataFetcher? = nil
     ) {

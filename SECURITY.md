@@ -3,8 +3,11 @@
 ## Supported Versions
 
 Security fixes are released for the latest release only. CineJoy checks
-GitHub Releases for updates automatically (you can turn Auto Update on or
-off in Settings), so staying on the latest release is the safest option.
+GitHub Releases for updates automatically with fallback to the official
+`git.jewguard.dev` backup mirror (you can turn Auto Update on or off in
+Settings), so staying on the latest release is the safest option. Download
+CineJoy only from GitHub Releases or the official `git.jewguard.dev` backup
+mirror.
 
 | Version       | Supported          |
 | ------------- | ------------------ |

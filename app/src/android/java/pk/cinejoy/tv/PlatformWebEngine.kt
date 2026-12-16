@@ -576,6 +576,53 @@ object PlatformWebEngine {
     }
     window.addEventListener("popstate", scheduleImmediateRefresh);
 
+    function requestNativePip() {
+        if (!postNativeAction("enterPictureInPicture", {}) && window.__cinejoyNative && typeof window.__cinejoyNative.enterPictureInPicture === "function") {
+            try {
+                if (isValidBridgeToken(_tk)) {
+                    window.__cinejoyNative.enterPictureInPicture(_tk);
+                }
+            } catch (ePipNative) {}
+        }
+    }
+
+    try {
+        if (typeof Document !== "undefined" && Document.prototype) {
+            Object.defineProperty(Document.prototype, "pictureInPictureEnabled", {
+                get: function() { return true; },
+                configurable: true
+            });
+        }
+    } catch (ePipProp) {}
+
+    try {
+        if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype && !HTMLVideoElement.prototype.__cjPipHooked) {
+            HTMLVideoElement.prototype.__cjPipHooked = true;
+            HTMLVideoElement.prototype.requestPictureInPicture = function() {
+                requestNativePip();
+                return Promise.resolve(null);
+            };
+        }
+    } catch (ePipHook) {}
+
+    document.addEventListener("click", function(ev) {
+        try {
+            if (!isWatchRoute()) {
+                return;
+            }
+            var target = ev && ev.target;
+            var btn = target && target.closest
+                ? target.closest('button[aria-label*="picture" i], button[title*="picture" i], [data-pip], .pip-button, .vjs-picture-in-picture-control')
+                : null;
+            if (!btn) {
+                return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            requestNativePip();
+        } catch (ePipClick) {}
+    }, true);
+
     try {
         Object.defineProperty(window, syncSlot, {
             value: function(nextTk, shouldRefresh) {
