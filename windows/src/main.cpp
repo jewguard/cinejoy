@@ -1493,8 +1493,8 @@ void attachAdblockAndNavPolicies(
                     ComPtr<ICoreWebView2WebResourceResponse> resp;
                     if (SUCCEEDED(envRef->CreateWebResourceResponse(
                             emptyStream.Get(),
-                            200,
-                            L"OK",
+                            403,
+                            L"Forbidden",
                             L"Content-Type: text/plain; charset=utf-8",
                             &resp)) && resp) {
                         args->put_Response(resp.Get());

@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 func assertTrue(_ cond: @autoclosure () -> Bool, _ msg: String) {
     if !cond() {
@@ -569,6 +570,27 @@ enum IOSTestRunner {
                     (action?["type"] as? String) == "ignore-previous-rules"
             }
             assertTrue(hasMediaExemption, "iOS content rule list exempts media extensions from path fragment blocks")
+            let hasPipeAlternation = ruleObjects.contains { rule in
+                let trigger = rule["trigger"] as? [String: Any]
+                return (trigger?["url-filter"] as? String)?.contains("|") == true
+            }
+            assertTrue(!hasPipeAlternation, "iOS content rule list contains zero pipe alternations")
+            let store = WKContentRuleListStore.default()
+            var compileDone = false
+            var compiledList: WKContentRuleList?
+            var compileErr: Error?
+            let testRuleId = "cinejoy_ios_test_rules_\(UUID().uuidString)"
+            store.compileContentRuleList(forIdentifier: testRuleId, encodedContentRuleList: ruleJSON) { list, err in
+                compiledList = list
+                compileErr = err
+                compileDone = true
+            }
+            let deadline = Date().addingTimeInterval(10.0)
+            while !compileDone && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+            }
+            store.removeContentRuleList(forIdentifier: testRuleId, completionHandler: nil)
+            assertTrue(compileDone && compileErr == nil && compiledList != nil, "iOS WKContentRuleListStore compiles rule list cleanly")
         } else {
             assertTrue(false, "iOS content rule list JSON parses for media exemption check")
         }

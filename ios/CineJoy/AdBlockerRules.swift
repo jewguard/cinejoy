@@ -601,51 +601,59 @@ enum AdBlockerRules {
         }
         for ext in mediaExtensions.sorted() {
             let escaped = NSRegularExpression.escapedPattern(for: ext)
-            let rule: [String: Any] = [
-                "trigger": [
-                    "url-filter": "^https?://[^?#]+" + escaped + "([?#]|$)"
-                ],
-                "action": [
-                    "type": "ignore-previous-rules"
+            for suffix in ["[?#]", "$"] {
+                let rule: [String: Any] = [
+                    "trigger": [
+                        "url-filter": "^https?://[^?#]+" + escaped + suffix
+                    ],
+                    "action": [
+                        "type": "ignore-previous-rules"
+                    ]
                 ]
-            ]
-            rules.append(rule)
+                rules.append(rule)
+            }
         }
         for domain in blockedHosts.sorted() {
             let escaped = NSRegularExpression.escapedPattern(for: domain)
-            let rule: [String: Any] = [
-                "trigger": [
-                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
-                ],
-                "action": [
-                    "type": "block"
+            for suffix in ["[/:?#]", "$"] {
+                let rule: [String: Any] = [
+                    "trigger": [
+                        "url-filter": "^https?://([^/]+\\.)?" + escaped + suffix
+                    ],
+                    "action": [
+                        "type": "block"
+                    ]
                 ]
-            ]
-            rules.append(rule)
+                rules.append(rule)
+            }
         }
         for exact in allowedServiceExactHosts {
             let escaped = NSRegularExpression.escapedPattern(for: exact)
-            let rule: [String: Any] = [
-                "trigger": [
-                    "url-filter": "^https?://" + escaped + "([/:?#]|$)"
-                ],
-                "action": [
-                    "type": "ignore-previous-rules"
+            for suffix in ["[/:?#]", "$"] {
+                let rule: [String: Any] = [
+                    "trigger": [
+                        "url-filter": "^https?://" + escaped + suffix
+                    ],
+                    "action": [
+                        "type": "ignore-previous-rules"
+                    ]
                 ]
-            ]
-            rules.append(rule)
+                rules.append(rule)
+            }
         }
         for base in allowedServiceSuffixHosts {
             let escaped = NSRegularExpression.escapedPattern(for: base)
-            let rule: [String: Any] = [
-                "trigger": [
-                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "([/:?#]|$)"
-                ],
-                "action": [
-                    "type": "ignore-previous-rules"
+            for suffix in ["[/:?#]", "$"] {
+                let rule: [String: Any] = [
+                    "trigger": [
+                        "url-filter": "^https?://([^/]+\\.)?" + escaped + suffix
+                    ],
+                    "action": [
+                        "type": "ignore-previous-rules"
+                    ]
                 ]
-            ]
-            rules.append(rule)
+                rules.append(rule)
+            }
         }
         guard let jsonData = try? JSONSerialization.data(withJSONObject: rules, options: []) else {
             return nil

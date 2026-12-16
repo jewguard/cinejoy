@@ -618,7 +618,7 @@ final class GitHubUpdater {
     }
 
     init(
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.9",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.34",
         updatesRootOverride: URL? = nil,
         targetBundleOverride: URL? = nil,
         processLauncher: ProcessLauncher? = nil,

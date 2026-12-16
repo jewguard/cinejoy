@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -44,7 +45,8 @@ class CineJoyExoPlayerController(
     private val isInPipProvider: () -> Boolean,
     private val onStateChanged: (Boolean) -> Unit,
     private val on4kPlaybackChanged: (Boolean) -> Unit = {},
-    private val onPlaybackClosed: (Long) -> Unit = {}
+    private val onPlaybackClosed: (Long) -> Unit = {},
+    private val onIsPlayingChangedCallback: (Boolean) -> Unit = {}
 ) : DefaultLifecycleObserver {
 
     companion object {
@@ -242,7 +244,13 @@ class CineJoyExoPlayerController(
             if (playbackState == Player.STATE_READY) {
                 hasReachedReady = true
                 retryCount = 0
+            } else if (playbackState == Player.STATE_ENDED) {
+                closePlayer()
             }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            onIsPlayingChangedCallback(isPlaying)
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -312,6 +320,29 @@ class CineJoyExoPlayerController(
     fun isControllerVisible(): Boolean = playerView.isControllerFullyVisible
 
     fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
+
+    fun togglePlayPause() {
+        val player = exoPlayer ?: return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
+    fun seekByMs(deltaMs: Long) {
+        val player = exoPlayer ?: return
+        val duration = player.duration
+        val rawTarget = (player.currentPosition + deltaMs).coerceAtLeast(0L)
+        val target = if (duration > 0L) min(rawTarget, duration) else rawTarget
+        player.seekTo(target)
+    }
+
+    fun setPipSubtitleScale(inPip: Boolean) {
+        playerView.subtitleView?.setFractionalTextSize(
+            if (inPip) 0.032f else SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+        )
+    }
 
     fun openStream(url: String, headers: Map<String, String>, startPositionMs: Long = 0L) {
         if (!AdBlockerFilter.isAllowedMediaUrl(url)) {

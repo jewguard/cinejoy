@@ -164,7 +164,7 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 - Full remote D-pad navigation on Fire TV
 - Auto-hiding playback controls after 3 seconds of inactivity
 - Automatic reconnection on dropped or unstable networks
-- Built-in GitHub Releases updater with an Auto Update toggle in Settings
+- Built-in GitHub Releases updater with automatic fallback to the official `git.jewguard.dev` backup mirror and an Auto Update toggle in Settings (download CineJoy only from GitHub Releases or the official `git.jewguard.dev` backup mirror)
 
 ## Community
 

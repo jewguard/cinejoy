@@ -828,6 +828,16 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(AdBlockerFilter.isBlockedUrl("https://cinejoy.pk/watch/123?q=hello world"))
     }
 
+    @Test
+    fun pictureInPictureGuardsRespectPlatformSdkAndPlaybackState() {
+        assertFalse(MainActivity.shouldEnterPictureInPicture(true, 34, true, true, true))
+        assertFalse(MainActivity.shouldEnterPictureInPicture(false, 25, true, true, true))
+        assertTrue(MainActivity.shouldEnterPictureInPicture(false, 26, true, false, false))
+        assertTrue(MainActivity.shouldEnterPictureInPicture(false, 34, false, true, true))
+        assertFalse(MainActivity.shouldEnterPictureInPicture(false, 34, false, true, false))
+        assertFalse(MainActivity.shouldEnterPictureInPicture(false, 34, false, false, true))
+    }
+
     private fun createInMemoryPrefs(): SharedPreferences {
         val backing = mutableMapOf<String, Any?>()
         lateinit var editorProxy: SharedPreferences.Editor
