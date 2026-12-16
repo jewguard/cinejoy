@@ -578,22 +578,25 @@ enum MacTestRunner {
                 return (trigger?["url-filter"] as? String)?.contains("|") == true
             }
             assertTrue(!macHasPipe, "macOS content rule list contains zero pipe alternations")
-            let store = WKContentRuleListStore.default()
-            var compileDone = false
-            var compiledList: WKContentRuleList?
-            var compileErr: Error?
-            let testRuleId = "cinejoy_macos_test_rules_\(UUID().uuidString)"
-            store.compileContentRuleList(forIdentifier: testRuleId, encodedContentRuleList: macRuleJSON) { list, err in
-                compiledList = list
-                compileErr = err
-                compileDone = true
+            if let store = WKContentRuleListStore.default() {
+                var compileDone = false
+                var compiledList: WKContentRuleList?
+                var compileErr: Error?
+                let testRuleId = "cinejoy_macos_test_rules_\(UUID().uuidString)"
+                store.compileContentRuleList(forIdentifier: testRuleId, encodedContentRuleList: macRuleJSON) { list, err in
+                    compiledList = list
+                    compileErr = err
+                    compileDone = true
+                }
+                let deadline = Date().addingTimeInterval(10.0)
+                while !compileDone && Date() < deadline {
+                    RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+                }
+                store.removeContentRuleList(forIdentifier: testRuleId, completionHandler: nil)
+                assertTrue(compileDone && compileErr == nil && compiledList != nil, "macOS WKContentRuleListStore compiles rule list cleanly")
+            } else {
+                assertTrue(false, "macOS WKContentRuleListStore.default() available")
             }
-            let deadline = Date().addingTimeInterval(10.0)
-            while !compileDone && Date() < deadline {
-                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
-            }
-            store.removeContentRuleList(forIdentifier: testRuleId, completionHandler: nil)
-            assertTrue(compileDone && compileErr == nil && compiledList != nil, "macOS WKContentRuleListStore compiles rule list cleanly")
         } else {
             assertTrue(false, "macOS content rule list JSON parses for WKContentRuleListStore check")
         }
