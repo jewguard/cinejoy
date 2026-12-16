@@ -569,6 +569,11 @@ enum MacTestRunner {
         assertTrue(macSanitizedRange["Cookie"] == nil, "macOS sanitizeMediaHeaders strips Cookie header")
         assertTrue(DesktopWebScripts.documentStartSource.contains("seenKeys"), "macOS subtitle pruner deduplicates without dropping non-English tracks")
         assertTrue(!DesktopWebScripts.documentStartSource.contains("syncTimedOut"), "macOS script omits dead syncTimedOut branch")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("pictureInPictureEnabled"), "macOS documentStartSource polyfills pictureInPictureEnabled")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("pictureInPictureElement"), "macOS documentStartSource polyfills pictureInPictureElement")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("exitPictureInPicture"), "macOS documentStartSource polyfills exitPictureInPicture")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("webkitSetPresentationMode"), "macOS documentStartSource bridges requestPictureInPicture to webkitSetPresentationMode")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("_cjPipHandled"), "macOS documentStartSource guards PiP click fallback against double-toggle")
 
         if let macRuleJSON = AdBlockerRules.buildContentRuleListJSON(),
            let macRuleData = macRuleJSON.data(using: .utf8),

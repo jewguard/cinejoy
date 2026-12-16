@@ -1452,6 +1452,104 @@ enum DesktopWebScripts {
         }
     }
 
+    (function() {
+        var _cjPipHandled = false;
+        function isWatchPipRoute() {
+            return location.pathname.indexOf("/watch/") !== -1;
+        }
+        function canUseWebKitPip(v) {
+            return !!(v && typeof v.webkitSetPresentationMode === "function" && (!v.webkitSupportsPresentationMode || v.webkitSupportsPresentationMode("picture-in-picture")));
+        }
+        function toggleWebKitPip(v) {
+            if (!canUseWebKitPip(v)) {
+                return false;
+            }
+            _cjPipHandled = true;
+            setTimeout(function() { _cjPipHandled = false; }, 0);
+            var nextMode = v.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+            v.webkitSetPresentationMode(nextMode);
+            return true;
+        }
+        try {
+            if (typeof Document !== "undefined" && Document.prototype) {
+                var origPipEnabledDesc = Object.getOwnPropertyDescriptor(Document.prototype, "pictureInPictureEnabled");
+                Object.defineProperty(Document.prototype, "pictureInPictureEnabled", {
+                    get: function() {
+                        if (origPipEnabledDesc && origPipEnabledDesc.get && origPipEnabledDesc.get.call(this)) {
+                            return true;
+                        }
+                        return typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype && (typeof HTMLVideoElement.prototype.webkitSetPresentationMode === "function" || typeof HTMLVideoElement.prototype.requestPictureInPicture === "function");
+                    },
+                    configurable: true
+                });
+                var origPipElDesc = Object.getOwnPropertyDescriptor(Document.prototype, "pictureInPictureElement");
+                Object.defineProperty(Document.prototype, "pictureInPictureElement", {
+                    get: function() {
+                        var nativeEl = (origPipElDesc && origPipElDesc.get) ? origPipElDesc.get.call(this) : null;
+                        if (nativeEl) {
+                            return nativeEl;
+                        }
+                        var vids = document.querySelectorAll("video");
+                        for (var i = 0; i < vids.length; i++) {
+                            if (vids[i].webkitPresentationMode === "picture-in-picture") {
+                                return vids[i];
+                            }
+                        }
+                        return null;
+                    },
+                    configurable: true
+                });
+                var origExitPip = Document.prototype.exitPictureInPicture;
+                Document.prototype.exitPictureInPicture = function() {
+                    var vids = document.querySelectorAll("video");
+                    for (var i = 0; i < vids.length; i++) {
+                        if (vids[i].webkitPresentationMode === "picture-in-picture" && typeof vids[i].webkitSetPresentationMode === "function") {
+                            vids[i].webkitSetPresentationMode("inline");
+                            return Promise.resolve();
+                        }
+                    }
+                    if (typeof origExitPip === "function") {
+                        return origExitPip.apply(this, arguments);
+                    }
+                    return Promise.resolve();
+                };
+            }
+        } catch (ePipDoc) {}
+        try {
+            if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype && !HTMLVideoElement.prototype.__cjPipPolyfilled) {
+                HTMLVideoElement.prototype.__cjPipPolyfilled = true;
+                var origReqPip = HTMLVideoElement.prototype.requestPictureInPicture;
+                HTMLVideoElement.prototype.requestPictureInPicture = function() {
+                    if (toggleWebKitPip(this)) {
+                        return Promise.resolve({ width: 320, height: 180, addEventListener: function(){}, removeEventListener: function(){} });
+                    }
+                    if (typeof origReqPip === "function") {
+                        return origReqPip.apply(this, arguments);
+                    }
+                    return Promise.reject(new Error("Picture-in-Picture is not supported"));
+                };
+            }
+        } catch (ePipVid) {}
+        document.addEventListener("click", function(ev) {
+            try {
+                if (_cjPipHandled || !isWatchPipRoute()) {
+                    return;
+                }
+                var target = ev && ev.target;
+                var btn = target && target.closest
+                    ? target.closest('button[aria-label="Picture in Picture"], button[title="Picture in Picture"], button[aria-label*="picture in picture" i], button[aria-label*="picture-in-picture" i], button[title*="picture in picture" i], button[title*="picture-in-picture" i], [data-pip], .pip-button, .vjs-picture-in-picture-control')
+                    : null;
+                if (!btn) {
+                    return;
+                }
+                var vid = document.querySelector("video");
+                if (vid) {
+                    toggleWebKitPip(vid);
+                }
+            } catch (ePipClick) {}
+        }, false);
+    })();
+
     try {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
     } catch (e) {}

@@ -6,7 +6,7 @@
 
 namespace cinejoy::scripts {
 
-inline constexpr std::array<const wchar_t*, 29> kDocumentStartScriptChunks = {
+inline constexpr std::array<const wchar_t*, 30> kDocumentStartScriptChunks = {
 LR"CJJS0(
 (function() {
     if (window !== window.top) {
@@ -2850,8 +2850,81 @@ LR"CJJS28(            document.documentElement.classList.remove("cinejoy-watch-a
     } else {
         attachDomHooks();
     }
-})();
 )CJJS28",
+LR"CJJS29(    var _cjPipHandled = false;
+    function injectPipStyles() {
+        if (document.getElementById("cinejoy-pip-style")) {
+            return;
+        }
+        var target = document.head || document.documentElement;
+        if (!target) {
+            return;
+        }
+        var st = document.createElement("style");
+        st.id = "cinejoy-pip-style";
+        st.type = "text/css";
+        st.textContent =
+            "html.cinejoy-pip-active .player-root { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; z-index: 9999 !important; }" +
+            "html.cinejoy-pip-active .lp-subtitle, html.cinejoy-pip-active .lp-subtitle *, html.cinejoy-pip-active video::cue { font-size: 11px !important; line-height: 1.2 !important; }";
+        target.appendChild(st);
+    }
+    window.__cinejoySetPipActive = function(active) {
+        if (active) {
+            injectPipStyles();
+            document.documentElement.classList.add("cinejoy-pip-active");
+        } else {
+            document.documentElement.classList.remove("cinejoy-pip-active");
+        }
+    };
+    function triggerWindowsPipToggle() {
+        _cjPipHandled = true;
+        setTimeout(function() { _cjPipHandled = false; }, 0);
+        postNative({ type: "togglePictureInPicture" });
+    }
+    try {
+        if (typeof Document !== "undefined" && Document.prototype) {
+            Object.defineProperty(Document.prototype, "pictureInPictureEnabled", {
+                get: function() { return true; },
+                configurable: true
+            });
+            Object.defineProperty(Document.prototype, "pictureInPictureElement", {
+                get: function() {
+                    return document.documentElement.classList.contains("cinejoy-pip-active") ? document.querySelector("video") : null;
+                },
+                configurable: true
+            });
+            Document.prototype.exitPictureInPicture = function() {
+                postNative({ type: "exitPictureInPicture" });
+                return Promise.resolve();
+            };
+        }
+    } catch (ePipDoc) {}
+    try {
+        if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype && !HTMLVideoElement.prototype.__cjPipHooked) {
+            HTMLVideoElement.prototype.__cjPipHooked = true;
+            HTMLVideoElement.prototype.requestPictureInPicture = function() {
+                triggerWindowsPipToggle();
+                return Promise.resolve({ width: 320, height: 180, addEventListener: function(){}, removeEventListener: function(){} });
+            };
+        }
+    } catch (ePipVid) {}
+    document.addEventListener("click", function(ev) {
+        try {
+            if (_cjPipHandled || location.pathname.indexOf("/watch/") === -1) {
+                return;
+            }
+            var target = ev && ev.target;
+            var btn = target && target.closest
+                ? target.closest('button[aria-label="Picture in Picture"], button[title="Picture in Picture"], button[aria-label*="picture in picture" i], button[aria-label*="picture-in-picture" i], button[title*="picture in picture" i], button[title*="picture-in-picture" i], [data-pip], .pip-button, .vjs-picture-in-picture-control')
+                : null;
+            if (!btn) {
+                return;
+            }
+            triggerWindowsPipToggle();
+        } catch (ePipClick) {}
+    }, false);
+})();
+)CJJS29",
 };
 
 inline std::wstring buildDocumentStartScript() {
