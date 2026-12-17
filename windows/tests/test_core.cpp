@@ -2,6 +2,7 @@
 #include "../src/updater.hpp"
 #include "../src/updater_core.hpp"
 #include "../src/web_scripts.hpp"
+#include "../src/window_modes.hpp"
 
 #include <cstdlib>
 #include <cwchar>
@@ -278,6 +279,11 @@ int main() {
     expect(cl.added.size() == 1 && cl.added[0] == "Lightweight Windows app", "added parsed");
     expect(cl.fixed.size() == 1 && cl.fixed[0] == "Auth retry on 502", "fixed parsed");
     expect(cl.removed.size() == 1 && cl.removed[0] == "Fullscreen button", "removed parsed");
+    {
+        auto plainCl = parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n");
+        expect(plainCl.fixed.size() == 2 && plainCl.fixed[0] == "Faster loading", "plain Fixed heading parsed");
+        expect(parseShortChangelog("Fixed Back button\n- Not an item\n").fixed.empty(), "sentence is not a heading");
+    }
 
     auto bannerApply = buildBannerJson("1.0.4", cl, true);
     expect(bannerApply.find("\"version\":\"1.0.4\"") != std::string::npos, "banner json version");
@@ -605,6 +611,19 @@ int main() {
         WinHttpCloseHandle(hConn);
         ctx.closeSessionAfterJoin();
         expect(ctx.activeSession == nullptr, "session closed after join");
+    }
+
+    expect(cinejoy::updater::isAllowedReleasePageUrl("https://git.jewguard.dev/admin/cinejoy/releases/latest"), "Gitea fallback release page passes the allow-list");
+
+    {
+        using cinejoy::window_modes::pipWindowStyle;
+        DWORD maximized = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE;
+        DWORD pip = pipWindowStyle(maximized);
+        expect((pip & WS_MAXIMIZE) == 0, "small window drops the maximized flag");
+        expect((pip & WS_MINIMIZE) == 0, "small window drops the minimized flag");
+        expect((pip & (WS_MAXIMIZEBOX | WS_MINIMIZEBOX)) == 0, "small window has no min or max buttons");
+        expect((pip & WS_THICKFRAME) != 0 && (pip & WS_CAPTION) != 0, "small window can still be moved and resized");
+        expect((pipWindowStyle(WS_OVERLAPPEDWINDOW | WS_MINIMIZE) & WS_MINIMIZE) == 0, "minimized flag is dropped too");
     }
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";

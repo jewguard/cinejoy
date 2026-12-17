@@ -261,7 +261,7 @@ final class GitHubUpdateNotifier {
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!
     static let latestGiteaReleaseAPIURL = URL(string: "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest")!
     static let fallbackReleasesPageURL = URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!
-    static let fallbackGiteaReleasesPageURL = URL(string: "https://git.jewguard.dev/admin/cinejoy/releases")!
+    static let fallbackGiteaReleasesPageURL = URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/latest")!
     static let giteaHost = "git.jewguard.dev"
     static let expectedAssetName = "cinejoy-ios.ipa"
     static let checksumsAssetName = "SHA256SUMS.txt"
@@ -530,6 +530,11 @@ final class GitHubUpdateNotifier {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { continue }
             let lower = line.lowercased()
+            let bare = lower.hasSuffix(":") ? String(lower.dropLast()).trimmingCharacters(in: .whitespaces) : lower
+            if bare == "added" || bare == "fixed" || bare == "removed" {
+                section = bare
+                continue
+            }
             if lower.hasPrefix("### ") || lower.hasPrefix("## ") {
                 let heading = lower.drop(while: { $0 == "\u{23}" }).trimmingCharacters(in: .whitespaces)
                 if heading.hasPrefix("added") {
@@ -848,8 +853,10 @@ final class GitHubUpdateNotifier {
         }
         let manualWaiters = completions.filter { $0.0 }.map { $0.1 }
         let autoWaiters = completions.filter { !$0.0 }.map { $0.1 }
+        let dismissedVersion = defaults.string(forKey: Self.dismissedKey)
+        let autoNotice = (existingNotice?.version == dismissedVersion) ? nil : existingNotice
         if !autoWaiters.isEmpty {
-            if let cached = existingNotice {
+            if let cached = autoNotice {
                 dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .available, notice: cached, message: "Update available.", source: .github, currentVersion: currentVersion, latestVersion: cached.version, lastCheckedAtMs: nowMs))
             } else {
                 dispatchAll(autoWaiters, IOSUpdateCheckResult(status: .upToDate, notice: nil, message: "You're up to date.", source: .github, currentVersion: currentVersion, latestVersion: latest, lastCheckedAtMs: nowMs))

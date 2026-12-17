@@ -17,6 +17,7 @@
 #include "adblock.hpp"
 #include "updater.hpp"
 #include "web_scripts.hpp"
+#include "window_modes.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -243,6 +244,7 @@ struct AppState {
     bool isWebViewSuspended = false;
     bool needsWebViewRecreation = false;
     bool pendingNavRetryOnRestore = false;
+    bool errorRetryArmed = false;
     bool updateTimersPaused = false;
     bool initialUpdateCheckTriggered = false;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
@@ -475,6 +477,7 @@ void dismissSplash() {
 void hideErrorOverlay() {
     if (!gState || !gState->hwnd) return;
     KillTimer(gState->hwnd, kErrorRetryTimerId);
+    gState->errorRetryArmed = false;
     gState->failedNavAttempts = 0;
     gState->pendingNavRetryOnRestore = false;
     if (gState->errorOverlayHwnd) {
@@ -577,6 +580,7 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
     }
 
     KillTimer(gState->hwnd, kErrorRetryTimerId);
+    gState->errorRetryArmed = false;
     bool withinRetryCap = gState->failedNavAttempts < kMaxNavAutoRetries;
     if (allowAutoRetry && withinRetryCap && !gState->needsWebViewRecreation) {
         int shift = std::min(gState->failedNavAttempts, 2);
@@ -595,6 +599,7 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
         } else {
             gState->pendingNavRetryOnRestore = false;
             SetTimer(gState->hwnd, kErrorRetryTimerId, static_cast<UINT>(delaySec * 1000), nullptr);
+            gState->errorRetryArmed = true;
         }
     } else {
         gState->pendingNavRetryOnRestore = false;
@@ -607,6 +612,8 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
     }
 }
 
+void setPictureInPictureMode(HWND hwnd, bool enable);
+
 void setBorderlessFullscreen(HWND hwnd, bool enable) {
     if (!gState) return;
     if (IsIconic(hwnd)) {
@@ -616,6 +623,9 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
         return;
     }
     if (gState->isBorderlessFullscreen == enable) return;
+    if (enable && gState->isPipMode) {
+        setPictureInPictureMode(hwnd, false);
+    }
     DWORD style = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
     if (enable) {
         MONITORINFO mi{sizeof(MONITORINFO)};
@@ -674,8 +684,7 @@ void setPictureInPictureMode(HWND hwnd, bool enable) {
         gState->prePipStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
         gState->prePipExStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_EXSTYLE));
         gState->isPipMode = true;
-        DWORD pipStyle = (gState->prePipStyle & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) |
-                         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE;
+        DWORD pipStyle = cinejoy::window_modes::pipWindowStyle(gState->prePipStyle);
         DWORD pipExStyle = (gState->prePipExStyle | WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
         SetWindowLongW(hwnd, GWL_STYLE, pipStyle);
         SetWindowLongW(hwnd, GWL_EXSTYLE, pipExStyle);
@@ -1383,6 +1392,11 @@ LRESULT CALLBACK promptWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             }
             DestroyWindow(hwnd);
             return 0;
+        case WM_DESTROY:
+            if (st) {
+                st->finished = true;
+            }
+            break;
         default:
             break;
     }
@@ -1445,7 +1459,13 @@ bool showHostPromptDialog(
     if (owner) EnableWindow(owner, FALSE);
     SetFocus(st.editHwnd);
     MSG msg{};
-    while (!st.finished && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    bool quitSeen = false;
+    while (!st.finished && IsWindow(dlg)) {
+        BOOL got = GetMessageW(&msg, nullptr, 0, 0);
+        if (got <= 0) {
+            quitSeen = (got == 0);
+            break;
+        }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
             SendMessageW(dlg, WM_CLOSE, 0, 0);
             continue;
@@ -1457,9 +1477,16 @@ bool showHostPromptDialog(
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (owner) {
+    if (IsWindow(dlg)) {
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
+        DestroyWindow(dlg);
+    }
+    if (owner && IsWindow(owner)) {
         EnableWindow(owner, TRUE);
         SetForegroundWindow(owner);
+    }
+    if (quitSeen) {
+        PostQuitMessage(static_cast<int>(msg.wParam));
     }
     if (st.accepted) {
         outValue = st.result;
@@ -2067,6 +2094,12 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                                 hideErrorOverlay();
                                 pushBridgeTokenToWeb();
                                 syncNativeAutoUpdateStateToWeb();
+                                if (gState && gState->isPipMode && gState->webview) {
+                                    gState->webview->ExecuteScript(
+                                        L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(true); }",
+                                        nullptr
+                                    );
+                                }
                                 pushUpdateBannerIfReady();
                                 scheduleBlankWatchdog(hwnd, navUrl);
                                 return S_OK;
@@ -2581,6 +2614,10 @@ void handleMinimizeTrim() {
     cancelBlankWatchdog();
     if (gState->hwnd && IsWindow(gState->hwnd)) {
         KillTimer(gState->hwnd, kErrorRetryTimerId);
+        if (gState->errorRetryArmed) {
+            gState->errorRetryArmed = false;
+            gState->pendingNavRetryOnRestore = true;
+        }
         KillTimer(gState->hwnd, kUpdateInitialTimerId);
         KillTimer(gState->hwnd, kUpdatePeriodicTimerId);
         gState->updateTimersPaused = true;
@@ -2675,6 +2712,7 @@ void handleRestoreFromMinimize() {
         if (gState->pendingNavRetryOnRestore && gState->hwnd && IsWindow(gState->hwnd)) {
             gState->pendingNavRetryOnRestore = false;
             SetTimer(gState->hwnd, kErrorRetryTimerId, 1500u, nullptr);
+            gState->errorRetryArmed = true;
         }
     }
     resizeWebView();
@@ -2683,6 +2721,7 @@ void handleRestoreFromMinimize() {
 void retryNavigationNow(HWND hwnd) {
     if (!gState) return;
     KillTimer(hwnd, kErrorRetryTimerId);
+    gState->errorRetryArmed = false;
     if (gState->errorStatusHwnd) {
         SetWindowTextW(gState->errorStatusHwnd, L"Retrying...");
     }
@@ -2757,6 +2796,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_TIMER:
             if (wParam == kErrorRetryTimerId) {
                 KillTimer(hwnd, kErrorRetryTimerId);
+                if (gState) gState->errorRetryArmed = false;
                 if (!gState || (!gState->needsWebViewRecreation && !gState->isWindowMinimized)) {
                     retryNavigationNow(hwnd);
                 }

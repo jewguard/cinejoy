@@ -277,6 +277,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var pendingUpdateBannerJSON: String?
     private var pendingUpdateBannerVersion: String?
     private var pendingUpdateCanApplyInPlace = false
+    private var hasStartedInitialLoad = false
     private var dismissedBannerVersion: String?
     private var activePopups: [MacPopupWindowController] = []
     private var isRestartingForUpdate = false
@@ -343,6 +344,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func reloadWebView() {
+        hasStartedInitialLoad = true
         if errorOverlay != nil {
             handleManualRetry()
             return
@@ -480,14 +482,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         attachBrandedSplashOverlay(in: rootView)
 
-        AdBlockerRules.compileContentRuleList { [weak self] ruleList in
-            guard let self = self, let list = ruleList else { return }
-            self.compiledContentRuleList = list
-            self.webView.configuration.userContentController.add(list)
-        }
-
         let initialURL = loadSavedURL()
-        webView.load(URLRequest(url: initialURL))
+        AdBlockerRules.compileContentRuleList { [weak self] ruleList in
+            guard let self = self else { return }
+            if let list = ruleList {
+                self.compiledContentRuleList = list
+                self.webView.configuration.userContentController.add(list)
+            }
+            self.startInitialLoadIfNeeded(initialURL)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.startInitialLoadIfNeeded(initialURL)
+        }
+    }
+
+    private func startInitialLoadIfNeeded(_ url: URL) {
+        guard !hasStartedInitialLoad else { return }
+        hasStartedInitialLoad = true
+        webView.load(URLRequest(url: url))
     }
 
     private func attachBrandedSplashOverlay(in rootView: NSView) {
@@ -773,6 +785,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             guard !isRestartingForUpdate,
                   BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
                 resetWebApplyState()
+                return
+            }
+            if let staged = updater.stagedUpdate, GitHubUpdater.shouldOpenReleasePageInsteadOfRestart(staged) {
+                resetWebApplyState()
+                if GitHubUpdater.isAllowedReleasePageURL(staged.releaseURL) {
+                    NSWorkspace.shared.open(staged.releaseURL)
+                }
                 return
             }
             let versionLabel = updater.stagedUpdate?.version

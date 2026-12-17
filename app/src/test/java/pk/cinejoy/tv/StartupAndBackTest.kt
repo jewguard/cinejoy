@@ -83,4 +83,16 @@ class StartupAndBackTest {
         assertTrue(script.contains("ERROR_RETRY_MIN_GAP_MS = 1500"))
         assertFalse(script.contains("cinejoy_blank_reload_at"))
     }
+
+    @Test
+    fun errorPageAfterMainFrameErrorIsNotReportedAsReady() {
+        val state = CineJoyWebViewClient.MainFrameLoadState()
+        state.onStarted()
+        assertTrue("a normal load is ready", state.shouldReportReady())
+        state.onStarted()
+        state.onError()
+        assertFalse("WebView's own error page must not hide the retry screen", state.shouldReportReady())
+        state.onStarted()
+        assertTrue("the retry load is ready again", state.shouldReportReady())
+    }
 }

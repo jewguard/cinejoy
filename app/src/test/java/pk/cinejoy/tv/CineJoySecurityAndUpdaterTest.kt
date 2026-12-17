@@ -336,6 +336,12 @@ class CineJoySecurityAndUpdaterTest {
         assertEquals(1, parsed.removed.size)
         assertEquals("Redundant fullscreen button", parsed.removed[0])
 
+        val plain = GitHubUpdater.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n")
+        assertEquals(listOf("Faster loading", "Fixed Back button"), plain.fixed)
+        assertEquals(0, plain.added.size)
+        val notHeading = GitHubUpdater.parseShortChangelog("Fixed Back button\n- Not an item\n")
+        assertEquals(0, notHeading.fixed.size)
+
         val staged = StagedUpdateInfo("1.0.4", "/tmp/x.apk", "a".repeat(64), parsed)
         val json = staged.toBannerJson()
         assertNotNull(json)
