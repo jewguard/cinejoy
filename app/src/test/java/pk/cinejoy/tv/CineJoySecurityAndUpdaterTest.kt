@@ -469,6 +469,8 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("__cinejoyEnsureWatchPreconnects"))
         assertTrue(script.contains("__cinejoyPruneSubtitleTracks"))
         assertTrue(script.contains("__cinejoyAttachVideoStallRecovery"))
+        assertTrue(script.contains("window.__cinejoyClampResumeTime"))
+        assertTrue(script.contains("__cinejoyClampResumeTime(info.time, vid.duration)"))
         assertTrue(script.contains("navigator.serviceWorker"))
         assertTrue(script.contains("pointerover"))
         assertTrue(script.contains("__cjTrackHooked"))

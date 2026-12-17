@@ -2773,6 +2773,21 @@ object SpatialNavigationEngine {
         } catch (e) {}
     };
 
+    window.__cinejoyClampResumeTime = function(savedSeconds, durationSeconds) {
+        var t = Number(savedSeconds);
+        if (!isFinite(t) || t <= 1) {
+            return 0;
+        }
+        var d = Number(durationSeconds);
+        if (isFinite(d) && d > 0) {
+            var latest = Math.max(0, d - 10);
+            if (t > latest) {
+                return latest;
+            }
+        }
+        return t;
+    };
+
     window.__cinejoyResumeMedia = function() {
         try {
             var raw = sessionStorage.getItem("__cj_bg_resume");
@@ -2791,18 +2806,23 @@ object SpatialNavigationEngine {
                 return;
             }
             if (info.time && info.time > 1) {
-                var tries = 0;
+                var restoreDeadline = Date.now() + 20000;
                 var restoreTimer = setInterval(function() {
-                    tries++;
                     var vid = document.querySelector("video");
                     if (vid && vid.readyState >= 1) {
-                        try {
-                            vid.currentTime = info.time;
-                            vid.play();
-                        } catch (eSeek) {}
-                        sessionStorage.removeItem("__cj_bg_resume");
                         clearInterval(restoreTimer);
-                    } else if (tries >= 25) {
+                        sessionStorage.removeItem("__cj_bg_resume");
+                        var target = window.__cinejoyClampResumeTime(info.time, vid.duration);
+                        try {
+                            if (target > 1 && Math.abs((vid.currentTime || 0) - target) > 2) {
+                                vid.currentTime = target;
+                            }
+                            var pp = vid.play();
+                            if (pp && typeof pp.catch === "function") {
+                                pp.catch(function() {});
+                            }
+                        } catch (eSeek) {}
+                    } else if (Date.now() >= restoreDeadline) {
                         sessionStorage.removeItem("__cj_bg_resume");
                         clearInterval(restoreTimer);
                     }

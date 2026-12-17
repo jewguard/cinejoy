@@ -600,6 +600,7 @@ enum IOSTestRunner {
 
         assertTrue(CineJoyWebScripts.documentEndSource.contains("window.__cinejoyReleaseMedia"), "iOS documentEndSource defines __cinejoyReleaseMedia in defaultClient world")
         assertTrue(CineJoyWebScripts.documentEndSource.contains("window.__cinejoyResumeMedia"), "iOS documentEndSource defines __cinejoyResumeMedia in defaultClient world")
+        assertTrue(CineJoyWebScripts.documentEndSource.contains("window.__cinejoyClampResumeTime"), "iOS documentEndSource clamps the resume position before the end")
         assertTrue(CineJoyWebScripts.documentEndSource.contains("__cj_content_ready"), "iOS documentEndSource bridges __cj_content_ready across worlds")
         assertTrue(CineJoyWebScripts.documentEndSource.contains("openNativePlayer"), "iOS documentEndSource wires openNativePlayer bridge message")
         assertTrue(CineJoyWebScripts.documentStartSource.contains("pictureInPictureEnabled"), "iOS documentStartSource polyfills pictureInPictureEnabled")
