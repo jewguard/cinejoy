@@ -176,6 +176,7 @@ class MainActivity : AppCompatActivity() {
     private var isForegroundPausedForBackground = false
     private var isWebVideoPlaying = false
     private var isWebInputFocused = false
+    private var isSoftKeyboardRequested = false
     private var hoverStep = 0
     private var lastMouseHoverPulseMs = 0L
     private var failedNavAttempts = 0
@@ -295,7 +296,15 @@ class MainActivity : AppCompatActivity() {
                     tryEnterPictureInPicture()
                 }
             }
-            "setInputFocused" -> isWebInputFocused = obj?.optBoolean("focused", false) ?: false
+            "setInputFocused" -> {
+                isWebInputFocused = obj?.optBoolean("focused", false) ?: false
+                if (isWebInputFocused && obj?.optBoolean("restoreIme", false) == true &&
+                    isSoftKeyboardRequested && BuildConfig.IS_TV_PLATFORM &&
+                    !isWebViewDestroyed && ::cinejoyWebView.isInitialized
+                ) {
+                    showSoftKeyboard(cinejoyWebView)
+                }
+            }
             "setVideoFitMode" -> {
                 val mode = obj?.optString("mode", "") ?: ""
                 pendingVideoFitMode = mode
@@ -957,6 +966,15 @@ class MainActivity : AppCompatActivity() {
             },
             onRenderProcessCrashed = { crashedView, didCrash ->
                 recoverFromWebViewCrash(crashedView, didCrash)
+            },
+            onPageVisible = { webView, url ->
+                if (supportsModernWebViewBridge && AdBlockerFilter.isCineJoyHttpsUrl(url)) {
+                    val token = bridgeTokenManager.ensureToken(url)
+                    SpatialNavigationEngine.syncBridgeTokens(webView, token)
+                    SpatialNavigationEngine.injectPlatformScript(webView) {
+                        SpatialNavigationEngine.syncBridgeTokens(webView, token)
+                    }
+                }
             }
         )
         targetWebView.webChromeClient = chromeClient
@@ -1854,8 +1872,8 @@ class MainActivity : AppCompatActivity() {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> SpatialNavigationEngine.toggleVideoPlayback(cinejoyWebView)
             KeyEvent.KEYCODE_MEDIA_PLAY -> SpatialNavigationEngine.playVideo(cinejoyWebView)
             KeyEvent.KEYCODE_MEDIA_PAUSE -> SpatialNavigationEngine.pauseVideo(cinejoyWebView)
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> SpatialNavigationEngine.seekVideo(cinejoyWebView, 10)
-            KeyEvent.KEYCODE_MEDIA_REWIND -> SpatialNavigationEngine.seekVideo(cinejoyWebView, -10)
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> SpatialNavigationEngine.seekVideo(cinejoyWebView, 10, isRepeat)
+            KeyEvent.KEYCODE_MEDIA_REWIND -> SpatialNavigationEngine.seekVideo(cinejoyWebView, -10, isRepeat)
             KeyEvent.KEYCODE_MENU -> SpatialNavigationEngine.jumpToQuickNav(cinejoyWebView, "menu") {
                 showSoftKeyboard(cinejoyWebView)
             }
@@ -1900,6 +1918,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSoftKeyboard(targetView: View) {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        isSoftKeyboardRequested = true
         targetView.requestFocus()
         imm.showSoftInput(targetView, InputMethodManager.SHOW_IMPLICIT)
         targetView.postDelayed({
@@ -1911,6 +1930,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideSoftKeyboard(targetView: View) {
+        isSoftKeyboardRequested = false
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
         imm.hideSoftInputFromWindow(targetView.windowToken, 0)
     }

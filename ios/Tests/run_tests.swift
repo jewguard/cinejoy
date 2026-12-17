@@ -266,6 +266,8 @@ enum IOSTestRunner {
         assertTrue(iosDocStart.contains("__cinejoyEnsureWatchPreconnects"), "iOS deferred watch preconnect present")
         assertTrue(iosDocStart.contains("__cinejoyPruneSubtitleTracks"), "iOS subtitle track pruning present")
         assertTrue(iosDocStart.contains("__cinejoyAttachVideoStallRecovery"), "iOS stall recovery present")
+        assertTrue(iosDocStart.contains("if (vid.seeking) {"), "iOS stall gap nudge skips pending seeks")
+        assertTrue(iosDocStart.contains("!nudged && !vid.seeking"), "iOS stall blind nudge skips pending seeks")
         assertTrue(iosDocStart.contains("navigator.serviceWorker"), "iOS serviceWorker deferral present")
         assertTrue(iosDocStart.contains("pointerover"), "iOS hover/focus watch preconnect trigger present")
         assertTrue(iosDocStart.contains("__cjTrackHooked"), "iOS track mutation hook present")

@@ -17,7 +17,8 @@ class CineJoyWebViewClient(
     private val onLoadError: (String, String) -> Unit,
     private val onPageReady: (WebView, String) -> Unit,
     private val onRouteChanged: (WebView, String, Boolean) -> Unit,
-    private val onRenderProcessCrashed: (WebView?, Boolean) -> Unit
+    private val onRenderProcessCrashed: (WebView?, Boolean) -> Unit,
+    private val onPageVisible: (WebView, String) -> Unit = { _, _ -> }
 ) : WebViewClient() {
 
     companion object {
@@ -139,6 +140,13 @@ class CineJoyWebViewClient(
             lastVisitedUrl = url
             CineJoyApplication.saveLastUrl(view.context, url)
             onPageReady(view, url)
+        }
+    }
+
+    override fun onPageCommitVisible(view: WebView?, url: String?) {
+        super.onPageCommitVisible(view, url)
+        if (view != null && url != null && url != "about:blank") {
+            onPageVisible(view, url)
         }
     }
 

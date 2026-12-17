@@ -1,10 +1,14 @@
 package pk.cinejoy.tv
 
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.WebView
 import java.security.SecureRandom
 
 object SpatialNavigationEngine {
+
+    private val moveKeyGate = RepeatKeyGate()
+    private val seekKeyGate = RepeatKeyGate()
 
     private fun generateSlotName(prefix: String): String {
         val bytes = ByteArray(12)
@@ -619,6 +623,9 @@ object SpatialNavigationEngine {
                 }
             }
             function tryNudgeGap(nowTime) {
+                if (vid.seeking) {
+                    return false;
+                }
                 if (vid.buffered && vid.buffered.length > 0) {
                     for (var bi = 0; bi < vid.buffered.length; bi++) {
                         var bStart = vid.buffered.start(bi);
@@ -681,7 +688,7 @@ object SpatialNavigationEngine {
                     stallAttempts++;
                     try {
                         var nudged = tryNudgeGap(nowTime);
-                        if (!nudged && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
+                        if (!nudged && !vid.seeking && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
                             vid.currentTime = nowTime + 0.05;
                         }
                         var p = vid.play();
@@ -3015,7 +3022,12 @@ object SpatialNavigationEngine {
             return
         }
         runOnUiImmediate(webView) {
-            PlatformWebEngine.moveFocus(webView, direction, isRepeat, ::safeEvaluateJs)
+            if (!moveKeyGate.tryAcquire(isRepeat, SystemClock.uptimeMillis())) {
+                return@runOnUiImmediate
+            }
+            PlatformWebEngine.moveFocus(webView, direction, isRepeat, ::safeEvaluateJs) {
+                moveKeyGate.release()
+            }
         }
     }
 
@@ -3067,12 +3079,17 @@ object SpatialNavigationEngine {
         }
     }
 
-    fun seekVideo(webView: WebView, deltaSeconds: Int) {
+    fun seekVideo(webView: WebView, deltaSeconds: Int, isRepeat: Boolean = false) {
         if (!PlatformWebEngine.IS_TV_ENGINE) {
             return
         }
         runOnUiImmediate(webView) {
-            PlatformWebEngine.seekVideo(webView, deltaSeconds, ::safeEvaluateJs)
+            if (!seekKeyGate.tryAcquire(isRepeat, SystemClock.uptimeMillis())) {
+                return@runOnUiImmediate
+            }
+            PlatformWebEngine.seekVideo(webView, deltaSeconds, isRepeat, ::safeEvaluateJs) {
+                seekKeyGate.release()
+            }
         }
     }
 
