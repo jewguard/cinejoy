@@ -27,7 +27,7 @@ object SpatialNavigationEngine {
     internal val platformSyncSlot: String = generateSlotName("__cj_ps_")
 
     private val coreScriptTemplate: String by lazy {
-        buildCoreScriptTemplate()
+        InjectedScriptCompactor.compact(buildCoreScriptTemplate())
     }
 
     private val documentStartCoreScript: String by lazy {
@@ -99,6 +99,86 @@ object SpatialNavigationEngine {
         } catch (eGest) {}
         return false;
     }
+
+    // cj-error-page:start
+    // The site shows its own error page ("Oops, we could not find this", server
+    // error) with Go back and Try again buttons. Back and Go back leave it natively,
+    // past history entries for the same address, and Try again cannot be stacked.
+    var ERROR_PAGE_ACTION_RE = /^(go back|try again|retry|go home|back to home)$/i;
+    var ERROR_PAGE_TEXT_RE = /(oops|could ?n[o']?t find|page not found|something went wrong|server error|failed to load)/i;
+    var ERROR_PAGE_MAX_TEXT = 4000;
+    var ERROR_RETRY_MIN_GAP_MS = 1500;
+    var lastErrorRetryAt = 0;
+    function errorPageActionLabel(el) {
+        var t = "";
+        try {
+            t = String((el && (el.textContent || (el.getAttribute && el.getAttribute("aria-label")))) || "");
+        } catch (eLbl) {}
+        return t.replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+    }
+    function isErrorPageAction(el) {
+        return !!el && ERROR_PAGE_ACTION_RE.test(errorPageActionLabel(el));
+    }
+    function isErrorPageNow() {
+        var body = document.body;
+        if (!body || !body.querySelectorAll) {
+            return false;
+        }
+        var nodes = body.querySelectorAll('button, a[href], [role="button"]');
+        var found = false;
+        for (var i = 0; i < nodes.length && i < 300; i++) {
+            var n = nodes[i];
+            if (isErrorPageAction(n) && (!n.getClientRects || n.getClientRects().length > 0)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+        var text = String(body.innerText || body.textContent || "");
+        return text.length <= ERROR_PAGE_MAX_TEXT && ERROR_PAGE_TEXT_RE.test(text);
+    }
+    function onErrorPageClick(ev) {
+        var t = ev && ev.target;
+        var el = t && t.closest ? t.closest('button, a[href], [role="button"]') : null;
+        if (!isErrorPageAction(el) || !isErrorPageNow()) {
+            return;
+        }
+        var label = errorPageActionLabel(el).toLowerCase();
+        if (label === "go back") {
+            if (postNativeAction("navigateBackFromErrorPage")) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+            }
+            return;
+        }
+        if (label === "try again" || label === "retry") {
+            var now = Date.now();
+            if (now - lastErrorRetryAt < ERROR_RETRY_MIN_GAP_MS) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                return;
+            }
+            lastErrorRetryAt = now;
+        }
+    }
+    // cj-error-page:end
+    try {
+        Object.defineProperty(window, "__cinejoyIsErrorPage", {
+            value: function() {
+                try {
+                    return isErrorPageNow();
+                } catch (eErrPage) {
+                    return false;
+                }
+            },
+            writable: false,
+            enumerable: false,
+            configurable: false
+        });
+        document.addEventListener("click", onErrorPageClick, true);
+    } catch (eErrHook) {}
 
     (function() {
         var moduleErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
@@ -226,99 +306,10 @@ object SpatialNavigationEngine {
         try {
             window.addEventListener("unhandledrejection", handleModuleError);
         } catch (e) {}
-        function isCineJoyUiElement(el) {
-            return !!(el && typeof el.id === "string" && el.id.indexOf("cinejoy-") === 0);
-        }
-        function hasNonCineJoyVisibleText(node) {
-            if (!node) {
-                return false;
-            }
-            if (node.nodeType === 3) {
-                return !!(node.nodeValue && node.nodeValue.replace(/^\s+|\s+$/g, ""));
-            }
-            if (node.nodeType !== 1) {
-                return false;
-            }
-            var tag = node.tagName ? String(node.tagName).toUpperCase() : "";
-            if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
-                return false;
-            }
-            if (isCineJoyUiElement(node)) {
-                return false;
-            }
-            var hasCjDesc = false;
-            try {
-                hasCjDesc = !!(node.querySelector && node.querySelector('[id^="cinejoy-"]'));
-            } catch (eQ) {
-                hasCjDesc = true;
-            }
-            if (!hasCjDesc) {
-                var ownText = typeof node.innerText === "string" ? node.innerText.replace(/^\s+|\s+$/g, "") : "";
-                return !!ownText;
-            }
-            var kids = node.childNodes;
-            for (var i = 0; i < kids.length; i++) {
-                if (hasNonCineJoyVisibleText(kids[i])) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        function hasNonCineJoyMedia() {
-            var nodes = document.querySelectorAll("video, iframe, canvas, img, svg");
-            for (var i = 0; i < nodes.length; i++) {
-                var cur = nodes[i];
-                var insideCj = false;
-                while (cur && cur !== document.documentElement) {
-                    if (isCineJoyUiElement(cur)) {
-                        insideCj = true;
-                        break;
-                    }
-                    cur = cur.parentElement;
-                }
-                if (!insideCj) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        function checkBlankPage() {
-            try {
-                if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
-                    return;
-                }
-                if (!document.body) {
-                    return;
-                }
-                if (hasNonCineJoyVisibleText(document.body)) {
-                    return;
-                }
-                if (hasNonCineJoyMedia()) {
-                    return;
-                }
-                reloadOnceGuarded("cinejoy_blank_reload_at", 20000);
-            } catch (e) {}
-        }
-        var blankTimer = null;
-        function scheduleBlankCheck() {
-            if (blankTimer) {
-                clearTimeout(blankTimer);
-            }
-            blankTimer = setTimeout(function() {
-                blankTimer = null;
-                checkBlankPage();
-            }, 12000);
-        }
-        try {
-            if (document.readyState === "loading") {
-                var onDomReady = function() {
-                    try { document.removeEventListener("DOMContentLoaded", onDomReady); } catch (eRm) {}
-                    scheduleBlankCheck();
-                };
-                document.addEventListener("DOMContentLoaded", onDomReady);
-            }
-            scheduleBlankCheck();
-        } catch (e) {}
+        // The blank page check that used to run here 12 seconds after the page began
+        // could reload a slow first load on Fire TV and start it again. The native
+        // watchdog (MainActivity.scheduleBlankWatchdog) runs the same check once the
+        // page has finished loading, so this copy was removed.
     })();
 
     (function() {
@@ -2894,10 +2885,28 @@ object SpatialNavigationEngine {
         }
     }
 
+    /**
+     * Refreshes the platform script when this page already has it, and returns true.
+     * Returns false when it is missing, so the full script is sent only once per page.
+     */
+    fun buildPlatformRefreshProbeScript(): String {
+        val slot = platformSyncSlot
+        return "(function(){var s=\"$slot\";if(Object.prototype.hasOwnProperty.call(window,s)&&typeof window[s]===\"function\"){window[s](\"\",true);return true;}return false;})()"
+    }
+
     fun injectPlatformScript(webView: WebView, onInjected: (() -> Unit)? = null) {
         runOnUiImmediate(webView) {
-            safeEvaluateJs(webView, PlatformWebEngine.buildDocumentStartScript()) {
-                onInjected?.invoke()
+            // The page commit and page finished callbacks both inject. Sending and parsing
+            // the whole platform script twice per page was the largest repeated startup
+            // cost on Fire TV, so the second call only refreshes what is already there.
+            safeEvaluateJs(webView, buildPlatformRefreshProbeScript()) { raw ->
+                if (raw?.trim() == "true") {
+                    onInjected?.invoke()
+                } else {
+                    safeEvaluateJs(webView, PlatformWebEngine.buildDocumentStartScript()) {
+                        onInjected?.invoke()
+                    }
+                }
             }
         }
     }
@@ -2997,15 +3006,92 @@ object SpatialNavigationEngine {
         }
     }
 
+    // cj-back-timeout:start
+    /** How long Back waits for the page before it navigates natively anyway. */
+    const val BACK_RESPONSE_TIMEOUT_MS = 1200L
+
+    fun buildBackKeyScript(): String {
+        return "(function(){try{if(typeof window.__cinejoyIsErrorPage===\"function\"&&window.__cinejoyIsErrorPage()){" +
+            "var a=document.activeElement;if(!a||!/^(INPUT|TEXTAREA)$/.test(a.tagName)){return \"error-page\";}}}catch(e){}" +
+            "return " + PlatformWebEngine.dismissOverlayExpression() + ";})()"
+    }
+
+    /** Maps the page's answer to Back onto one action, so every press does exactly one thing. */
+    fun backResultAction(raw: String?): String {
+        return when (raw?.trim()?.trim('"')) {
+            "error-page" -> "error-page"
+            "blur-ime" -> "blur-ime"
+            "dismissed" -> "dismissed"
+            else -> "navigate"
+        }
+    }
+
+    /**
+     * Back always does something on the first press. A site error page goes straight back
+     * in history, an overlay closes, and when the page does not answer in time (busy main
+     * thread, lost focus, a script error) Back navigates natively instead of freezing.
+     */
     fun handleBackKey(
         webView: WebView,
         onBlurIme: () -> Unit,
+        onErrorPage: () -> Unit,
         onNotDismissed: () -> Unit
     ) {
         runOnUiImmediate(webView) {
-            PlatformWebEngine.handleBackKey(webView, ::safeEvaluateJs, onBlurIme, onNotDismissed)
+            var settled = false
+            val fallback = Runnable {
+                if (!settled) {
+                    settled = true
+                    onNotDismissed()
+                }
+            }
+            webView.postDelayed(fallback, BACK_RESPONSE_TIMEOUT_MS)
+            safeEvaluateJs(webView, buildBackKeyScript()) { raw ->
+                if (settled) {
+                    return@safeEvaluateJs
+                }
+                settled = true
+                webView.removeCallbacks(fallback)
+                when (backResultAction(raw)) {
+                    "error-page" -> onErrorPage()
+                    "blur-ime" -> onBlurIme()
+                    "dismissed" -> Unit
+                    else -> onNotDismissed()
+                }
+            }
         }
     }
+
+    /**
+     * Steps to go back so the page shown is a different address from the current one.
+     * A site error page often sits on top of history entries for the same address,
+     * and going back one entry at a time would show the same error again.
+     * Returns 0 when there is no earlier, different entry.
+     */
+    fun backStepsPastCurrent(urls: List<String?>, currentIndex: Int): Int {
+        if (currentIndex <= 0 || currentIndex >= urls.size) {
+            return 0
+        }
+        val current = urls[currentIndex]
+        for (i in currentIndex - 1 downTo 0) {
+            val candidate = urls[i]
+            if (!candidate.isNullOrBlank() && candidate != current) {
+                return i - currentIndex
+            }
+        }
+        return 0
+    }
+
+    fun backStepsPastCurrent(webView: WebView): Int {
+        val list = try {
+            webView.copyBackForwardList()
+        } catch (_: Throwable) {
+            return 0
+        }
+        val urls = (0 until list.size).map { list.getItemAtIndex(it)?.url }
+        return backStepsPastCurrent(urls, list.currentIndex)
+    }
+    // cj-back-timeout:end
 
     fun navigateBackCleanly(webView: WebView) {
         runOnUiImmediate(webView) {

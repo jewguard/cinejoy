@@ -43,7 +43,7 @@ class FireTvPlaybackScriptTest {
 
     @Test
     fun backLeavesALayerThatIgnoresEscape() {
-        val dismiss = script.substringAfter("function dismissActiveOverlay()", "").substringBefore("\n    function ")
+        val dismiss = script.substringAfter("function dismissActiveOverlay()", "").substringBefore("\nfunction ")
         assertTrue(dismiss.contains("if (escapeWasIgnoredBy(overlay, Date.now())) {"))
         assertTrue(dismiss.contains("rememberEscapeSent(overlay"))
     }

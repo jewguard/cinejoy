@@ -12,7 +12,7 @@ object PlatformWebEngine {
     const val IS_TV_ENGINE: Boolean = true
 
     private val scriptTemplate: String by lazy {
-        buildScriptTemplate()
+        InjectedScriptCompactor.compact(buildScriptTemplate())
     }
 
     private val documentStartScript: String by lazy {
@@ -20,7 +20,7 @@ object PlatformWebEngine {
     }
 
     private val earlyTvDocumentStartScript: String by lazy {
-        buildEarlyTvScript()
+        InjectedScriptCompactor.compact(buildEarlyTvScript())
     }
 
     fun buildDocumentStartScript(): String = documentStartScript
@@ -659,6 +659,10 @@ object PlatformWebEngine {
     }
 
     function revealEndOfPlaybackCta(vid) {
+        if (vid && state.endRevealSuppressedFor === vid && !vid.ended) {
+            // The user chose Resume or Replay: do not pull the controls up again.
+            return false;
+        }
         if (!isWatchRoute() || !isNearPlaybackEnd(vid)) {
             state.endCtaRevealed = null;
             return false;
@@ -681,9 +685,13 @@ object PlatformWebEngine {
         return true;
     }
 
-    // The end of an episode can show a choice such as Resume, Replay and
-    // Next Episode together. When focus is already on one of those buttons,
-    // Up and Down must move between them instead of jumping to Next Episode.
+    // cj-endcard:end
+
+    // cj-endchoice:start
+    // The end of episode screen shows a choice such as Resume, Replay and Next
+    // Episode. The remote walks its buttons in page order: Down goes to the next
+    // one, Up to the previous one, and Up from the first goes back to the player
+    // controls. OK presses the focused button itself.
     function endCtaGroup(cta) {
         var node = cta ? cta.parentElement : null;
         for (var depth = 0; node && depth < 4; depth++) {
@@ -698,31 +706,72 @@ object PlatformWebEngine {
         return null;
     }
 
-    function focusedInEndCtaGroup(cta, current) {
+    function endChoiceButtons(cta) {
         if (!cta) {
-            return null;
+            return [];
         }
         var group = endCtaGroup(cta);
+        if (!group) {
+            return [cta];
+        }
+        var nodes = group.querySelectorAll('button, a[href], [role="button"]');
+        var out = [];
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (n.disabled || n.getAttribute("aria-disabled") === "true") {
+                continue;
+            }
+            var r = n.getBoundingClientRect();
+            if (r.width < 4 || r.height < 4) {
+                continue;
+            }
+            out.push(n);
+        }
+        if (out.indexOf(cta) < 0) {
+            out.push(cta);
+        }
+        return out;
+    }
+
+    function endChoiceIndex(buttons, current) {
         var candidates = [current, document.activeElement];
         for (var ci = 0; ci < candidates.length; ci++) {
             var c = candidates[ci];
-            if (!c || !document.body || !document.body.contains(c)) {
+            if (!c) {
                 continue;
             }
-            if (c === cta || (group && c !== group && group.contains(c))) {
-                return c;
+            for (var bi = 0; bi < buttons.length; bi++) {
+                if (buttons[bi] === c || buttons[bi].contains(c)) {
+                    return bi;
+                }
             }
         }
-        return null;
+        return -1;
     }
 
-    function shouldJumpToEndCta(cta, current) {
-        if (!cta || current === cta || focusedInEndCtaGroup(cta, current)) {
-            return false;
+    // The button to focus for this press, "leave" to return to the player
+    // controls, or null when the press is not for the end of episode choice.
+    function endChoiceTarget(buttons, index, direction) {
+        if (!buttons.length) {
+            return null;
         }
-        return state.hudHidden || state.endCtaFocused !== cta;
+        if (index < 0) {
+            return direction === "down" ? buttons[0] : null;
+        }
+        if (direction === "down" || direction === "right") {
+            return buttons[Math.min(index + 1, buttons.length - 1)];
+        }
+        if (index > 0) {
+            return buttons[index - 1];
+        }
+        return direction === "up" ? "leave" : buttons[0];
     }
-    // cj-endcard:end
+
+    function isReplayOrResumeLabel(el) {
+        var txt = ((el && (el.textContent || el.getAttribute("aria-label"))) || "").replace(/\s+/g, " ").trim();
+        return /^(resume|continue|continue watching|replay|restart|watch again)$/i.test(txt);
+    }
+    // cj-endchoice:end
 
     function isProtectedPlayerNode(node, vid) {
         if (!node || node.nodeType !== 1) {
@@ -898,6 +947,7 @@ object PlatformWebEngine {
         state.endCtaRevealed = null;
         state.endCtaFocused = null;
         state.endCtaCheckAt = 0;
+        state.endRevealSuppressedFor = null;
     }
 
     function bindVideoPlaybackEvents(vid) {
@@ -1379,6 +1429,17 @@ object PlatformWebEngine {
         if (rect.width > vw * 0.92 && rect.height > vh * 0.85) {
             return null;
         }
+        // Off-screen rows are dropped before the text and style reads below, which
+        // force layout work for every poster on the home page.
+        if (!ignoreCull) {
+            if (rect.bottom < -360 || rect.top > vh + 360 || rect.right < -40 || rect.left > vw + 40) {
+                return null;
+            }
+        } else {
+            if (rect.bottom < -120 || rect.top > vh + 240) {
+                return null;
+            }
+        }
         if (el.tagName === "DIV" && !isTurnstileElement(el)) {
             if (rect.width > vw * 0.70 && rect.height > vh * 0.50 && !isSeekControlElement(el)) {
                 return null;
@@ -1386,15 +1447,6 @@ object PlatformWebEngine {
             var divTxt = (el.innerText || "").replace(/\s+/g, "").trim();
             if (!el.getAttribute("aria-label") && !el.getAttribute("title") && !divTxt &&
                 el.querySelector("img, picture, svg") && !el.querySelector("button, a, input")) {
-                return null;
-            }
-        }
-        if (!ignoreCull) {
-            if (rect.bottom < -360 || rect.top > vh + 360 || rect.right < -40 || rect.left > vw + 40) {
-                return null;
-            }
-        } else {
-            if (rect.bottom < -120 || rect.top > vh + 240) {
                 return null;
             }
         }
@@ -1639,14 +1691,90 @@ object PlatformWebEngine {
     }
     // cj-overlay-close:end
 
+    // cj-scan-cache:start
+    // A single D-pad press reuses the last list of focusable elements when nothing that
+    // moves or shows them has changed since: no DOM or class/style change (other than our
+    // own focus ring), no scroll, resize, image load or transition, and the list is young.
+    var SCAN_CACHE_MAX_AGE_MS = 1500;
+    var LAYOUT_ATTRS = ["class", "style", "hidden", "aria-hidden", "aria-expanded", "open", "disabled"];
+    function markLayoutDirty() {
+        state.layoutEpoch = (state.layoutEpoch || 0) + 1;
+    }
+    function withoutFocusClass(value) {
+        return (" " + String(value || "") + " ").replace(" " + FOCUS_CLASS + " ", " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+    }
+    function isFocusClassOnlyChange(rec) {
+        if (!rec || rec.type !== "attributes" || rec.attributeName !== "class") {
+            return false;
+        }
+        var now = rec.target && rec.target.getAttribute ? rec.target.getAttribute("class") : "";
+        return withoutFocusClass(rec.oldValue) === withoutFocusClass(now);
+    }
+    function onLayoutMutations(records) {
+        for (var i = 0; i < records.length; i++) {
+            if (!isFocusClassOnlyChange(records[i])) {
+                markLayoutDirty();
+                return;
+            }
+        }
+    }
+    function stopLayoutWatch() {
+        if (state.layoutMo) {
+            state.layoutMo.disconnect();
+            state.layoutMo = null;
+        }
+        markLayoutDirty();
+    }
+    function ensureLayoutWatch() {
+        if (state.layoutMo || !document.body || typeof MutationObserver === "undefined") {
+            return !!state.layoutMo;
+        }
+        state.layoutMo = new MutationObserver(onLayoutMutations);
+        state.layoutMo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: LAYOUT_ATTRS });
+        if (!state.layoutListenersInstalled) {
+            state.layoutListenersInstalled = true;
+            var opts = { capture: true, passive: true };
+            window.addEventListener("scroll", markLayoutDirty, opts);
+            window.addEventListener("resize", markLayoutDirty, opts);
+            window.addEventListener("load", markLayoutDirty, opts);
+            window.addEventListener("transitionend", markLayoutDirty, opts);
+            window.addEventListener("animationend", markLayoutDirty, opts);
+            document.addEventListener("visibilitychange", function() {
+                if (document.hidden) {
+                    stopLayoutWatch();
+                }
+            });
+        }
+        markLayoutDirty();
+        return true;
+    }
+    function canReuseScan(nowMs, overlay) {
+        if (isWatchRoute()) {
+            // The player redraws constantly; never trust an old list there.
+            stopLayoutWatch();
+            return false;
+        }
+        if (!ensureLayoutWatch()) {
+            return false;
+        }
+        return state.spatialMap.length > 0 &&
+            state.scanEpoch === state.layoutEpoch &&
+            state.scanOverlay === overlay &&
+            nowMs - state.cacheTime < SCAN_CACHE_MAX_AGE_MS;
+    }
+    // cj-scan-cache:end
+
     function scanElements(useCache, knownOverlay) {
         var now = Date.now();
-        if (useCache && state.spatialMap.length > 0 && now - state.cacheTime < 100) {
+        if (useCache === true && state.spatialMap.length > 0 && now - state.cacheTime < 100) {
             return state.spatialMap;
         }
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var activeOverlay = (typeof knownOverlay !== "undefined") ? knownOverlay : findActiveOverlay(vw, vh);
+        if (useCache === "layout" && state.cacheTime > 0 && canReuseScan(now, activeOverlay || null)) {
+            return state.spatialMap;
+        }
         var scope = activeOverlay || document;
         var inPreview = !!(activeOverlay && activeOverlay.classList && activeOverlay.classList.contains("preview"));
         var nodes = scope.querySelectorAll(SELECTOR);
@@ -1676,6 +1804,8 @@ object PlatformWebEngine {
         map = deduplicateLinks(map, inPreview);
         state.spatialMap = map;
         state.cacheTime = now;
+        state.scanEpoch = state.layoutEpoch;
+        state.scanOverlay = activeOverlay || null;
         return map;
     }
 
@@ -2171,25 +2301,29 @@ object PlatformWebEngine {
 
         if (isWatchRoute()) {
             var endCtaNow = activeOverlayNow ? null : activeEndOfPlaybackCta();
-            var endChoice = focusedInEndCtaGroup(endCtaNow, state.currentElement);
-            if (endChoice) {
-                // Focus is on the end of episode choice: move between its
-                // buttons with normal spatial navigation, without waking the
-                // player controls or jumping to the seek bar.
-                state.currentElement = endChoice;
+            var endButtons = endChoiceButtons(endCtaNow);
+            var endTarget = endChoiceTarget(endButtons, endChoiceIndex(endButtons, state.currentElement), direction);
+            if (endTarget === "leave") {
+                state.endCtaFocused = null;
+                showPlayerControls(true);
+                scanElements(false, null);
+                var controls = findNativeSeekControl() || findNativePlayPauseButton();
+                if (controls) {
+                    applyFocus(controls, null);
+                }
+                return;
+            }
+            if (endTarget) {
+                if (state.hudHidden) {
+                    showPlayerControls(false);
+                }
                 state.endCtaRevealed = endCtaNow;
                 state.endCtaFocused = endCtaNow;
-            } else if (!activeOverlayNow) {
-                var vertical = direction === "up" || direction === "down";
-                var endCta = vertical ? endCtaNow : null;
-                if (shouldJumpToEndCta(endCta, state.currentElement)) {
-                    showPlayerControls(false);
-                    state.endCtaRevealed = endCta;
-                    state.endCtaFocused = endCta;
-                    scanElements(false, null);
-                    applyFocus(endCta, null);
-                    return;
-                }
+                scanElements(false, null);
+                applyFocus(endTarget, null);
+                return;
+            }
+            if (!activeOverlayNow) {
                 var hudWasVisible = isHudVisible();
                 showPlayerControls(true);
                 if (!hudWasVisible) {
@@ -2253,7 +2387,7 @@ object PlatformWebEngine {
             }
         }
 
-        scanElements(!!isRepeat, activeOverlayNow);
+        scanElements(isRepeat ? true : "layout", activeOverlayNow);
         if (state.spatialMap.length === 0) {
             return;
         }
@@ -2558,6 +2692,26 @@ object PlatformWebEngine {
 
     function activateOrTap(isEnterKey) {
         if (isWatchRoute()) {
+            var endCtaOk = activeEndOfPlaybackCta();
+            var endButtonsOk = endChoiceButtons(endCtaOk);
+            var endIndexOk = endChoiceIndex(endButtonsOk, state.currentElement);
+            if (endIndexOk >= 0) {
+                // OK on Resume, Replay or Next presses that button. It must not
+                // toggle play and pause through the hidden player controls.
+                var pick = endButtonsOk[endIndexOk];
+                if (isReplayOrResumeLabel(pick)) {
+                    state.endRevealSuppressedFor = findActiveVideo();
+                }
+                state.endCtaFocused = null;
+                markOverlayTransition();
+                pick.click();
+                setTimeout(function() {
+                    state.cacheTime = 0;
+                    syncWatchPageState();
+                    ensureFocus();
+                }, 120);
+                return "clicked";
+            }
             var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
             var vh = window.innerHeight || document.documentElement.clientHeight || 720;
             var hudWasVisible = isHudVisible();
@@ -2935,7 +3089,10 @@ object PlatformWebEngine {
         var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
         var needsWatchMount = isWatchRoute() && (!state.boundVideoRef || !findNativeSeekControl());
         var inTransition = Date.now() < (state.overlayTransitionUntil || 0);
-        var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition;
+        // After Try again or any click that replaces the page content, keep watching
+        // until focus lands on something again, so the remote never goes dead.
+        var focusLost = !!state.currentElement && !(document.body && document.body.contains(state.currentElement));
+        var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost;
         if (shouldObserve) {
             installObserver();
         } else {
@@ -3319,24 +3476,9 @@ object PlatformWebEngine {
         }
     }
 
-    fun handleBackKey(
-        webView: WebView,
-        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
-        onBlurIme: () -> Unit,
-        onNotDismissed: () -> Unit
-    ) {
-        safeEvaluate(
-            webView,
-            "window.__cinejoySpatialNav ? window.__cinejoySpatialNav.dismissActiveOverlay() : 'none'"
-        ) { rawResult ->
-            val cleaned = rawResult?.trim()?.trim('"') ?: "none"
-            if (cleaned == "blur-ime") {
-                onBlurIme()
-            } else if (cleaned != "dismissed") {
-                onNotDismissed()
-            }
-        }
-    }
+    /** Closes the top overlay; evaluates to "dismissed", "blur-ime" or "none". */
+    fun dismissOverlayExpression(): String =
+        "window.__cinejoySpatialNav ? window.__cinejoySpatialNav.dismissActiveOverlay() : 'none'"
 
     fun moveFocus(
         webView: WebView,

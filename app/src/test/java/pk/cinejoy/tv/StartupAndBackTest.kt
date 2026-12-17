@@ -1,0 +1,86 @@
+package pk.cinejoy.tv
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StartupAndBackTest {
+
+    private val token = "deadbeef".repeat(8)
+
+    @Test
+    fun compactorRemovesOnlyLayout() {
+        val raw = "(function() {\n    // note\n\n    var a = \"  keep  \";   \n    return a;\n})();\n"
+        assertEquals("(function() {\nvar a = \"  keep  \";\nreturn a;\n})();\n", InjectedScriptCompactor.compact(raw))
+        assertTrue(InjectedScriptCompactor.isSafeToCompact(raw))
+        assertFalse(InjectedScriptCompactor.isSafeToCompact("var s = `a\n  b`;"))
+        assertFalse(InjectedScriptCompactor.isSafeToCompact("var s = \"a\\\n  b\";"))
+    }
+
+    @Test
+    fun injectedScriptsAreCompactAndSafe() {
+        val scripts = listOf(
+            SpatialNavigationEngine.buildCoreScript(token),
+            PlatformWebEngine.buildScript(token),
+            PlatformWebEngine.buildEarlyTvDocumentStartScript()
+        ).filter { it.isNotEmpty() }
+        for (script in scripts) {
+            assertTrue(InjectedScriptCompactor.isSafeToCompact(script))
+            assertFalse(script.lineSequence().any { it.startsWith(" ") || it.startsWith("//") })
+        }
+        // Size budgets in bytes, so new code cannot quietly bloat startup again.
+        assertTrue(SpatialNavigationEngine.buildCoreScript(token).length < 92_000)
+        val platformBudget = if (PlatformWebEngine.IS_TV_ENGINE) 95_000 else 19_500
+        assertTrue(PlatformWebEngine.buildScript(token).length < platformBudget)
+    }
+
+    @Test
+    fun secondInjectionOnlyRefreshesPlatformScript() {
+        val probe = SpatialNavigationEngine.buildPlatformRefreshProbeScript()
+        assertTrue(probe.contains(SpatialNavigationEngine.platformSyncSlot))
+        assertTrue(probe.contains("return true;"))
+        assertTrue(probe.contains("return false;"))
+        assertTrue(probe.length < 300)
+    }
+
+    @Test
+    fun backGoesPastRepeatedErrorEntries() {
+        val home = "https://cinejoy.pk/"
+        val show = "https://cinejoy.pk/tv/1"
+        val bad = "https://cinejoy.pk/tv/1/s9"
+        assertEquals(-1, SpatialNavigationEngine.backStepsPastCurrent(listOf(home, show, bad), 2))
+        assertEquals(-3, SpatialNavigationEngine.backStepsPastCurrent(listOf(home, show, bad, bad, bad), 4))
+        assertEquals(0, SpatialNavigationEngine.backStepsPastCurrent(listOf(bad, bad), 1))
+        assertEquals(0, SpatialNavigationEngine.backStepsPastCurrent(listOf(bad), 0))
+        assertEquals(-2, SpatialNavigationEngine.backStepsPastCurrent(listOf(home, null, bad), 2))
+        assertEquals(0, SpatialNavigationEngine.backStepsPastCurrent(emptyList(), 0))
+    }
+
+    @Test
+    fun everyBackAnswerMapsToOneAction() {
+        assertEquals("error-page", SpatialNavigationEngine.backResultAction("\"error-page\""))
+        assertEquals("dismissed", SpatialNavigationEngine.backResultAction("\"dismissed\""))
+        assertEquals("blur-ime", SpatialNavigationEngine.backResultAction("\"blur-ime\""))
+        assertEquals("navigate", SpatialNavigationEngine.backResultAction("\"none\""))
+        assertEquals("navigate", SpatialNavigationEngine.backResultAction("null"))
+        assertEquals("navigate", SpatialNavigationEngine.backResultAction(null))
+        assertTrue(SpatialNavigationEngine.BACK_RESPONSE_TIMEOUT_MS in 500L..1500L)
+    }
+
+    @Test
+    fun backScriptChecksErrorPageBeforeOverlays() {
+        val script = SpatialNavigationEngine.buildBackKeyScript()
+        assertTrue(script.indexOf("__cinejoyIsErrorPage") < script.indexOf(PlatformWebEngine.dismissOverlayExpression()))
+        assertTrue(script.contains("\"error-page\""))
+    }
+
+    @Test
+    fun coreScriptHandlesSiteErrorPage() {
+        val script = SpatialNavigationEngine.buildCoreScript(token)
+        assertTrue(script.contains("__cinejoyIsErrorPage"))
+        assertTrue(script.contains("navigateBackFromErrorPage"))
+        assertTrue(script.contains("ERROR_RETRY_MIN_GAP_MS = 1500"))
+        assertFalse(script.contains("cinejoy_blank_reload_at"))
+    }
+}

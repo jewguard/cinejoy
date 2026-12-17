@@ -349,7 +349,10 @@ function endChoiceHarness() {
     const resume = buttons.appendChild(makeNode({ text: "Resume" }));
     const replay = buttons.appendChild(makeNode({ text: "Replay" }));
     const next = buttons.appendChild(makeNode({ text: "Next Episode" }));
-    const ctx = run(["cj-endcard"], {
+    for (const b of [resume, replay, next]) {
+        b.textContent = b.innerText;
+    }
+    const ctx = run(["cj-endcard", "cj-endchoice"], {
         window: { innerWidth: 1280, innerHeight: 720 },
         document: { body, documentElement: body, activeElement: null },
         state: { hudHidden: true, endCtaFocused: null, endCtaRevealed: null }
@@ -357,40 +360,90 @@ function endChoiceHarness() {
     return { ctx, seek, resume, replay, next, buttons };
 }
 
-test("end of episode choice: Down and Up move between Resume, Replay and Next", () => {
+function walk(ctx, list, current, direction) {
+    return ctx.endChoiceTarget(list, ctx.endChoiceIndex(list, current), direction);
+}
+
+test("end of episode choice lists Resume, Replay and Next in page order", () => {
     const { ctx, resume, replay, next, buttons } = endChoiceHarness();
     assert.equal(ctx.endCtaGroup(next), buttons);
-    // Focus on Resume or Replay stays in the choice, it is not pulled to Next.
-    assert.equal(ctx.shouldJumpToEndCta(next, resume), false);
-    assert.equal(ctx.focusedInEndCtaGroup(next, resume), resume);
-    assert.equal(ctx.shouldJumpToEndCta(next, replay), false);
-    // Up from Next is handled as normal navigation, even with the controls hidden.
-    assert.equal(ctx.focusedInEndCtaGroup(next, next), next);
-    assert.equal(ctx.shouldJumpToEndCta(next, next), false);
+    const list = ctx.endChoiceButtons(next);
+    assert.equal(list.length, 3);
+    assert.equal(list[0], resume);
+    assert.equal(list[1], replay);
+    assert.equal(list[2], next);
+    assert.equal(ctx.endChoiceButtons(null).length, 0);
+});
+
+test("end of episode choice: Down goes Resume, Replay, Next Episode", () => {
+    const { ctx, seek, resume, replay, next } = endChoiceHarness();
+    const list = ctx.endChoiceButtons(next);
+    assert.equal(walk(ctx, list, seek, "down"), resume, "first Down from the player enters on Resume");
+    assert.equal(walk(ctx, list, resume, "down"), replay);
+    assert.equal(walk(ctx, list, replay, "down"), next);
+    assert.equal(walk(ctx, list, next, "down"), next, "Down on the last button stays there");
+});
+
+test("end of episode choice: Up goes back, then out to the player controls", () => {
+    const { ctx, resume, replay, next } = endChoiceHarness();
+    const list = ctx.endChoiceButtons(next);
+    assert.equal(walk(ctx, list, next, "up"), replay);
+    assert.equal(walk(ctx, list, replay, "up"), resume);
+    assert.equal(walk(ctx, list, resume, "up"), "leave");
+    assert.equal(walk(ctx, list, resume, "left"), resume, "Left on the first button stays");
+    assert.equal(walk(ctx, list, resume, "right"), replay);
+});
+
+test("end of episode choice: presses away from it are left to the player", () => {
+    const { ctx, seek, next } = endChoiceHarness();
+    const list = ctx.endChoiceButtons(next);
+    assert.equal(walk(ctx, list, seek, "up"), null);
+    assert.equal(walk(ctx, list, seek, "left"), null);
+    assert.equal(walk(ctx, list, seek, "right"), null);
+    assert.equal(ctx.endChoiceTarget([], -1, "down"), null);
 });
 
 test("end of episode choice: the page's own focus counts too", () => {
     const { ctx, seek, replay, next } = endChoiceHarness();
     ctx.document.activeElement = replay;
-    assert.equal(ctx.focusedInEndCtaGroup(next, seek), replay);
-    assert.equal(ctx.shouldJumpToEndCta(next, seek), false);
+    const list = ctx.endChoiceButtons(next);
+    assert.equal(ctx.endChoiceIndex(list, seek), 1);
+    assert.equal(walk(ctx, list, seek, "down"), next);
 });
 
-test("from the player controls, a press near the end still reaches Next", () => {
-    const { ctx, seek, next } = endChoiceHarness();
-    assert.equal(ctx.focusedInEndCtaGroup(next, seek), null);
-    assert.equal(ctx.shouldJumpToEndCta(next, seek), true);
-    ctx.state.hudHidden = false;
-    ctx.state.endCtaFocused = next;
-    assert.equal(ctx.shouldJumpToEndCta(next, seek), false, "once reached, the user can leave it");
-    assert.equal(ctx.shouldJumpToEndCta(null, seek), false);
+test("OK on Resume or Replay stops the choice from coming back for that video", () => {
+    const { ctx, resume, replay, next } = endChoiceHarness();
+    assert.equal(ctx.isReplayOrResumeLabel(resume), true);
+    assert.equal(ctx.isReplayOrResumeLabel(replay), true);
+    assert.equal(ctx.isReplayOrResumeLabel(next), false);
 });
 
-test("move() keeps focus inside the end of episode choice", () => {
+function videoAt(percent, duration) {
+    const d = duration || 2700;
+    return { duration: d, currentTime: d * percent / 100, ended: percent >= 100 };
+}
+
+test("near end detection at 89, 90, 95 and 100 percent", () => {
+    const { ctx } = endChoiceHarness();
+    for (const p of [89, 90, 95, 100]) {
+        assert.equal(ctx.isNearPlaybackEnd(videoAt(p)), true, p + "% of a 45 minute episode");
+        assert.equal(ctx.isNearPlaybackEnd(videoAt(p, 600)), true, p + "% of a 10 minute episode");
+    }
+    assert.equal(ctx.isNearPlaybackEnd(videoAt(50)), false);
+    assert.equal(ctx.isNearPlaybackEnd(videoAt(80, 7200)), false, "a long film at 80% is not near the end");
+    assert.equal(ctx.isNearPlaybackEnd(null), false);
+});
+
+test("move() and OK route the end of episode choice before the player controls", () => {
     const src = fs.readFileSync(path.join(repoRoot, FIRESTICK), "utf8");
     const move = src.slice(src.indexOf("function move(direction, isRepeat) {"));
     const head = move.slice(0, move.indexOf("var hudWasVisible"));
-    assert.ok(head.indexOf("var endChoice = focusedInEndCtaGroup(endCtaNow, state.currentElement);") >= 0);
-    assert.ok(head.indexOf("if (endChoice) {") < head.indexOf("showPlayerControls(true)") || head.indexOf("showPlayerControls(true)") === -1);
-    assert.ok(head.indexOf("} else if (!activeOverlayNow) {") > head.indexOf("if (endChoice) {"));
+    assert.ok(head.indexOf("endChoiceTarget(endButtons, endChoiceIndex(endButtons, state.currentElement), direction)") >= 0);
+    assert.ok(head.indexOf('if (endTarget === "leave")') >= 0);
+    assert.ok(head.indexOf("applyFocus(endTarget, null)") >= 0);
+    const ok = src.slice(src.indexOf("function activateOrTap(isEnterKey) {"));
+    const okHead = ok.slice(0, ok.indexOf("var hudWasVisible"));
+    assert.ok(okHead.indexOf("pick.click()") >= 0, "OK presses the focused end of episode button");
+    assert.ok(okHead.indexOf("clickNativePlayPause") === -1, "OK on the choice never toggles play and pause");
+    assert.equal(/focusedInEndCtaGroup|shouldJumpToEndCta/.test(src), false, "old jump logic is gone");
 });
