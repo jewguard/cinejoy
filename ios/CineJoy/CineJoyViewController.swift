@@ -503,6 +503,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     func restoreMediaResourcesForForeground() {
         if needsForegroundReload {
             needsForegroundReload = false
+            nativePlayerController.restoreFromBackground()
+            webView.setAllMediaPlaybackSuspended(nativePlayerController.isPresented, completionHandler: nil)
             let recoveryURL = CrashGuard.consumeRecoveryURL()
             webView.load(URLRequest(url: recoveryURL))
             return
@@ -511,7 +513,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         if isWatchRoute {
             try? AVAudioSession.sharedInstance().setActive(true)
         }
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        webView.setAllMediaPlaybackSuspended(nativePlayerController.isPresented, completionHandler: nil)
         webView.evaluateJavaScript(
             "if (window.__cinejoyResumeMedia) { window.__cinejoyResumeMedia(); }",
             in: nil,

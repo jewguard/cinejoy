@@ -34,6 +34,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var activeHeaders: [String: String] = [:]
     private var savedPositionSeconds: Double = 0
     private var shouldRestoreOnForeground = false
+    private var keepPausedAfterRestore = false
     private var currentFitMode: String = "contain"
     private let onVisibilityChanged: (Bool) -> Void
     private let onPlaybackClosed: (Double) -> Void
@@ -157,6 +158,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         savedPositionSeconds = 0
         retryAttempt = 0
         shouldRestoreOnForeground = false
+        keepPausedAfterRestore = false
         isPictureInPictureActive = false
         isRestoringFromPictureInPicture = false
         tearDownPlayerResources()
@@ -193,6 +195,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             }
         }
         shouldRestoreOnForeground = true
+        keepPausedAfterRestore = true
         tearDownPlayerResources()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -291,14 +294,16 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 case .readyToPlay:
                     self.retryAttempt = 0
                     item.preferredForwardBufferDuration = 10.0
+                    let stayPaused = self.keepPausedAfterRestore
+                    self.keepPausedAfterRestore = false
                     if seekSeconds.isFinite && seekSeconds > 1.0 {
                         let targetTime = CMTime(seconds: seekSeconds, preferredTimescale: 600)
                         avPlayer.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                            if self.player === avPlayer {
+                            if self.player === avPlayer && !stayPaused {
                                 avPlayer.play()
                             }
                         }
-                    } else {
+                    } else if !stayPaused {
                         avPlayer.play()
                     }
                 case .failed:
