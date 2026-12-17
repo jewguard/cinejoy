@@ -8,7 +8,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: "30 3 * * 1"
+    - cron: "30 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -19,8 +19,56 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    name: Detect changed languages
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      has-languages: ${{ steps.detect.outputs.has-languages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changed languages
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          entries = [
+              {"language": "actions", "os": "ubuntu-latest", "build-mode": "none"},
+              {"language": "java-kotlin", "os": "ubuntu-latest", "build-mode": "manual"},
+              {"language": "c-cpp", "os": "windows-latest", "build-mode": "manual"},
+              {"language": "swift", "os": "macos-15", "build-mode": "manual"},
+          ]
+          patterns = {
+              "actions": [r"^\.github/", r"^\.github/workflows/.*\.ya?ml$"],
+              "java-kotlin": [r"\.(kt|kts|java|gradle)$", r"(^|/)gradle/", r"^app/", r"AndroidManifest\.xml$"],
+              "c-cpp": [r"\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$", r"^windows/"],
+              "swift": [r"\.swift$", r"^ios/", r"^macos/", r"\.xcodeproj/", r"\.xcworkspace/"],
+          }
+          if os.environ.get("EVENT_NAME") != "pull_request":
+              selected = entries
+          else:
+              base = os.environ.get("BASE_SHA", "")
+              files = subprocess.check_output(["git", "diff", "--name-only", base + "...HEAD"], text=True).splitlines()
+              selected = [entry for entry in entries if any(re.search(pattern, path) for path in files for pattern in patterns[entry["language"]])]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("matrix=" + json.dumps({"include": selected}) + "\n")
+              output.write("has-languages=" + ("true" if selected else "false") + "\n")
+          PY
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: needs.changes.outputs.has-languages == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -29,33 +77,18 @@ jobs:
       security-events: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - language: actions
-            os: ubuntu-latest
-            build-mode: none
-          - language: java-kotlin
-            os: ubuntu-latest
-            build-mode: manual
-          - language: c-cpp
-            os: windows-latest
-            build-mode: manual
-          - language: swift
-            os: macos-15
-            build-mode: manual
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
       - name: Set up JDK 21
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
-
       - name: Configure Android SDK
         if: matrix.language == 'java-kotlin'
         shell: bash
@@ -63,12 +96,10 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_ROOT}" --licenses > /dev/null || true
-
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_ROOT}" --licenses > /dev/null
       - name: Set up Gradle
         if: matrix.language == 'java-kotlin'
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
-
       - name: Install Microsoft.Web.WebView2 NuGet package
         if: matrix.language == 'c-cpp'
         shell: pwsh
@@ -79,7 +110,6 @@ jobs:
           $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
           if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
           "WEBVIEW2_DIR=$wv2" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
       - name: Install XcodeGen and generate Xcode projects
         if: matrix.language == 'swift'
         shell: bash
@@ -87,20 +117,17 @@ jobs:
           command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --spec ios/project.yml --project ios
           xcodegen generate --spec macos/project.yml --project macos
-
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-
       - name: Build Android and Fire OS targets
         if: matrix.language == 'java-kotlin'
         shell: bash
         env:
           GRADLE_OPTS: -Xmx3g -Dfile.encoding=UTF-8
         run: sh ./gradlew --no-daemon --no-build-cache --max-workers=1 -Pkotlin.incremental=false -Pkotlin.compiler.execution.strategy=in-process assembleFirestickDebug assembleAndroidDebug
-
       - name: Build Windows C++ target
         if: matrix.language == 'c-cpp'
         shell: pwsh
@@ -108,7 +135,6 @@ jobs:
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
           cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=1.0.0" "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
           cmake --build $buildDir --config Release --target cinejoy-windows --parallel
-
       - name: Build iOS and macOS Swift targets
         if: matrix.language == 'swift'
         shell: bash
@@ -140,7 +166,6 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
-
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3
         with:
