@@ -259,6 +259,11 @@ enum IOSTestRunner {
             "redirect target resolving to IMDS IP blocked via DNS validation"
         )
 
+        assertTrue(InjectedScriptCompactor.compact("  a();\n\n  // note\n    b();\n") == "a();\nb();\n", "iOS compactor drops indentation, blank and comment lines")
+        assertTrue(InjectedScriptCompactor.compact("var s = `x`;\n  y();\n") == "var s = `x`;\n  y();\n", "iOS compactor leaves template-literal scripts unchanged")
+        assertTrue(CineJoyWebScripts.documentStartSource.utf8.count < 44000, "iOS document-start script stays under 44000 bytes")
+        assertTrue(CineJoyWebScripts.documentEndSource.utf8.count < 66000, "iOS document-end script stays under 66000 bytes")
+        assertTrue(!CineJoyWebScripts.documentStartSource.contains("\n    "), "iOS document-start script is compacted")
         let iosDocStart = CineJoyWebScripts.documentStartSource
         let iosDocEnd = CineJoyWebScripts.documentEndSource
         assertTrue(iosDocStart.contains("https://subs2.wing.st"), "iOS subs2 preconnect present")
@@ -272,8 +277,8 @@ enum IOSTestRunner {
         assertTrue(iosDocStart.contains("pointerover"), "iOS hover/focus watch preconnect trigger present")
         assertTrue(iosDocStart.contains("__cjTrackHooked"), "iOS track mutation hook present")
         assertTrue(iosDocEnd.contains("100vw"), "iOS viewport fallback present")
-        assertTrue(iosDocStart.contains("innerText"), "iOS blank check innerText present")
-        assertTrue(iosDocStart.contains("cinejoy-"), "iOS blank check cinejoy filter present")
+        assertTrue(!iosDocStart.contains("cinejoy_blank_reload_at"), "iOS injected blank reload removed; native watchdog owns it")
+        assertTrue(!iosDocStart.contains("scheduleBlankCheck"), "iOS injected blank timer removed")
         assertTrue(iosDocStart.contains("XMLHttpRequest"), "iOS XHR media retry wrapper present")
         assertTrue(iosDocStart.contains("retry-after"), "iOS retry-after header handling present")
         assertTrue(iosDocEnd.contains("viewport-fit=cover"), "iOS viewport-fit=cover update present")

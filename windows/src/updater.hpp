@@ -44,6 +44,7 @@ struct ScopedWinHttpHandle {
         handle = h;
     }
     HINTERNET get() const { return handle; }
+    void release() { handle = nullptr; }
     explicit operator bool() const { return handle != nullptr; }
 };
 
@@ -51,6 +52,7 @@ struct UpdateCancelContext {
     std::mutex sessionMutex;
     std::atomic<bool> shuttingDown{false};
     HINTERNET activeSession = nullptr;
+    HINTERNET activeRequest = nullptr;
     std::string sessionEtag;
 
     std::string getSessionEtag() {
@@ -98,8 +100,31 @@ struct UpdateCancelContext {
         return activeSession;
     }
 
+    bool registerRequest(HINTERNET hRequest) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (shuttingDown.load()) {
+            return false;
+        }
+        activeRequest = hRequest;
+        return true;
+    }
+
+    bool unregisterRequest(HINTERNET hRequest) {
+        std::lock_guard<std::mutex> lock(sessionMutex);
+        if (activeRequest == hRequest) {
+            activeRequest = nullptr;
+            return true;
+        }
+        return false;
+    }
+
     void cancelAndShutdown() {
+        std::lock_guard<std::mutex> lock(sessionMutex);
         shuttingDown.store(true);
+        if (activeRequest != nullptr) {
+            WinHttpCloseHandle(activeRequest);
+            activeRequest = nullptr;
+        }
     }
 
     void closeSessionAfterJoin() {
@@ -640,6 +665,18 @@ inline bool winHttpFetchWithValidatedRedirects(
         if (!hRequest) {
             return false;
         }
+        if (!cancelCtx->registerRequest(hRequest.get())) {
+            return false;
+        }
+        struct RequestRegistration {
+            UpdateCancelContext* ctx;
+            ScopedWinHttpHandle* request;
+            ~RequestRegistration() {
+                if (!ctx->unregisterRequest(request->get())) {
+                    request->release();
+                }
+            }
+        } requestRegistration{cancelCtx, &hRequest};
 
         if (outSha256Hex == nullptr) {
 #ifdef WINHTTP_OPTION_DECOMPRESSION

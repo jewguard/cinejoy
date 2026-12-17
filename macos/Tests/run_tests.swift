@@ -285,6 +285,11 @@ enum MacTestRunner {
         assertTrue(GitHubUpdater.verifyNoEscapingSymlinks(inside: stagedApp), "internal relative symlink accepted")
         try? FileManager.default.removeItem(at: internalLink)
 
+        assertTrue(InjectedScriptCompactor.compact("  a();\n\n  // note\n    b();\n") == "a();\nb();\n", "macOS compactor drops indentation, blank and comment lines")
+        assertTrue(InjectedScriptCompactor.compact("var s = `x`;\n  y();\n") == "var s = `x`;\n  y();\n", "macOS compactor leaves template-literal scripts unchanged")
+        assertTrue(DesktopWebScripts.documentStartSource.utf8.count < 42000, "macOS document-start script stays under 42000 bytes")
+        assertTrue(DesktopWebScripts.documentEndSource.utf8.count < 54000, "macOS document-end script stays under 54000 bytes")
+        assertTrue(!DesktopWebScripts.documentStartSource.contains("\n    "), "macOS document-start script is compacted")
         let docStart = DesktopWebScripts.documentStartSource
         let docEnd = DesktopWebScripts.documentEndSource
         assertTrue(docStart.contains("https://subs2.wing.st"), "macOS subs2 preconnect present")
@@ -298,8 +303,8 @@ enum MacTestRunner {
         assertTrue(docStart.contains("pointerover"), "macOS hover/focus watch preconnect trigger present")
         assertTrue(docStart.contains("__cjTrackHooked"), "macOS track mutation hook present")
         assertTrue(docEnd.contains("100vw"), "macOS viewport fallback present")
-        assertTrue(docStart.contains("innerText"), "macOS blank check innerText present")
-        assertTrue(docStart.contains("cinejoy-"), "macOS blank check cinejoy filter present")
+        assertTrue(!docStart.contains("cinejoy_blank_reload_at"), "macOS injected blank reload removed; native watchdog owns it")
+        assertTrue(!docStart.contains("scheduleBlankCheck"), "macOS injected blank timer removed")
         assertTrue(docStart.contains("XMLHttpRequest"), "macOS XHR media retry wrapper present")
         assertTrue(docStart.contains("retry-after"), "macOS retry-after header handling present")
         assertTrue(docEnd.contains("#cinejoy-"), "macOS update overlay CSS selector present")

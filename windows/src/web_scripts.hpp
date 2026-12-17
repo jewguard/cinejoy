@@ -144,101 +144,8 @@ LR"CJJS1(                        }
         try {
             window.addEventListener("unhandledrejection", handleModuleError);
         } catch (e) {}
-        function isCineJoyUiElement(el) {
-            return !!(el && typeof el.id === "string" && el.id.indexOf("cinejoy-") === 0);
-        }
-        function hasNonCineJoyVisibleText(node) {
-            if (!node) {
-                return false;
-            }
-            if (node.nodeType === 3) {
-                return !!(node.nodeValue && node.nodeValue.replace(/^\s+|\s+$/g, ""));
-            }
-            if (node.nodeType !== 1) {
-                return false;
-            }
-            var tag = node.tagName ? String(node.tagName).toUpperCase() : "";
-            if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
-                return false;
-            }
-            if (isCineJoyUiElement(node)) {
-                return false;
-            }
-            var hasCjDesc = false;
-            try {
-                hasCjDesc = !!(node.querySelector && node.querySelector('[id^="cinejoy-"]'));
-            } catch (eQ) {
-                hasCjDesc = true;
-            }
-            if (!hasCjDesc) {
-                var ownText = typeof node.innerText === "string" ? node.innerText.replace(/^\s+|\s+$/g, "") : "";
-                return !!ownText;
-            }
-            var kids = node.childNodes;
-            for (var i = 0; i < kids.length; i++) {
-                if (hasNonCineJoyVisibleText(kids[i])) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        function hasNonCineJoyMedia() {
-            var nodes = document.querySelectorAll("video, iframe, canvas, img, svg");
-            for (var i = 0; i < nodes.length; i++) {
-                var cur = nodes[i];
-                var insideCj = false;
-                while (cur && cur !== document.documentElement) {
-                    if (isCineJoyUiElement(cur)) {
-                        insideCj = true;
-                        break;
-                    }
-                    cur = cur.parentElement;
-                }
-                if (!insideCj) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        function checkBlankPage() {
-            try {
-                if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
-                    return;
-                }
-                if (!document.body) {
-                    return;
-                }
-                if (hasNonCineJoyVisibleText(document.body)) {
-                    return;
-                }
-                if (hasNonCineJoyMedia()) {
-                    return;
-                }
-                reloadOnceGuarded("cinejoy_blank_reload_at", 20000);
-            } catch (e) {}
-        }
-        var blankTimer = null;
-        function scheduleBlankCheck() {
-            if (blankTimer) {
-                clearTimeout(blankTimer);
-            }
-            blankTimer = setTimeout(function() {
-                blankTimer = null;
-                checkBlankPage();
-            }, 12000);
-        }
-        try {
-            if (document.readyState === "loading") {
-                var onDomReady = function() {
-                    try { document.removeEventListener("DOMContentLoaded", onDomReady); } catch (eRm) {}
-                    scheduleBlankCheck();
-                };
-                document.addEventListener("DOMContentLoaded", onDomReady);
-            }
 )CJJS1",
-LR"CJJS2(            scheduleBlankCheck();
-        } catch (e) {}
-    })();
+LR"CJJS2(    })();
 
     (function() {
         var swReadyToRegister = false;
@@ -2930,6 +2837,49 @@ LR"CJJS29(    var _cjPipHandled = false;
 )CJJS29",
 };
 
+inline bool isSafeToCompactScript(const std::wstring& script) {
+    if (script.find(L'`') != std::wstring::npos) {
+        return false;
+    }
+    size_t start = 0;
+    while (start <= script.size()) {
+        size_t end = script.find(L'\n', start);
+        if (end == std::wstring::npos) end = script.size();
+        size_t last = end;
+        while (last > start && (script[last - 1] == L' ' || script[last - 1] == L'\t' || script[last - 1] == L'\r')) {
+            last--;
+        }
+        if (last > start && script[last - 1] == L'\\') {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
+inline std::wstring compactInjectedScript(const std::wstring& script) {
+    if (!isSafeToCompactScript(script)) {
+        return script;
+    }
+    std::wstring out;
+    out.reserve(script.size());
+    size_t start = 0;
+    while (start < script.size()) {
+        size_t end = script.find(L'\n', start);
+        if (end == std::wstring::npos) end = script.size();
+        size_t first = start;
+        size_t last = end;
+        while (first < last && (script[first] == L' ' || script[first] == L'\t')) first++;
+        while (last > first && (script[last - 1] == L' ' || script[last - 1] == L'\t' || script[last - 1] == L'\r')) last--;
+        if (last > first && !(last - first >= 2 && script[first] == L'/' && script[first + 1] == L'/')) {
+            out.append(script, first, last - first);
+            out.push_back(L'\n');
+        }
+        start = end + 1;
+    }
+    return out;
+}
+
 inline std::wstring buildDocumentStartScript() {
     std::wstring script;
     size_t totalLen = 0;
@@ -2940,7 +2890,7 @@ inline std::wstring buildDocumentStartScript() {
     for (const wchar_t* chunk : kDocumentStartScriptChunks) {
         script.append(chunk);
     }
-    return script;
+    return compactInjectedScript(script);
 }
 
 }
