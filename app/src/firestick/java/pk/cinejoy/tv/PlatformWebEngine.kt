@@ -289,7 +289,10 @@ object PlatformWebEngine {
         contentReadyRafId: null,
         overlayTransitionUntil: 0,
         lastPathname: location.pathname || "",
-        focusListenerInstalled: false
+        focusListenerInstalled: false,
+        endCtaCheckAt: 0,
+        endCtaRevealed: null,
+        endCtaFocused: null
     };
 
     function isWatchRoute() {
@@ -554,6 +557,105 @@ object PlatformWebEngine {
         return document.querySelector(".player-root") || (vid ? vid.parentElement : null);
     }
 
+    var END_CTA_TEXT_RE = /^(?:next(?:\s+episode)?|next\s+ep\.?|up\s+next|play\s+next(?:\s+episode)?|watch\s+next(?:\s+episode)?|skip\s+(?:credits|outro|to\s+next(?:\s+episode)?))(?:\s|\W|\b)/i;
+    var END_CTA_TOKEN_RE = /(?:^|[^a-z])(?:next-?episode|up-?next|skip-?credits|skip-?outro)(?:[^a-z]|\b)/i;
+    var NEAR_END_RATIO = 0.85;
+    var NEAR_END_REMAINING_SECONDS = 120;
+
+    function isNearPlaybackEnd(vid) {
+        if (!vid) {
+            return false;
+        }
+        if (vid.ended) {
+            return true;
+        }
+        var d = vid.duration;
+        var t = vid.currentTime || 0;
+        if (!isFinite(d) || d <= 0 || !isFinite(t) || t <= 0) {
+            return false;
+        }
+        return (t / d) >= NEAR_END_RATIO || (d - t) <= NEAR_END_REMAINING_SECONDS;
+    }
+
+    function isEndOfPlaybackCta(el) {
+        if (!el || el.nodeType !== 1 || !el.getAttribute) {
+            return false;
+        }
+        var tag = el.tagName;
+        if (tag !== "BUTTON" && tag !== "A" && el.getAttribute("role") !== "button") {
+            return false;
+        }
+        if (el.disabled || el.getAttribute("aria-disabled") === "true") {
+            return false;
+        }
+        var label = ((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")).replace(/\s+/g, " ").trim();
+        var txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.length > 60) {
+            txt = "";
+        }
+        if ((txt && END_CTA_TEXT_RE.test(txt)) || (label && END_CTA_TEXT_RE.test(label))) {
+            return true;
+        }
+        var cls = (typeof el.className === "string") ? el.className : "";
+        return END_CTA_TOKEN_RE.test(cls) || END_CTA_TOKEN_RE.test(el.id || "") || END_CTA_TOKEN_RE.test(el.getAttribute("data-testid") || "");
+    }
+
+    function findEndOfPlaybackCta() {
+        var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        var nodes = document.querySelectorAll('button, a[href], [role="button"]');
+        for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (!isEndOfPlaybackCta(el)) {
+                continue;
+            }
+            var r = el.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) {
+                continue;
+            }
+            var st = window.getComputedStyle(el);
+            if (!st || st.display === "none") {
+                continue;
+            }
+            return el;
+        }
+        return null;
+    }
+
+    function activeEndOfPlaybackCta() {
+        if (!isWatchRoute()) {
+            return null;
+        }
+        var vid = findActiveVideo();
+        if (!isNearPlaybackEnd(vid)) {
+            return null;
+        }
+        return findEndOfPlaybackCta();
+    }
+
+    function revealEndOfPlaybackCta(vid) {
+        if (!isWatchRoute() || !isNearPlaybackEnd(vid)) {
+            state.endCtaRevealed = null;
+            return false;
+        }
+        var cta = findEndOfPlaybackCta();
+        if (!cta) {
+            state.endCtaRevealed = null;
+            return false;
+        }
+        if (state.endCtaRevealed === cta && !state.hudHidden) {
+            return true;
+        }
+        state.endCtaRevealed = cta;
+        if (state.hudHidden || document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
+            showPlayerControls(false);
+        } else {
+            clearHudAutoHideTimer();
+        }
+        state.cacheTime = 0;
+        return true;
+    }
+
     function isProtectedPlayerNode(node, vid) {
         if (!node || node.nodeType !== 1) {
             return true;
@@ -652,6 +754,9 @@ object PlatformWebEngine {
         if (!isVideoActivelyPlayable(vid) || vid.paused) {
             return false;
         }
+        if (isNearPlaybackEnd(vid) && findEndOfPlaybackCta()) {
+            return false;
+        }
         markPlayerControlContainers();
         state.hudHidden = true;
         if (state.currentElement && document.body.contains(state.currentElement)) {
@@ -680,6 +785,9 @@ object PlatformWebEngine {
         }
         var vid = findActiveVideo();
         if (!isVideoActivelyPlayable(vid) || vid.paused) {
+            return;
+        }
+        if (isNearPlaybackEnd(vid) && findEndOfPlaybackCta()) {
             return;
         }
         state.hudAutoHideTimer = setTimeout(hidePlayerControls, HUD_AUTO_HIDE_MS);
@@ -719,6 +827,9 @@ object PlatformWebEngine {
             state.boundTrackMo = null;
         }
         state.boundVideoRef = null;
+        state.endCtaRevealed = null;
+        state.endCtaFocused = null;
+        state.endCtaCheckAt = 0;
     }
 
     function bindVideoPlaybackEvents(vid) {
@@ -738,13 +849,26 @@ object PlatformWebEngine {
         var onPlay = function() { reportVideoPlaying(true); syncWatchPageState(); scheduleHudAutoHide(); };
         var onPlaying = function() { reportVideoPlaying(true); syncWatchPageState(); scheduleHudAutoHide(); };
         var onPause = function() { reportVideoPlaying(false); showPlayerControls(false); };
-        var onEnded = function() { reportVideoPlaying(false); showPlayerControls(false); };
+        var onEnded = function() { reportVideoPlaying(false); showPlayerControls(false); revealEndOfPlaybackCta(vid); };
+        var onTimeUpdate = function() {
+            var nowMs = Date.now();
+            if (nowMs - state.endCtaCheckAt < 1000) {
+                return;
+            }
+            state.endCtaCheckAt = nowMs;
+            if (isNearPlaybackEnd(vid)) {
+                revealEndOfPlaybackCta(vid);
+            } else if (state.endCtaRevealed) {
+                state.endCtaRevealed = null;
+            }
+        };
         vid.addEventListener("loadeddata", onLoaded);
         vid.addEventListener("error", onErr);
         vid.addEventListener("play", onPlay);
         vid.addEventListener("playing", onPlaying);
         vid.addEventListener("pause", onPause);
         vid.addEventListener("ended", onEnded);
+        vid.addEventListener("timeupdate", onTimeUpdate);
         state.boundVideoCleanup = function() {
             try { vid.removeEventListener("loadeddata", onLoaded); } catch (e1) {}
             try { vid.removeEventListener("error", onErr); } catch (e2) {}
@@ -752,6 +876,7 @@ object PlatformWebEngine {
             try { vid.removeEventListener("playing", onPlaying); } catch (e4) {}
             try { vid.removeEventListener("pause", onPause); } catch (e5) {}
             try { vid.removeEventListener("ended", onEnded); } catch (e6) {}
+            try { vid.removeEventListener("timeupdate", onTimeUpdate); } catch (e7) {}
         };
         if (typeof MutationObserver !== "undefined") {
             state.boundTrackMo = new MutationObserver(function() {
@@ -1736,6 +1861,16 @@ object PlatformWebEngine {
 
         if (isWatchRoute()) {
             if (!activeOverlayNow) {
+                var vertical = direction === "up" || direction === "down";
+                var endCta = vertical ? activeEndOfPlaybackCta() : null;
+                if (endCta && state.currentElement !== endCta && (state.hudHidden || state.endCtaFocused !== endCta)) {
+                    showPlayerControls(false);
+                    state.endCtaRevealed = endCta;
+                    state.endCtaFocused = endCta;
+                    scanElements(false, null);
+                    applyFocus(endCta, null);
+                    return;
+                }
                 var hudWasVisible = isHudVisible();
                 showPlayerControls(true);
                 if (!hudWasVisible) {
