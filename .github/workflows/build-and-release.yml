@@ -541,6 +541,7 @@ jobs:
             ./release-assets/SHA256SUMS.txt \
             --title "CineJoy ${TAG_NAME}" \
             --notes-file release-notes.md \
+            --target "${GITHUB_SHA}" \
             --latest
 
       - name: Sync Gitea Mirror Release

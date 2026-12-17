@@ -680,6 +680,48 @@ object PlatformWebEngine {
         state.cacheTime = 0;
         return true;
     }
+
+    // The end of an episode can show a choice such as Resume, Replay and
+    // Next Episode together. When focus is already on one of those buttons,
+    // Up and Down must move between them instead of jumping to Next Episode.
+    function endCtaGroup(cta) {
+        var node = cta ? cta.parentElement : null;
+        for (var depth = 0; node && depth < 4; depth++) {
+            if (node === document.body || node === document.documentElement) {
+                return null;
+            }
+            if (node.querySelectorAll('button, a[href], [role="button"]').length >= 2) {
+                return node;
+            }
+            node = node.parentElement;
+        }
+        return null;
+    }
+
+    function focusedInEndCtaGroup(cta, current) {
+        if (!cta) {
+            return null;
+        }
+        var group = endCtaGroup(cta);
+        var candidates = [current, document.activeElement];
+        for (var ci = 0; ci < candidates.length; ci++) {
+            var c = candidates[ci];
+            if (!c || !document.body || !document.body.contains(c)) {
+                continue;
+            }
+            if (c === cta || (group && c !== group && group.contains(c))) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    function shouldJumpToEndCta(cta, current) {
+        if (!cta || current === cta || focusedInEndCtaGroup(cta, current)) {
+            return false;
+        }
+        return state.hudHidden || state.endCtaFocused !== cta;
+    }
     // cj-endcard:end
 
     function isProtectedPlayerNode(node, vid) {
@@ -2128,10 +2170,19 @@ object PlatformWebEngine {
         var activeOverlayNow = findActiveOverlay(vw, vh);
 
         if (isWatchRoute()) {
-            if (!activeOverlayNow) {
+            var endCtaNow = activeOverlayNow ? null : activeEndOfPlaybackCta();
+            var endChoice = focusedInEndCtaGroup(endCtaNow, state.currentElement);
+            if (endChoice) {
+                // Focus is on the end of episode choice: move between its
+                // buttons with normal spatial navigation, without waking the
+                // player controls or jumping to the seek bar.
+                state.currentElement = endChoice;
+                state.endCtaRevealed = endCtaNow;
+                state.endCtaFocused = endCtaNow;
+            } else if (!activeOverlayNow) {
                 var vertical = direction === "up" || direction === "down";
-                var endCta = vertical ? activeEndOfPlaybackCta() : null;
-                if (endCta && state.currentElement !== endCta && (state.hudHidden || state.endCtaFocused !== endCta)) {
+                var endCta = vertical ? endCtaNow : null;
+                if (shouldJumpToEndCta(endCta, state.currentElement)) {
                     showPlayerControls(false);
                     state.endCtaRevealed = endCta;
                     state.endCtaFocused = endCta;
