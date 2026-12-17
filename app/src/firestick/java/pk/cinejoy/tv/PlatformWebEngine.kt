@@ -767,9 +767,85 @@ object PlatformWebEngine {
         return direction === "up" ? "leave" : buttons[0];
     }
 
+    var RESUME_CHOICE_RE = /^(?:resume(?:\s+watching)?|continue(?:\s+watching)?|replay|restart|start\s+over|watch\s+again|play\s+from\s+(?:the\s+)?(?:start|beginning))$/i;
+
+    function choiceLabelOf(el) {
+        if (!el) {
+            return "";
+        }
+        var txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length > 40) {
+            txt = ((el.getAttribute && el.getAttribute("aria-label")) || "").replace(/\s+/g, " ").trim();
+        }
+        return txt;
+    }
+
     function isReplayOrResumeLabel(el) {
-        var txt = ((el && (el.textContent || el.getAttribute("aria-label"))) || "").replace(/\s+/g, " ").trim();
-        return /^(resume|continue|continue watching|replay|restart|watch again)$/i.test(txt);
+        return RESUME_CHOICE_RE.test(choiceLabelOf(el));
+    }
+
+    // The site's Resume, Replay and Next Episode choice can come up as a pop-up,
+    // or before the video has loaded, so it is found by its labels and not by
+    // how far the video has played. It needs a Resume or Replay button with at
+    // least one more choice beside it, in a group that holds no player controls.
+    function findResumeChoice(scope) {
+        var root = scope || document;
+        if (!root || !root.querySelectorAll) {
+            return null;
+        }
+        var nodes = root.querySelectorAll('button, a[href], [role="button"]');
+        for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (el.disabled || el.getAttribute("aria-disabled") === "true" || !isReplayOrResumeLabel(el)) {
+                continue;
+            }
+            var r = el.getBoundingClientRect();
+            if (r.width < 4 || r.height < 4) {
+                continue;
+            }
+            var group = endCtaGroup(el);
+            if (!group || group.querySelector('video, input[type="range"], [role="slider"], [data-cj-seekbar="1"], button[aria-label="Pause"], button[aria-label="Play"]')) {
+                continue;
+            }
+            var others = group.querySelectorAll('button, a[href], [role="button"]');
+            for (var j = 0; j < others.length; j++) {
+                if (others[j] === el) {
+                    continue;
+                }
+                var label = choiceLabelOf(others[j]);
+                if (RESUME_CHOICE_RE.test(label) || END_CTA_TEXT_RE.test(label)) {
+                    return el;
+                }
+            }
+        }
+        return null;
+    }
+
+    // The choice the remote steers right now, or null. Inside a pop-up only the
+    // pop-up counts; on the player the labelled choice comes first, then the
+    // near-the-end Next button.
+    function activeEndChoiceAnchor(overlay) {
+        if (overlay) {
+            return findResumeChoice(overlay);
+        }
+        if (!isWatchRoute()) {
+            return null;
+        }
+        return findResumeChoice(null) || activeEndOfPlaybackCta();
+    }
+
+    // Where a press on the choice lands. In a pop-up, Up from the first button
+    // stays there, since nothing behind the pop-up can take focus.
+    function endChoiceMoveTarget(buttons, current, direction, inOverlay) {
+        var index = endChoiceIndex(buttons, current);
+        if (inOverlay && index < 0) {
+            return buttons.length ? buttons[0] : null;
+        }
+        var target = endChoiceTarget(buttons, index, direction);
+        if (target === "leave" && inOverlay) {
+            return buttons[0];
+        }
+        return target;
     }
     // cj-endchoice:end
 
@@ -1300,7 +1376,7 @@ object PlatformWebEngine {
         return null;
     }
 
-    function findActiveOverlay(vw, vh) {
+    function computeActiveOverlay(vw, vh) {
         var preview = document.querySelector(".preview");
         if (preview && isNodeDisplayed(preview) && preview.querySelector(SELECTOR) !== null) {
             return preview;
@@ -1762,6 +1838,36 @@ object PlatformWebEngine {
             state.scanOverlay === overlay &&
             nowMs - state.cacheTime < SCAN_CACHE_MAX_AGE_MS;
     }
+    // The pop-up search runs several page-wide queries and style reads. A press
+    // reuses its answer while the page layout is unchanged; on the player, whose
+    // page redraws constantly, only for a key held down.
+    var OVERLAY_REPEAT_MS = 150;
+    function findActiveOverlay(vw, vh) {
+        var nowMs = Date.now();
+        var cached = state.overlayCache;
+        var fresh = false;
+        if (cached && cached.vw === vw && cached.vh === vh && nowMs >= cached.at &&
+            nowMs >= (state.overlayTransitionUntil || 0) &&
+            (cached.el === null || (document.body && document.body.contains(cached.el)))) {
+            if (isWatchRoute()) {
+                fresh = nowMs - cached.at < OVERLAY_REPEAT_MS;
+            } else {
+                fresh = !!state.layoutMo && cached.epoch === state.layoutEpoch && nowMs - cached.at < SCAN_CACHE_MAX_AGE_MS;
+            }
+        }
+        if (fresh) {
+            return cached.el;
+        }
+        if (!isWatchRoute()) {
+            ensureLayoutWatch();
+        }
+        var el = computeActiveOverlay(vw, vh);
+        state.overlayCache = { el: el, at: nowMs, epoch: state.layoutEpoch, vw: vw, vh: vh };
+        return el;
+    }
+    function forgetActiveOverlay() {
+        state.overlayCache = null;
+    }
     // cj-scan-cache:end
 
     function scanElements(useCache, knownOverlay) {
@@ -1889,7 +1995,12 @@ object PlatformWebEngine {
                 el.focus();
             } catch (e2) {}
         }
-        reportInputFocused(isTextInputControl(el) && document.activeElement === el);
+        var typingInEl = isTextInputControl(el) && document.activeElement === el;
+        // The app only learns "typing" from here, so a repeated "not typing"
+        // message on every press is pure overhead.
+        if (typingInEl || state.lastInputFocused !== false) {
+            reportInputFocused(typingInEl);
+        }
         var didScroll = false;
         if (overlayNow) {
             var ovR = overlayNow.getBoundingClientRect();
@@ -2293,16 +2404,61 @@ object PlatformWebEngine {
         return true;
     }
 
+    // After a press wakes the hidden player controls, focus the last control
+    // used (or the seek bar) once they are drawn, with one retry. A newer press
+    // replaces a pending one, so presses never stack up timers.
+    function focusHudAfterWake(vw, vh) {
+        if (state.hudWakeTimer) {
+            clearTimeout(state.hudWakeTimer);
+            state.hudWakeTimer = null;
+        }
+        if (state.hudWakeFocusRetryTimer) {
+            clearTimeout(state.hudWakeFocusRetryTimer);
+            state.hudWakeFocusRetryTimer = null;
+        }
+        state.hudWakeTimer = setTimeout(function() {
+            state.hudWakeTimer = null;
+            if (!isWatchRoute() || state.hudHidden) {
+                return;
+            }
+            syncWatchPageState();
+            var ov1 = findActiveOverlay(vw, vh);
+            scanElements(false, ov1);
+            var target = (state.lastHudElement && document.body.contains(state.lastHudElement) && isVisibleElement(state.lastHudElement, vw, vh, true))
+                ? state.lastHudElement
+                : (findNativeSeekControl() || findNativePlayPauseButton());
+            if (target) {
+                applyFocus(target, ov1);
+            } else if (!ensureFocus(ov1)) {
+                state.hudWakeFocusRetryTimer = setTimeout(function() {
+                    state.hudWakeFocusRetryTimer = null;
+                    if (!isWatchRoute() || state.hudHidden) {
+                        return;
+                    }
+                    syncWatchPageState();
+                    var ov2 = findActiveOverlay(vw, vh);
+                    scanElements(false, ov2);
+                    var retryTarget = findNativeSeekControl() || findNativePlayPauseButton();
+                    if (retryTarget) {
+                        applyFocus(retryTarget, ov2);
+                    } else {
+                        ensureFocus(ov2);
+                    }
+                }, 120);
+            }
+        }, 50);
+    }
+
     function move(direction, isRepeat) {
         reconcileInputFocus(false);
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var activeOverlayNow = findActiveOverlay(vw, vh);
 
-        if (isWatchRoute()) {
-            var endCtaNow = activeOverlayNow ? null : activeEndOfPlaybackCta();
+        var endCtaNow = activeEndChoiceAnchor(activeOverlayNow);
+        if (endCtaNow) {
             var endButtons = endChoiceButtons(endCtaNow);
-            var endTarget = endChoiceTarget(endButtons, endChoiceIndex(endButtons, state.currentElement), direction);
+            var endTarget = endChoiceMoveTarget(endButtons, state.currentElement, direction, !!activeOverlayNow);
             if (endTarget === "leave") {
                 state.endCtaFocused = null;
                 showPlayerControls(true);
@@ -2314,15 +2470,18 @@ object PlatformWebEngine {
                 return;
             }
             if (endTarget) {
-                if (state.hudHidden) {
+                if (state.hudHidden && !activeOverlayNow && isWatchRoute()) {
                     showPlayerControls(false);
                 }
                 state.endCtaRevealed = endCtaNow;
                 state.endCtaFocused = endCtaNow;
-                scanElements(false, null);
-                applyFocus(endTarget, null);
+                scanElements(false, activeOverlayNow);
+                applyFocus(endTarget, activeOverlayNow);
                 return;
             }
+        }
+
+        if (isWatchRoute()) {
             if (!activeOverlayNow) {
                 var hudWasVisible = isHudVisible();
                 showPlayerControls(true);
@@ -2330,45 +2489,7 @@ object PlatformWebEngine {
                     if (direction === "left" || direction === "right") {
                         dispatchNativeDirectionalSeek(direction === "right", isRepeat);
                     }
-                    if (state.hudWakeTimer) {
-                        clearTimeout(state.hudWakeTimer);
-                        state.hudWakeTimer = null;
-                    }
-                    if (state.hudWakeFocusRetryTimer) {
-                        clearTimeout(state.hudWakeFocusRetryTimer);
-                        state.hudWakeFocusRetryTimer = null;
-                    }
-                    state.hudWakeTimer = setTimeout(function() {
-                        state.hudWakeTimer = null;
-                        if (!isWatchRoute() || state.hudHidden) {
-                            return;
-                        }
-                        syncWatchPageState();
-                        var ov1 = findActiveOverlay(vw, vh);
-                        scanElements(false, ov1);
-                        var target = (state.lastHudElement && document.body.contains(state.lastHudElement) && isVisibleElement(state.lastHudElement, vw, vh, true))
-                            ? state.lastHudElement
-                            : (findNativeSeekControl() || findNativePlayPauseButton());
-                        if (target) {
-                            applyFocus(target, ov1);
-                        } else if (!ensureFocus(ov1)) {
-                            state.hudWakeFocusRetryTimer = setTimeout(function() {
-                                state.hudWakeFocusRetryTimer = null;
-                                if (!isWatchRoute() || state.hudHidden) {
-                                    return;
-                                }
-                                syncWatchPageState();
-                                var ov2 = findActiveOverlay(vw, vh);
-                                scanElements(false, ov2);
-                                var retryTarget = findNativeSeekControl() || findNativePlayPauseButton();
-                                if (retryTarget) {
-                                    applyFocus(retryTarget, ov2);
-                                } else {
-                                    ensureFocus(ov2);
-                                }
-                            }, 120);
-                        }
-                    }, 50);
+                    focusHudAfterWake(vw, vh);
                     return;
                 }
                 if (state.currentElement && isSeekControlElement(state.currentElement)) {
@@ -2691,8 +2812,11 @@ object PlatformWebEngine {
     }
 
     function activateOrTap(isEnterKey) {
-        if (isWatchRoute()) {
-            var endCtaOk = activeEndOfPlaybackCta();
+        var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        var okOverlay = findActiveOverlay(vw, vh);
+        var endCtaOk = activeEndChoiceAnchor(okOverlay);
+        if (endCtaOk) {
             var endButtonsOk = endChoiceButtons(endCtaOk);
             var endIndexOk = endChoiceIndex(endButtonsOk, state.currentElement);
             if (endIndexOk >= 0) {
@@ -2712,29 +2836,14 @@ object PlatformWebEngine {
                 }, 120);
                 return "clicked";
             }
-            var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-            var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        }
+        if (isWatchRoute()) {
             var hudWasVisible = isHudVisible();
-            var watchOverlay = findActiveOverlay(vw, vh);
+            var watchOverlay = okOverlay;
             if (!hudWasVisible && !watchOverlay) {
                 showPlayerControls(true);
                 clickNativePlayPause();
-                if (state.hudWakeTimer) {
-                    clearTimeout(state.hudWakeTimer);
-                }
-                state.hudWakeTimer = setTimeout(function() {
-                    syncWatchPageState();
-                    var ov = findActiveOverlay(vw, vh);
-                    scanElements(false, ov);
-                    var target = (state.lastHudElement && document.body.contains(state.lastHudElement) && isVisibleElement(state.lastHudElement, vw, vh, true))
-                        ? state.lastHudElement
-                        : (findNativeSeekControl() || findNativePlayPauseButton());
-                    if (target) {
-                        applyFocus(target, ov);
-                    } else {
-                        ensureFocus(ov);
-                    }
-                }, 50);
+                focusHudAfterWake(vw, vh);
                 return "clicked";
             }
             if (!watchOverlay) {
@@ -3077,6 +3186,7 @@ object PlatformWebEngine {
 
     function markOverlayTransition() {
         state.overlayTransitionUntil = Date.now() + 1200;
+        forgetActiveOverlay();
         syncBodyObserver();
     }
 
@@ -3157,16 +3267,17 @@ object PlatformWebEngine {
                     return;
                 }
                 syncWatchPageState();
-                var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-                var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-                var overlay = findActiveOverlay(vw, vh);
-                var needRefocus = !typingNow && (
-                    !state.currentElement ||
-                    !document.body.contains(state.currentElement) ||
-                    (overlay && !isInOverlayScope(overlay, state.currentElement))
-                );
-                if (needRefocus) {
-                    ensureFocus(overlay);
+                if (!typingNow) {
+                    // While the user types in search, results redraw on every key.
+                    // Focus stays in the box then, so skip the overlay search.
+                    var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+                    var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+                    var overlay = findActiveOverlay(vw, vh);
+                    if (!state.currentElement ||
+                        !document.body.contains(state.currentElement) ||
+                        (overlay && !isInOverlayScope(overlay, state.currentElement))) {
+                        ensureFocus(overlay);
+                    }
                 }
                 emitContentReadyOnce();
                 syncBodyObserver();

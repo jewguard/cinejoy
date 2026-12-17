@@ -988,7 +988,8 @@ enum DesktopWebScripts {
                             reqInput = input;
                         }
                     }
-                    var handle = createAttemptSignal(signal, 8000);
+                    // Only the first try is cut off; a slow but working server must not be aborted twice.
+                    var handle = createAttemptSignal(signal, attempt === 0 ? 10000 : 0);
                     var callArgs = buildCallArgsWithSignal(reqInput, init, isReqObj, handle.signal);
                     var fetchPromise = null;
                     try {
@@ -1015,7 +1016,7 @@ enum DesktopWebScripts {
                             try { raHdr = response.headers.get("retry-after"); } catch (eRa) {}
                         }
                         var delay = transient ? getRetryDelayMs(response.status, raHdr, 200) : 200;
-                        if (transient && delay >= 0 && attempt < 1) {
+                        if (transient && delay >= 0 && delay <= 3000 && attempt < 1) {
                             handle.clear();
                             if (response && response.body && typeof response.body.cancel === "function") {
                                 try {

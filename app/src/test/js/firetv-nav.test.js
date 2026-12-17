@@ -93,6 +93,12 @@ function matches(el, sel) {
         if (s === "button" || s === "input" || s === "textarea") {
             return el.tagName.toLowerCase() === s;
         }
+        if (s === 'input[type="range"]') {
+            return el.tagName === "INPUT" && el.type === "range";
+        }
+        if (s === "video") {
+            return el.tagName === "VIDEO";
+        }
         if (s === "a[href]") {
             return el.tagName === "A" && el.getAttribute("href") !== null;
         }
@@ -438,12 +444,120 @@ test("move() and OK route the end of episode choice before the player controls",
     const src = fs.readFileSync(path.join(repoRoot, FIRESTICK), "utf8");
     const move = src.slice(src.indexOf("function move(direction, isRepeat) {"));
     const head = move.slice(0, move.indexOf("var hudWasVisible"));
-    assert.ok(head.indexOf("endChoiceTarget(endButtons, endChoiceIndex(endButtons, state.currentElement), direction)") >= 0);
+    assert.ok(head.indexOf("activeEndChoiceAnchor(activeOverlayNow)") >= 0, "the choice is checked in pop-ups too");
+    assert.ok(head.indexOf("endChoiceMoveTarget(endButtons, state.currentElement, direction, !!activeOverlayNow)") >= 0);
     assert.ok(head.indexOf('if (endTarget === "leave")') >= 0);
-    assert.ok(head.indexOf("applyFocus(endTarget, null)") >= 0);
+    assert.ok(head.indexOf("applyFocus(endTarget, activeOverlayNow)") >= 0);
+    assert.ok(head.indexOf("activeOverlayNow ? null : activeEndOfPlaybackCta()") === -1, "a pop-up no longer hides the choice");
     const ok = src.slice(src.indexOf("function activateOrTap(isEnterKey) {"));
     const okHead = ok.slice(0, ok.indexOf("var hudWasVisible"));
+    assert.ok(okHead.indexOf("activeEndChoiceAnchor(okOverlay)") >= 0, "OK checks the choice in pop-ups too");
     assert.ok(okHead.indexOf("pick.click()") >= 0, "OK presses the focused end of episode button");
     assert.ok(okHead.indexOf("clickNativePlayPause") === -1, "OK on the choice never toggles play and pause");
     assert.equal(/focusedInEndCtaGroup|shouldJumpToEndCta/.test(src), false, "old jump logic is gone");
+});
+
+
+function resumePromptHarness(opts) {
+    const o = opts || {};
+    const body = makeNode({ tag: "BODY" });
+    const player = body.appendChild(makeNode({ tag: "DIV" }));
+    const hudBar = player.appendChild(makeNode({ tag: "DIV" }));
+    const hudRestart = hudBar.appendChild(makeNode({ attrs: { "aria-label": "Restart" } }));
+    const hudNext = hudBar.appendChild(makeNode({ attrs: { "aria-label": "Next Episode" } }));
+    const hudSeek = hudBar.appendChild(makeNode({ tag: "INPUT", type: "range" }));
+    const modal = body.appendChild(makeNode({ tag: "DIV" }));
+    const card = modal.appendChild(makeNode({ tag: "DIV" }));
+    const row = card.appendChild(makeNode({ tag: "DIV" }));
+    const resume = row.appendChild(makeNode({ text: o.resumeText || "Resume" }));
+    const replay = row.appendChild(makeNode({ text: "Replay" }));
+    const next = row.appendChild(makeNode({ text: "Next Episode" }));
+    for (const n of body.descendants()) {
+        n.textContent = n.innerText;
+    }
+    const ctx = run(["cj-endcard", "cj-endchoice"], {
+        window: { innerWidth: 1280, innerHeight: 720, getComputedStyle: () => ({ display: "block" }) },
+        document: { body, documentElement: body, activeElement: null, querySelectorAll: (sel) => body.querySelectorAll(sel) },
+        location: { pathname: o.path || "/watch/tv/1/1/2" },
+        state: { hudHidden: true, endCtaFocused: null, endCtaRevealed: null },
+        isWatchRoute: () => (o.path || "/watch/tv/1/1/2").indexOf("/watch/") !== -1,
+        findActiveVideo: () => o.video || null
+    });
+    return { ctx, body, modal, resume, replay, next, hudRestart, hudNext, hudSeek };
+}
+
+test("90 percent choice is found by its labels, also before the video loads", () => {
+    for (const p of [89, 90, 95, 100]) {
+        const vid = { duration: 2700, currentTime: 2700 * p / 100, ended: p >= 100 };
+        const h = resumePromptHarness({ video: vid });
+        assert.equal(h.ctx.activeEndChoiceAnchor(null), h.resume, p + "% on the player");
+        assert.equal(h.ctx.activeEndChoiceAnchor(h.modal), h.resume, p + "% inside a pop-up");
+    }
+    const noVideo = resumePromptHarness({ video: null });
+    assert.equal(noVideo.ctx.activeEndChoiceAnchor(noVideo.modal), noVideo.resume, "no video yet");
+    const early = resumePromptHarness({ video: { duration: 2700, currentTime: 60, ended: false } });
+    assert.equal(early.ctx.activeEndChoiceAnchor(null), early.resume, "near-end is not needed");
+});
+
+test("player controls with Restart and Next are never taken for the choice", () => {
+    const h = resumePromptHarness({});
+    assert.notEqual(h.ctx.findResumeChoice(null), h.hudRestart);
+    const lone = resumePromptHarness({});
+    lone.modal.children = [];
+    assert.equal(lone.ctx.findResumeChoice(null), null, "the control bar holds a seek bar");
+    assert.equal(lone.ctx.activeEndChoiceAnchor(lone.modal), null);
+});
+
+test("choice in a pop-up off the player is still steered, but not on a plain page", () => {
+    const h = resumePromptHarness({ path: "/tv/1" });
+    assert.equal(h.ctx.activeEndChoiceAnchor(h.modal), h.resume);
+    assert.equal(h.ctx.activeEndChoiceAnchor(null), null);
+});
+
+test("90 percent pop-up: Down walks Resume, Replay, Next and Up walks back", () => {
+    const h = resumePromptHarness({});
+    const list = h.ctx.endChoiceButtons(h.resume);
+    assert.deepEqual(Array.from(list, (b) => b.innerText), ["Resume", "Replay", "Next Episode"]);
+    const mv = (cur, dir) => h.ctx.endChoiceMoveTarget(list, cur, dir, true);
+    assert.equal(mv(h.hudSeek, "up"), h.resume, "stale focus behind the pop-up lands on Resume");
+    assert.equal(mv(h.resume, "down"), h.replay);
+    assert.equal(mv(h.replay, "down"), h.next);
+    assert.equal(mv(h.next, "down"), h.next);
+    assert.equal(mv(h.next, "up"), h.replay);
+    assert.equal(mv(h.replay, "up"), h.resume);
+    assert.equal(mv(h.resume, "up"), h.resume, "Up on Resume stays in the pop-up");
+    const onPlayer = (cur, dir) => h.ctx.endChoiceMoveTarget(list, cur, dir, false);
+    assert.equal(onPlayer(h.resume, "up"), "leave", "on the player Up from Resume goes to the controls");
+    assert.equal(onPlayer(h.hudSeek, "left"), null, "seeking is left alone");
+});
+
+test("labels such as Start over and Resume watching count as choices", () => {
+    const h = resumePromptHarness({ resumeText: "Resume watching" });
+    assert.equal(h.ctx.isReplayOrResumeLabel(h.resume), true);
+    assert.equal(h.ctx.activeEndChoiceAnchor(h.modal), h.resume);
+    const node = makeNode({ text: "Start over" });
+    node.textContent = node.innerText;
+    assert.equal(h.ctx.isReplayOrResumeLabel(node), true);
+    const icon = makeNode({ attrs: { "aria-label": "Replay" } });
+    icon.textContent = "";
+    assert.equal(h.ctx.isReplayOrResumeLabel(icon), true);
+});
+
+test("pop-up lookup is cached per layout change and per held key", () => {
+    const src = fs.readFileSync(path.join(repoRoot, FIRESTICK), "utf8");
+    const block = src.slice(src.indexOf("var OVERLAY_REPEAT_MS"), src.indexOf("// cj-scan-cache:end"));
+    assert.ok(block.indexOf("cached.epoch === state.layoutEpoch") >= 0);
+    assert.ok(block.indexOf("nowMs - cached.at < OVERLAY_REPEAT_MS") >= 0);
+    assert.ok(block.indexOf("nowMs >= (state.overlayTransitionUntil || 0)") >= 0, "never cached right after a click");
+    assert.ok(block.indexOf("document.body.contains(cached.el)") >= 0, "a removed pop-up is never returned");
+    const mark = src.slice(src.indexOf("function markOverlayTransition() {"));
+    assert.ok(mark.slice(0, 200).indexOf("forgetActiveOverlay()") >= 0);
+});
+
+test("typing in search skips the pop-up search and repeated not-typing messages", () => {
+    const src = fs.readFileSync(path.join(repoRoot, FIRESTICK), "utf8");
+    const obs = src.slice(src.indexOf("var typingNow = reconcileInputFocus(false);"));
+    const body = obs.slice(0, obs.indexOf("emitContentReadyOnce();"));
+    assert.ok(body.indexOf("if (!typingNow) {") >= 0 && body.indexOf("if (!typingNow) {") < body.indexOf("findActiveOverlay"));
+    assert.ok(src.indexOf("if (typingInEl || state.lastInputFocused !== false) {") >= 0);
 });

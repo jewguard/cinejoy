@@ -62,6 +62,29 @@ class FireTvPlaybackScriptTest {
     }
 
     @Test
+    fun resumeChoiceWorksInPopUpsAndBeforeTheVideoLoads() {
+        assertTrue(script.contains("function findResumeChoice(scope)"))
+        assertTrue(script.contains("function activeEndChoiceAnchor(overlay)"))
+        assertTrue(script.contains("var endCtaNow = activeEndChoiceAnchor(activeOverlayNow);"))
+        assertTrue(script.contains("var endCtaOk = activeEndChoiceAnchor(okOverlay);"))
+        assertTrue(!script.contains("activeOverlayNow ? null : activeEndOfPlaybackCta()"))
+    }
+
+    @Test
+    fun popUpLookupIsCachedAndDroppedAfterAClick() {
+        assertTrue(script.contains("function computeActiveOverlay(vw, vh)"))
+        assertTrue(script.contains("OVERLAY_REPEAT_MS = 150"))
+        val mark = script.substringAfter("function markOverlayTransition() {", "").substringBefore("}")
+        assertTrue(mark.contains("forgetActiveOverlay();"))
+    }
+
+    @Test
+    fun typingSkipsRepeatedWork() {
+        assertTrue(script.contains("if (typingInEl || state.lastInputFocused !== false) {"))
+        assertTrue(script.contains("if (!typingNow) {"))
+    }
+
+    @Test
     fun scriptHasNoKotlinTemplateLeftovers() {
         assertTrue(!script.contains("\${"))
     }
