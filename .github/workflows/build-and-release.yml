@@ -91,6 +91,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
 
+      - name: Test injected playback scripts
+        run: node --test app/src/test/js/*.test.js
+
       - name: Test, lint, and build Android and Fire OS APKs
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
