@@ -14,4 +14,16 @@ How to contribute:
 
 Don't bump version numbers. Docs only? Add `[skip ci]` to the commit message.
 
+## Licensing your contribution
+
+Stable CineJoy releases are licensed under GPL v3. Beta builds may use other license terms that the owner chooses.
+
+A pull request is only merged when its description includes this line:
+
+> I agree that the CineJoy owner may use this contribution in GPL v3 stable releases and in beta builds under other license terms.
+
+Pull requests without that line will not be merged.
+
+Only send code you wrote yourself. Do not copy code from other projects or websites. Do not add a new library without saying which one and what license it uses.
+
 If CineJoy earns its place on your home screen, star the repo. It helps other people find the project.
