@@ -531,6 +531,9 @@ enum CineJoyWebScripts {
                 }
             }
             function tryNudgeGap(nowTime) {
+                if (vid.seeking) {
+                    return false;
+                }
                 if (vid.buffered && vid.buffered.length > 0) {
                     for (var bi = 0; bi < vid.buffered.length; bi++) {
                         var bStart = vid.buffered.start(bi);
@@ -593,7 +596,7 @@ enum CineJoyWebScripts {
                     stallAttempts++;
                     try {
                         var nudged = tryNudgeGap(nowTime);
-                        if (!nudged && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
+                        if (!nudged && !vid.seeking && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
                             vid.currentTime = nowTime + 0.05;
                         }
                         var p = vid.play();

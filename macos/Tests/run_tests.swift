@@ -292,6 +292,8 @@ enum MacTestRunner {
         assertTrue(docStart.contains("__cinejoyEnsureWatchPreconnects"), "macOS deferred watch preconnect present")
         assertTrue(docStart.contains("__cinejoyPruneSubtitleTracks"), "macOS subtitle track pruning present")
         assertTrue(docStart.contains("__cinejoyAttachVideoStallRecovery"), "macOS stall recovery present")
+        assertTrue(docStart.contains("if (vid.seeking) {"), "macOS stall gap nudge skips pending seeks")
+        assertTrue(docStart.contains("!nudged && !vid.seeking"), "macOS stall blind nudge skips pending seeks")
         assertTrue(docStart.contains("navigator.serviceWorker"), "macOS serviceWorker deferral present")
         assertTrue(docStart.contains("pointerover"), "macOS hover/focus watch preconnect trigger present")
         assertTrue(docStart.contains("__cjTrackHooked"), "macOS track mutation hook present")

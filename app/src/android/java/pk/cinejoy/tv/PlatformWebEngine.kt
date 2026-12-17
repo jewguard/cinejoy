@@ -333,6 +333,8 @@ object PlatformWebEngine {
         return r.width > 0 && r.height > 0;
     }
 
+    var escapeProbe = null;
+
     function dismissActiveOverlay() {
         var selectors = [
             ".preview",
@@ -354,9 +356,29 @@ object PlatformWebEngine {
                 }
                 var closeBtn = ov.querySelector('button[aria-label*="Close" i], button[aria-label*="Dismiss" i], button[data-close], .close-btn, .close');
                 if (closeBtn) {
+                    escapeProbe = null;
                     closeBtn.click();
                     return "dismissed";
                 }
+                // cj-mobile-back-escape:start
+                var nowMs = Date.now();
+                if (ov.getAttribute("data-cj-esc-ignored") === "1") {
+                    return "none";
+                }
+                if (escapeProbe && escapeProbe.el === ov && nowMs - escapeProbe.at < 15000) {
+                    escapeProbe = null;
+                    try {
+                        ov.setAttribute("data-cj-esc-ignored", "1");
+                    } catch (eAttr) {}
+                    return "none";
+                }
+                escapeProbe = { el: ov, at: nowMs };
+                setTimeout(function() {
+                    if (escapeProbe && escapeProbe.el === ov && (!document.body.contains(ov) || !isOverlayElementVisible(ov))) {
+                        escapeProbe = null;
+                    }
+                }, 700);
+                // cj-mobile-back-escape:end
                 try {
                     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true }));
                 } catch (eEsc) {}
@@ -762,8 +784,10 @@ object PlatformWebEngine {
         webView: WebView,
         direction: String,
         isRepeat: Boolean = false,
-        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
+        onDone: () -> Unit = {}
     ) {
+        onDone()
     }
 
     fun playVideo(
@@ -797,7 +821,10 @@ object PlatformWebEngine {
     fun seekVideo(
         webView: WebView,
         deltaSeconds: Int,
-        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
+        isRepeat: Boolean = false,
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
+        onDone: () -> Unit = {}
     ) {
+        onDone()
     }
 }

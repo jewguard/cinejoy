@@ -292,7 +292,11 @@ object PlatformWebEngine {
         focusListenerInstalled: false,
         endCtaCheckAt: 0,
         endCtaRevealed: null,
-        endCtaFocused: null
+        endCtaFocused: null,
+        escapeProbe: null,
+        lastTextInput: null,
+        inputRestoreMo: null,
+        lastDirectionalSeekAt: 0
     };
 
     function isWatchRoute() {
@@ -352,11 +356,15 @@ object PlatformWebEngine {
         } catch (e) {}
     }
 
-    function reportInputFocused(focused) {
+    function reportInputFocused(focused, restoreIme) {
         var next = !!focused;
         state.lastInputFocused = next;
+        var payload = { focused: next };
+        if (next && restoreIme) {
+            payload.restoreIme = true;
+        }
         try {
-            if (!postNativeAction("setInputFocused", { focused: next }) && window.__cinejoyNative && window.__cinejoyNative.setInputFocused) {
+            if (!postNativeAction("setInputFocused", payload) && window.__cinejoyNative && window.__cinejoyNative.setInputFocused) {
                 window.__cinejoyNative.setInputFocused(_tk, next);
             }
         } catch (e) {}
@@ -528,7 +536,22 @@ object PlatformWebEngine {
         return document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
     }
 
-    function dispatchNativeDirectionalSeek(isRight) {
+    // cj-seek-throttle:start
+    var SEEK_REPEAT_MIN_GAP_MS = 300;
+
+    function shouldDispatchDirectionalSeek(isRepeat, nowMs) {
+        if (isRepeat && nowMs - (state.lastDirectionalSeekAt || 0) < SEEK_REPEAT_MIN_GAP_MS) {
+            return false;
+        }
+        state.lastDirectionalSeekAt = nowMs;
+        return true;
+    }
+    // cj-seek-throttle:end
+
+    function dispatchNativeDirectionalSeek(isRight, isRepeat) {
+        if (!shouldDispatchDirectionalSeek(!!isRepeat, Date.now())) {
+            return false;
+        }
         var keyName = isRight ? "ArrowRight" : "ArrowLeft";
         var keyCodeNum = isRight ? 39 : 37;
         try {
@@ -551,6 +574,7 @@ object PlatformWebEngine {
             });
             document.dispatchEvent(ku);
         } catch (e) {}
+        return true;
     }
 
     function getPlayerRoot(vid) {
@@ -1504,6 +1528,75 @@ object PlatformWebEngine {
         return filtered;
     }
 
+    // cj-overlay-close:start
+    var CLOSE_TEXT_RE = /^(close|done|cancel|back|dismiss|later|hide)$/;
+
+    function findOverlayCloseButton(overlay) {
+        if (!overlay || !overlay.querySelector) {
+            return null;
+        }
+        var closeBtn = overlay.querySelector('button[aria-label*="Close"], button[aria-label*="Back"], .cj-up-btn-secondary, .cj-up-pill-hide');
+        if (closeBtn) {
+            return closeBtn;
+        }
+        var allOverlayBtns = overlay.querySelectorAll('button, [role="button"]');
+        for (var bi = 0; bi < allOverlayBtns.length; bi++) {
+            var bTxt = (allOverlayBtns[bi].innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
+            if (CLOSE_TEXT_RE.test(bTxt)) {
+                return allOverlayBtns[bi];
+            }
+        }
+        if (overlay.parentElement) {
+            var parentBtns = overlay.parentElement.querySelectorAll('button, [role="button"]');
+            for (var pi = 0; pi < parentBtns.length; pi++) {
+                var pTxt = (parentBtns[pi].innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
+                var pAria = (parentBtns[pi].getAttribute("aria-label") || "").toLowerCase();
+                if (pTxt === "close" || pAria.indexOf("close") !== -1) {
+                    return parentBtns[pi];
+                }
+            }
+        }
+        return null;
+    }
+
+    // Back already closes an overlay with a close button that sits next to it
+    // rather than inside it. Keep that button reachable with the remote too.
+    function appendOutsideCloseEntry(map, overlay, vw, vh) {
+        var closeBtn = findOverlayCloseButton(overlay);
+        if (!closeBtn || overlay.contains(closeBtn)) {
+            return map;
+        }
+        for (var i = 0; i < map.length; i++) {
+            if (map[i].el === closeBtn) {
+                return map;
+            }
+        }
+        var rect = getVisibleElementRect(closeBtn, vw, vh, true);
+        if (!rect) {
+            return map;
+        }
+        map.push({
+            el: closeBtn,
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+            cx: rect.left + rect.width * 0.5,
+            cy: rect.top + rect.height * 0.5
+        });
+        return map;
+    }
+
+    function isInOverlayScope(overlay, el) {
+        if (!overlay || !el) {
+            return false;
+        }
+        return overlay.contains(el) || el === findOverlayCloseButton(overlay);
+    }
+    // cj-overlay-close:end
+
     function scanElements(useCache, knownOverlay) {
         var now = Date.now();
         if (useCache && state.spatialMap.length > 0 && now - state.cacheTime < 100) {
@@ -1535,11 +1628,66 @@ object PlatformWebEngine {
                 cy: rect.top + rect.height * 0.5
             });
         }
+        if (activeOverlay) {
+            map = appendOutsideCloseEntry(map, activeOverlay, vw, vh);
+        }
         map = deduplicateLinks(map, inPreview);
         state.spatialMap = map;
         state.cacheTime = now;
         return map;
     }
+
+    // cj-instant-scroll:start
+    // "auto" follows the page's CSS scroll-behavior, so a site that sets smooth
+    // scrolling animates every remote step and the positions read right after
+    // the scroll are stale. Remote scrolling is always instant.
+    function scrollIntoViewNow(el, block, inline) {
+        try {
+            el.scrollIntoView({ behavior: "instant", block: block, inline: inline });
+            return true;
+        } catch (eInstant) {}
+        try {
+            el.scrollIntoView({ behavior: "auto", block: block, inline: inline });
+            return true;
+        } catch (eAuto) {}
+        return false;
+    }
+
+    function scrollWindowNow(top) {
+        var y = Math.max(0, top);
+        try {
+            window.scrollTo({ top: y, left: window.pageXOffset || 0, behavior: "instant" });
+            return;
+        } catch (eInstant) {}
+        window.scrollTo(window.pageXOffset || 0, y);
+    }
+
+    function scrollWindowByNow(dy) {
+        scrollWindowNow((window.pageYOffset || document.documentElement.scrollTop || 0) + dy);
+    }
+
+    function setNodeScrollNow(node, left, top) {
+        if (typeof node.scrollTo === "function") {
+            try {
+                var opts = { behavior: "instant" };
+                if (left !== null) {
+                    opts.left = left;
+                }
+                if (top !== null) {
+                    opts.top = top;
+                }
+                node.scrollTo(opts);
+                return;
+            } catch (eInstant) {}
+        }
+        if (left !== null) {
+            node.scrollLeft = left;
+        }
+        if (top !== null) {
+            node.scrollTop = top;
+        }
+    }
+    // cj-instant-scroll:end
 
     function clearFocusClass() {
         var oldFocused = document.querySelectorAll("." + FOCUS_CLASS);
@@ -1575,26 +1723,16 @@ object PlatformWebEngine {
             var ovR = overlayNow.getBoundingClientRect();
             var elR = el.getBoundingClientRect();
             if (elR.top < ovR.top + 8 || elR.bottom > ovR.bottom - 8) {
-                try {
-                    el.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
-                    didScroll = true;
-                } catch (e5) {}
+                didScroll = scrollIntoViewNow(el, "nearest", "nearest");
             }
         } else if (!isWatchRoute() && !isInHeaderBar(el)) {
             var r = el.getBoundingClientRect();
             var offEdges = r.top < 84 || r.bottom > vh - 48 || r.left < 24 || r.right > vw - 24;
             if (offEdges) {
-                try {
-                    el.scrollIntoView({
-                        behavior: "auto",
-                        block: "center",
-                        inline: "nearest"
-                    });
-                    didScroll = true;
-                } catch (e3) {
+                didScroll = scrollIntoViewNow(el, "center", "nearest");
+                if (!didScroll) {
                     try {
-                        var targetY = (window.pageYOffset || 0) + r.top - (vh * 0.42);
-                        window.scrollTo({ top: Math.max(0, targetY), behavior: "auto" });
+                        scrollWindowNow((window.pageYOffset || 0) + r.top - (vh * 0.42));
                         didScroll = true;
                     } catch (e4) {}
                 }
@@ -1677,6 +1815,130 @@ object PlatformWebEngine {
         return best;
     }
 
+    // cj-input-restore:start
+    // When the site swaps the search box for a new one while the user is
+    // typing (for example when the results route takes over), the focused
+    // input disappears. Put focus on the replacement box instead of letting
+    // the refocus logic jump to the first card, which closes the keyboard.
+    var INPUT_RESTORE_WINDOW_MS = 10000;
+
+    function inputSignature(el) {
+        if (!el || !el.getAttribute) {
+            return "";
+        }
+        return [
+            el.tagName || "",
+            (el.type || "").toLowerCase(),
+            el.getAttribute("name") || "",
+            el.id || "",
+            el.getAttribute("placeholder") || "",
+            el.getAttribute("aria-label") || ""
+        ].join("|");
+    }
+
+    function looksLikeSearchInput(el) {
+        if (!el || !el.getAttribute) {
+            return false;
+        }
+        if ((el.type || "").toLowerCase() === "search" || el.getAttribute("role") === "searchbox") {
+            return true;
+        }
+        var hint = [el.getAttribute("name"), el.id, el.getAttribute("placeholder"), el.getAttribute("aria-label")].join(" ");
+        return /search/i.test(hint);
+    }
+
+    function noteTextInputActivity(el, nowMs) {
+        if (!isTextInputControl(el)) {
+            return;
+        }
+        var last = state.lastTextInput;
+        if (last && last.el === el) {
+            last.at = nowMs;
+            return;
+        }
+        state.lastTextInput = { el: el, at: nowMs, sig: inputSignature(el), search: looksLikeSearchInput(el) };
+    }
+
+    function forgetTextInput(el) {
+        if (state.lastTextInput && (!el || state.lastTextInput.el === el)) {
+            state.lastTextInput = null;
+        }
+        if (state.inputRestoreMo) {
+            state.inputRestoreMo.disconnect();
+            state.inputRestoreMo = null;
+        }
+    }
+
+    function findReplacementTextInput(nowMs, vw, vh) {
+        var last = state.lastTextInput;
+        if (!last || !last.el || !document.body || document.body.contains(last.el)) {
+            return null;
+        }
+        if (nowMs - last.at > INPUT_RESTORE_WINDOW_MS) {
+            return null;
+        }
+        var inputs = document.querySelectorAll("input, textarea");
+        var searchLike = null;
+        for (var i = 0; i < inputs.length; i++) {
+            var cand = inputs[i];
+            if (!isTextInputControl(cand) || !isVisibleElement(cand, vw, vh, true)) {
+                continue;
+            }
+            if (inputSignature(cand) === last.sig) {
+                return cand;
+            }
+            if (!searchLike && last.search && looksLikeSearchInput(cand)) {
+                searchLike = cand;
+            }
+        }
+        return searchLike;
+    }
+
+    function restoreReplacedInput(knownOverlay) {
+        var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        var replacement = findReplacementTextInput(Date.now(), vw, vh);
+        if (!replacement) {
+            return false;
+        }
+        var overlay = (typeof knownOverlay !== "undefined") ? knownOverlay : findActiveOverlay(vw, vh);
+        if (overlay && !overlay.contains(replacement)) {
+            return false;
+        }
+        state.lastTextInput = null;
+        applyFocus(replacement, overlay);
+        if (document.activeElement !== replacement) {
+            return false;
+        }
+        noteTextInputActivity(replacement, Date.now());
+        watchFocusedInputRemoval(replacement);
+        reportInputFocused(true, true);
+        return true;
+    }
+
+    function watchFocusedInputRemoval(el) {
+        if (state.inputRestoreMo || typeof MutationObserver === "undefined" || !document.body) {
+            return;
+        }
+        state.inputRestoreMo = new MutationObserver(function() {
+            var last = state.lastTextInput;
+            if (!last || !last.el) {
+                forgetTextInput(null);
+                return;
+            }
+            if (document.body.contains(last.el)) {
+                return;
+            }
+            if (state.inputRestoreMo) {
+                state.inputRestoreMo.disconnect();
+                state.inputRestoreMo = null;
+            }
+            restoreReplacedInput();
+        });
+        state.inputRestoreMo.observe(document.body, { childList: true, subtree: true });
+    }
+    // cj-input-restore:end
+
     function ensureFocus(knownOverlay) {
         reconcileInputFocus(false);
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
@@ -1702,8 +1964,12 @@ object PlatformWebEngine {
             }
         }
 
+        if (restoreReplacedInput(activeOverlay)) {
+            return true;
+        }
+
         if (state.currentElement && document.body.contains(state.currentElement)) {
-            var inOverlay = !activeOverlay || activeOverlay.contains(state.currentElement);
+            var inOverlay = !activeOverlay || isInOverlayScope(activeOverlay, state.currentElement);
             var inFilteredMap = !!findEntryForElement(state.currentElement);
             if (inOverlay && inFilteredMap && isVisibleElement(state.currentElement, vw, vh, true)) {
                 if (!state.currentElement.classList.contains(FOCUS_CLASS)) {
@@ -1877,7 +2143,7 @@ object PlatformWebEngine {
                 showPlayerControls(true);
                 if (!hudWasVisible) {
                     if (direction === "left" || direction === "right") {
-                        dispatchNativeDirectionalSeek(direction === "right");
+                        dispatchNativeDirectionalSeek(direction === "right", isRepeat);
                     }
                     if (state.hudWakeTimer) {
                         clearTimeout(state.hudWakeTimer);
@@ -1922,7 +2188,7 @@ object PlatformWebEngine {
                 }
                 if (state.currentElement && isSeekControlElement(state.currentElement)) {
                     if (direction === "left" || direction === "right") {
-                        dispatchNativeDirectionalSeek(direction === "right");
+                        dispatchNativeDirectionalSeek(direction === "right", isRepeat);
                         return;
                     }
                 }
@@ -1961,7 +2227,7 @@ object PlatformWebEngine {
                 var prevScrollLeft = scroller.scrollLeft;
                 var deltaX = direction === "right" ? 480 : -480;
                 var maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-                scroller.scrollLeft = Math.max(0, Math.min(maxScroll, prevScrollLeft + deltaX));
+                setNodeScrollNow(scroller, Math.max(0, Math.min(maxScroll, prevScrollLeft + deltaX)), null);
                 if (Math.abs(scroller.scrollLeft - prevScrollLeft) > 2) {
                     scanElements(false, activeOverlayNow);
                     curr = measureCurr(curr.el);
@@ -2019,7 +2285,7 @@ object PlatformWebEngine {
                     continue;
                 }
                 var before = node.scrollTop;
-                node.scrollTop = before + deltaY;
+                setNodeScrollNow(node, null, before + deltaY);
                 if (Math.abs(node.scrollTop - before) > 1) {
                     setTimeout(function() { scanElements(false, overlay); }, 60);
                     return true;
@@ -2027,7 +2293,7 @@ object PlatformWebEngine {
             }
             if (isVerticallyScrollableNode(overlay)) {
                 var beforeOverlay = overlay.scrollTop;
-                overlay.scrollTop = beforeOverlay + deltaY;
+                setNodeScrollNow(overlay, null, beforeOverlay + deltaY);
                 if (Math.abs(overlay.scrollTop - beforeOverlay) > 1) {
                     setTimeout(function() { scanElements(false, overlay); }, 60);
                     return true;
@@ -2046,7 +2312,7 @@ object PlatformWebEngine {
             if (activeOverlayNow) {
                 tryScrollOverlayVertically(activeOverlayNow, 200);
             } else if (!isWatchRoute()) {
-                window.scrollBy(0, 360);
+                scrollWindowByNow(360);
                 scanElements(false, null);
                 curr = measureCurr(curr.el);
                 var revealedDown = pickBestVerticalCandidate(curr, "down", true, false);
@@ -2098,7 +2364,7 @@ object PlatformWebEngine {
                 return;
             }
             if (scrollYNow > 80) {
-                window.scrollBy(0, -360);
+                scrollWindowByNow(-360);
                 scanElements(false, null);
                 curr = measureCurr(curr.el);
                 var revealedUp = pickBestVerticalCandidate(curr, "up", true, false);
@@ -2122,9 +2388,7 @@ object PlatformWebEngine {
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var rect = el.getBoundingClientRect();
         if (rect.top < 0 || rect.bottom > vh || rect.left < 0 || rect.right > vw) {
-            try {
-                el.scrollIntoView({ behavior: "auto", block: "center", inline: "center" });
-            } catch (e) {
+            if (!scrollIntoViewNow(el, "center", "center")) {
                 try {
                     el.scrollIntoView(false);
                 } catch (e2) {}
@@ -2395,9 +2659,7 @@ object PlatformWebEngine {
                     }
                 }
                 if (targetSection) {
-                    try {
-                        targetSection.scrollIntoView({ behavior: "auto", block: "start" });
-                    } catch (eScr) {}
+                    scrollIntoViewNow(targetSection, "start", "nearest");
                     var vwS = window.innerWidth || 1280;
                     var vhS = window.innerHeight || 720;
                     scanElements(false);
@@ -2432,6 +2694,45 @@ object PlatformWebEngine {
         }, 140);
         return "clicked";
     }
+
+    // cj-back-escape:start
+    // Some full screen layers (a "page not found" screen, for example) have no
+    // close button and ignore Escape. The first Back sends Escape; if the same
+    // layer is still there on the next Back, Back goes to the previous page.
+    var ESCAPE_PROBE_WINDOW_MS = 15000;
+
+    function escapeWasIgnoredBy(overlay, nowMs) {
+        if (!overlay || !overlay.getAttribute) {
+            return false;
+        }
+        if (overlay.getAttribute("data-cj-esc-ignored") === "1") {
+            return true;
+        }
+        var probe = state.escapeProbe;
+        if (probe && probe.el === overlay && nowMs - probe.at < ESCAPE_PROBE_WINDOW_MS) {
+            state.escapeProbe = null;
+            try {
+                overlay.setAttribute("data-cj-esc-ignored", "1");
+            } catch (eAttr) {}
+            return true;
+        }
+        return false;
+    }
+
+    function rememberEscapeSent(overlay, nowMs) {
+        state.escapeProbe = { el: overlay, at: nowMs };
+    }
+
+    function forgetEscapeIfClosed(overlay, vw, vh) {
+        var probe = state.escapeProbe;
+        if (!probe || probe.el !== overlay) {
+            return;
+        }
+        if (!isNodeDisplayed(overlay) || findActiveOverlay(vw, vh) !== overlay) {
+            state.escapeProbe = null;
+        }
+    }
+    // cj-back-escape:end
 
     function dismissActiveOverlay() {
         var activeEl = document.activeElement;
@@ -2471,39 +2772,27 @@ object PlatformWebEngine {
 
         var overlay = findActiveOverlay(vw, vh);
         if (overlay) {
-            var closeBtn = overlay.querySelector('button[aria-label*="Close"], button[aria-label*="Back"], .cj-up-btn-secondary, .cj-up-pill-hide');
-            if (!closeBtn) {
-                var allOverlayBtns = overlay.querySelectorAll("button, [role=\"button\"]");
-                for (var bi = 0; bi < allOverlayBtns.length; bi++) {
-                    var bTxt = (allOverlayBtns[bi].innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
-                    if (bTxt === "close" || bTxt === "done" || bTxt === "cancel" || bTxt === "back" || bTxt === "dismiss" || bTxt === "later" || bTxt === "hide") {
-                        closeBtn = allOverlayBtns[bi];
-                        break;
-                    }
-                }
-            }
-            if (!closeBtn && overlay.parentElement) {
-                var parentBtns = overlay.parentElement.querySelectorAll("button, [role=\"button\"]");
-                for (var pi = 0; pi < parentBtns.length; pi++) {
-                    var pTxt = (parentBtns[pi].innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
-                    var pAria = (parentBtns[pi].getAttribute("aria-label") || "").toLowerCase();
-                    if (pTxt === "close" || pAria.indexOf("close") !== -1) {
-                        closeBtn = parentBtns[pi];
-                        break;
-                    }
-                }
-            }
+            var closeBtn = findOverlayCloseButton(overlay);
             if (closeBtn) {
+                state.escapeProbe = null;
                 closeBtn.click();
             } else {
+                if (escapeWasIgnoredBy(overlay, Date.now())) {
+                    return "none";
+                }
                 try {
                     var escEvt = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true });
                     window.dispatchEvent(escEvt);
                     document.dispatchEvent(escEvt);
                 } catch (e) {}
+                rememberEscapeSent(overlay, Date.now());
+                setTimeout(function() { forgetEscapeIfClosed(overlay, vw, vh); }, 700);
             }
             setTimeout(function() {
                 state.cacheTime = 0;
+                if (!closeBtn) {
+                    forgetEscapeIfClosed(overlay, vw, vh);
+                }
                 ensureFocus();
                 if (isWatchRoute()) {
                     scheduleHudAutoHide();
@@ -2562,13 +2851,12 @@ object PlatformWebEngine {
         return setVideoPausedState(vid.paused);
     }
 
-    function seekVideo(deltaSeconds) {
+    function seekVideo(deltaSeconds, isRepeat) {
         if (!isWatchRoute()) {
             return false;
         }
         showPlayerControls(true);
-        dispatchNativeDirectionalSeek(deltaSeconds >= 0);
-        return true;
+        return dispatchNativeDirectionalSeek(deltaSeconds >= 0, isRepeat);
     }
 
     function disconnectObserver() {
@@ -2611,6 +2899,8 @@ object PlatformWebEngine {
                 var target = ev && ev.target;
                 if (isTextInputControl(target)) {
                     reportInputFocused(true);
+                    noteTextInputActivity(target, Date.now());
+                    watchFocusedInputRemoval(target);
                 }
                 if (!target || !isTextInputControl(target) || !document.body || !document.body.contains(target)) {
                     return;
@@ -2624,6 +2914,17 @@ object PlatformWebEngine {
                 var target = ev && ev.target;
                 if (isTextInputControl(target)) {
                     reportInputFocused(false);
+                    if (document.body && document.body.contains(target)) {
+                        forgetTextInput(target);
+                    } else {
+                        setTimeout(function() { restoreReplacedInput(); }, 0);
+                    }
+                }
+            }, true);
+            document.addEventListener("input", function(ev) {
+                var target = ev && ev.target;
+                if (isTextInputControl(target)) {
+                    noteTextInputActivity(target, Date.now());
                 }
             }, true);
         }
@@ -2654,7 +2955,7 @@ object PlatformWebEngine {
                 var needRefocus = !typingNow && (
                     !state.currentElement ||
                     !document.body.contains(state.currentElement) ||
-                    (overlay && !overlay.contains(state.currentElement))
+                    (overlay && !isInOverlayScope(overlay, state.currentElement))
                 );
                 if (needRefocus) {
                     ensureFocus(overlay);
@@ -2797,7 +3098,7 @@ object PlatformWebEngine {
             return ensureFocus() ? "focused" : "none";
         }
         try {
-            window.scrollTo(0, 0);
+            scrollWindowNow(0);
         } catch (eTop) {}
         scanElements(false, null);
         for (var hi = 0; hi < state.spatialMap.length; hi++) {
@@ -2990,12 +3291,13 @@ object PlatformWebEngine {
         webView: WebView,
         direction: String,
         isRepeat: Boolean = false,
-        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
+        onDone: () -> Unit = {}
     ) {
         safeEvaluate(
             webView,
             "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.move('$direction', $isRepeat); }"
-        ) {}
+        ) { onDone() }
     }
 
     fun playVideo(
@@ -3074,12 +3376,14 @@ object PlatformWebEngine {
     fun seekVideo(
         webView: WebView,
         deltaSeconds: Int,
-        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit
+        isRepeat: Boolean = false,
+        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
+        onDone: () -> Unit = {}
     ) {
         safeEvaluate(
             webView,
-            "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.seekVideo($deltaSeconds); }"
-        ) {}
+            "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.seekVideo($deltaSeconds, $isRepeat); }"
+        ) { onDone() }
     }
 
     private fun dispatchTrustedTap(targetView: View, x: Float, y: Float) {
