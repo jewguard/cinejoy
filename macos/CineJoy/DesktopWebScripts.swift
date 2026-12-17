@@ -2,7 +2,7 @@ import Foundation
 
 enum DesktopWebScripts {
 
-    static let documentStartSource = """
+    static let documentStartSource = InjectedScriptCompactor.compact("""
 (function() {
     if (window !== window.top) {
         return;
@@ -137,99 +137,8 @@ enum DesktopWebScripts {
         try {
             window.addEventListener("unhandledrejection", handleModuleError);
         } catch (e) {}
-        function isCineJoyUiElement(el) {
-            return !!(el && typeof el.id === "string" && el.id.indexOf("cinejoy-") === 0);
-        }
-        function hasNonCineJoyVisibleText(node) {
-            if (!node) {
-                return false;
-            }
-            if (node.nodeType === 3) {
-                return !!(node.nodeValue && node.nodeValue.replace(/^\\s+|\\s+$/g, ""));
-            }
-            if (node.nodeType !== 1) {
-                return false;
-            }
-            var tag = node.tagName ? String(node.tagName).toUpperCase() : "";
-            if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
-                return false;
-            }
-            if (isCineJoyUiElement(node)) {
-                return false;
-            }
-            var hasCjDesc = false;
-            try {
-                hasCjDesc = !!(node.querySelector && node.querySelector('[id^="cinejoy-"]'));
-            } catch (eQ) {
-                hasCjDesc = true;
-            }
-            if (!hasCjDesc) {
-                var ownText = typeof node.innerText === "string" ? node.innerText.replace(/^\\s+|\\s+$/g, "") : "";
-                return !!ownText;
-            }
-            var kids = node.childNodes;
-            for (var i = 0; i < kids.length; i++) {
-                if (hasNonCineJoyVisibleText(kids[i])) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        function hasNonCineJoyMedia() {
-            var nodes = document.querySelectorAll("video, iframe, canvas, img, svg");
-            for (var i = 0; i < nodes.length; i++) {
-                var cur = nodes[i];
-                var insideCj = false;
-                while (cur && cur !== document.documentElement) {
-                    if (isCineJoyUiElement(cur)) {
-                        insideCj = true;
-                        break;
-                    }
-                    cur = cur.parentElement;
-                }
-                if (!insideCj) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        function checkBlankPage() {
-            try {
-                if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
-                    return;
-                }
-                if (!document.body) {
-                    return;
-                }
-                if (hasNonCineJoyVisibleText(document.body)) {
-                    return;
-                }
-                if (hasNonCineJoyMedia()) {
-                    return;
-                }
-                reloadOnceGuarded("cinejoy_blank_reload_at", 20000);
-            } catch (e) {}
-        }
-        var blankTimer = null;
-        function scheduleBlankCheck() {
-            if (blankTimer) {
-                clearTimeout(blankTimer);
-            }
-            blankTimer = setTimeout(function() {
-                blankTimer = null;
-                checkBlankPage();
-            }, 12000);
-        }
-        try {
-            if (document.readyState === "loading") {
-                var onDomReady = function() {
-                    try { document.removeEventListener("DOMContentLoaded", onDomReady); } catch (eRm) {}
-                    scheduleBlankCheck();
-                };
-                document.addEventListener("DOMContentLoaded", onDomReady);
-            }
-            scheduleBlankCheck();
-        } catch (e) {}
+        // The blank-page reload lives natively (scheduleBlankWatchdog, 12 s after the page
+        // finishes), so the injected copy was removed to avoid a second, earlier reload.
     })();
 
     (function() {
@@ -1557,9 +1466,9 @@ enum DesktopWebScripts {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");
     } catch (e) {}
 })();
-"""
+""")
 
-    static let documentEndSource = """
+    static let documentEndSource = InjectedScriptCompactor.compact("""
 (function() {
     if (window !== window.top) {
         return;
@@ -2942,5 +2851,32 @@ enum DesktopWebScripts {
 
     refresh();
 })();
-"""
+""")
+}
+
+/// Drops indentation, blank lines and whole-line `//` comments from an injected script before
+/// WebKit parses it. Newlines are kept, so automatic semicolon insertion and line numbers inside
+/// each statement behave as before. Only safe because the sources have no template literals or
+/// line continuations; `isSafeToCompact` checks that and the scripts are returned unchanged if not.
+enum InjectedScriptCompactor {
+    static func isSafeToCompact(_ script: String) -> Bool {
+        if script.contains("`") { return false }
+        for line in script.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.trimmingCharacters(in: .whitespaces).hasSuffix("\\") { return false }
+        }
+        return true
+    }
+
+    static func compact(_ script: String) -> String {
+        guard isSafeToCompact(script) else { return script }
+        var out = String()
+        out.reserveCapacity(script.utf8.count)
+        for rawLine in script.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("//") { continue }
+            out += line
+            out += "\n"
+        }
+        return out
+    }
 }

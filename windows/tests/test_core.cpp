@@ -330,8 +330,8 @@ int main() {
     expect(scriptView.find(L"pointerover") != std::wstring::npos, "hover/focus watch preconnect trigger present");
     expect(scriptView.find(L"__cjTrackHooked") != std::wstring::npos, "track mutation hook present");
     expect(scriptView.find(L"100vw") != std::wstring::npos, "viewport fallback present");
-    expect(scriptView.find(L"innerText") != std::wstring::npos, "blank check innerText present");
-    expect(scriptView.find(L"#cinejoy-") != std::wstring::npos, "blank check cinejoy filter present");
+    expect(scriptView.find(L"cinejoy_blank_reload_at") == std::wstring::npos, "injected blank reload removed; native watchdog owns it");
+    expect(scriptView.find(L"scheduleBlankCheck") == std::wstring::npos, "injected blank timer removed");
     expect(scriptView.find(L"retry-after") != std::wstring::npos, "retry-after header handling present");
     expect(scriptView.find(L"data-cj-toast") != std::wstring::npos, "Later toast present");
     expect(scriptView.find(L"180000") != std::wstring::npos, "180s downloading timer present");
@@ -576,6 +576,35 @@ int main() {
         expect(script.find(L"pictureInPictureEnabled") != std::wstring::npos, "Windows script enables pictureInPictureEnabled");
         expect(script.find(L"pictureInPictureElement") != std::wstring::npos, "Windows script exposes pictureInPictureElement");
         expect(script.find(L"_cjPipHandled") != std::wstring::npos, "Windows script guards PiP click fallback against double-toggle");
+    }
+
+    {
+        using cinejoy::scripts::compactInjectedScript;
+        expect(compactInjectedScript(L"  a();\r\n\n  // note\n    b();\n") == L"a();\nb();\n", "compactor drops indentation, blank and comment lines");
+        expect(compactInjectedScript(L"var s = `x`;\n  y();\n") == L"var s = `x`;\n  y();\n", "compactor leaves template-literal scripts unchanged");
+        const std::wstring compacted = cinejoy::scripts::buildDocumentStartScript();
+        expect(compacted.size() < 90000, "Windows injected script stays under 90000 characters");
+        expect(compacted.find(L"\n    ") == std::wstring::npos, "Windows injected script is compacted");
+    }
+    {
+        // App close must not wait on the updater: shutdown closes the in-flight request handle.
+        cinejoy::win_updater::UpdateCancelContext ctx;
+        HINTERNET hSess = ctx.ensureSession(L"CineJoyTest");
+        expect(hSess != nullptr, "updater session opens without network");
+        HINTERNET hConn = WinHttpConnect(hSess, L"example.invalid", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        expect(hConn != nullptr, "updater connect handle opens without network");
+        HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", L"/", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        expect(hReq != nullptr, "updater request handle opens without network");
+        expect(ctx.registerRequest(hReq), "request registers before shutdown");
+        ctx.cancelAndShutdown();
+        expect(ctx.shuttingDown.load(), "shutdown flag set");
+        expect(ctx.activeRequest == nullptr, "shutdown closes the in-flight request");
+        expect(!ctx.unregisterRequest(hReq), "worker does not close a request shutdown already closed");
+        expect(!ctx.registerRequest(hReq), "no new request registers after shutdown");
+        expect(ctx.ensureSession(L"CineJoyTest") == nullptr, "no new session after shutdown");
+        WinHttpCloseHandle(hConn);
+        ctx.closeSessionAfterJoin();
+        expect(ctx.activeSession == nullptr, "session closed after join");
     }
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";
