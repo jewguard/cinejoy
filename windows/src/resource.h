@@ -3,5 +3,6 @@
 
 #define IDI_APP_ICON 101
 #define IDR_SPLASH_LOGO 102
+#define IDR_THIRD_PARTY_NOTICES 103
 
 #endif
