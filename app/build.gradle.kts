@@ -129,6 +129,12 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(rootProject.file("notices"))
+        }
+    }
 }
 
 gradle.taskGraph.whenReady {
