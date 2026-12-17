@@ -1,0 +1,109 @@
+
+import re
+import subprocess
+import sys
+
+MAX_ITEMS = 3
+MAX_ITEM_LEN = 60
+FALLBACK = "Stability and playback improvements"
+
+FIX_RE = re.compile(r"\b(fix(?:ed|es|ing)?|bug|patch|resolve[ds]?|correct(?:s|ed)?|prevent(?:s|ed)?|harden(?:s|ed)?)\b")
+REMOVE_RE = re.compile(r"\b(remove[ds]?|removing|drop(?:s|ped)?|strip(?:s|ped)?|deprecate[ds]?)\b")
+ADD_RE = re.compile(r"\b(add(?:s|ed|ing)?|introduce[ds]?|support(?:s|ed|ing)?|enable[ds]?|new)\b")
+GENERIC_RE = re.compile(r"^(fix(?:ed|es)?\s+bugs?|bug\s*fix(?:es)?)$", re.IGNORECASE)
+LEAD_WORD_RE = re.compile(r"^(fix(?:ed|es)?|add(?:s|ed)?|remove[ds]?)\s+", re.IGNORECASE)
+
+
+def plain(text):
+    clean = text.replace(";", ",")
+    clean = re.sub(r"\s+", " ", clean).strip(" .,-")
+    return clean
+
+
+def short_item(text):
+    clean = plain(text)
+    clean = LEAD_WORD_RE.sub("", clean)
+    if not clean:
+        return ""
+    clean = clean[0].upper() + clean[1:]
+    if len(clean) > MAX_ITEM_LEN:
+        cut = clean[:MAX_ITEM_LEN].rsplit(" ", 1)[0]
+        clean = cut.rstrip(" ,-") + "..."
+    return clean
+
+
+def build_notes(subjects, footer=""):
+    sections = {"Added": [], "Fixed": [], "Removed": []}
+
+    def push(name, part):
+        item = short_item(part)
+        target = sections[name]
+        if item and item not in target and len(target) < MAX_ITEMS:
+            target.append(item)
+
+    for subj in subjects:
+        subj = subj.strip()
+        if not subj or "[skip ci]" in subj.lower() or GENERIC_RE.match(plain(subj)):
+            continue
+        m = re.match(r"^Fixed bugs\s*\((.+)\)$", subj, re.IGNORECASE)
+        parts = [p.strip() for p in m.group(1).split(",")] if m else [subj]
+        for part in parts:
+            low = part.lower()
+            if FIX_RE.search(low):
+                push("Fixed", part)
+            elif REMOVE_RE.search(low):
+                push("Removed", part)
+            elif ADD_RE.search(low):
+                push("Added", part)
+            else:
+                push("Fixed", part)
+
+    if not any(sections.values()):
+        sections["Fixed"].append(FALLBACK)
+
+    lines = []
+    for name in ("Added", "Fixed", "Removed"):
+        if sections[name]:
+            lines.append("### " + name)
+            lines.extend("- " + item for item in sections[name])
+            lines.append("")
+
+    footer_lines = [plain(line) for line in footer.splitlines() if plain(line) and plain(line) != "---"]
+    if footer_lines:
+        lines.extend(footer_lines)
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def commit_subjects():
+    prev_tag = ""
+    try:
+        prev_tag = subprocess.check_output(
+            ["git", "describe", "--tags", "--abbrev=0", "HEAD~1"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except Exception:
+        prev_tag = ""
+    cmd = ["git", "log", "--no-merges", "--pretty=format:%s"]
+    if prev_tag:
+        cmd.append(f"{prev_tag}..HEAD")
+    else:
+        cmd.extend(["-n", "10"])
+    return subprocess.check_output(cmd, text=True).splitlines()
+
+
+def main(argv):
+    footer_path = argv[1] if len(argv) > 1 else ".github/RELEASE_NOTES.md"
+    out_path = argv[2] if len(argv) > 2 else "release-notes.md"
+    try:
+        with open(footer_path, "r", encoding="utf-8") as fh:
+            footer = fh.read()
+    except FileNotFoundError:
+        footer = ""
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(build_notes(commit_subjects(), footer))
+
+
+if __name__ == "__main__":
+    main(sys.argv)

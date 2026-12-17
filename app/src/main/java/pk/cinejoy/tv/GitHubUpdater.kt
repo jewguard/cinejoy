@@ -458,6 +458,11 @@ class GitHubUpdater(
                 val line = rawLine.trim()
                 if (line.isEmpty()) continue
                 val lower = line.lowercase(Locale.US)
+                val bare = lower.trimEnd(':').trim()
+                if (bare == "added" || bare == "fixed" || bare == "removed") {
+                    section = bare
+                    continue
+                }
                 if (lower.startsWith("### ") || lower.startsWith("## ")) {
                     val heading = lower.trimStart('#').trim()
                     section = when {

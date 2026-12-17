@@ -143,7 +143,14 @@ object SpatialNavigationEngine {
         }
         var label = errorPageActionLabel(el).toLowerCase();
         if (label === "go back") {
-            if (postNativeAction("navigateBackFromErrorPage")) {
+            var sent = postNativeAction("navigateBackFromErrorPage");
+            if (!sent && window.__cinejoyNative && window.__cinejoyNative.navigateBackFromErrorPage) {
+                try {
+                    window.__cinejoyNative.navigateBackFromErrorPage(_tk);
+                    sent = true;
+                } catch (eLegacyBack) {}
+            }
+            if (sent) {
                 ev.preventDefault();
                 ev.stopImmediatePropagation();
             }
@@ -224,6 +231,17 @@ object SpatialNavigationEngine {
                 if (last && now - last < guardMs) {
                     return;
                 }
+                var winStart = parseInt(window.sessionStorage.getItem(key + "_win") || "0", 10);
+                var count = parseInt(window.sessionStorage.getItem(key + "_count") || "0", 10);
+                if (!winStart || now - winStart > 300000) {
+                    winStart = now;
+                    count = 0;
+                }
+                if (count >= 2) {
+                    return;
+                }
+                window.sessionStorage.setItem(key + "_win", String(winStart));
+                window.sessionStorage.setItem(key + "_count", String(count + 1));
                 window.sessionStorage.setItem(key, String(now));
                 proceed = true;
             } catch (e) {}
@@ -1328,6 +1346,11 @@ object SpatialNavigationEngine {
                 this._cjMediaActive = this._cjAsync && (this._cjMethod === "GET" || this._cjMethod === "HEAD") && isMediaRetryUrl(this._cjUrl);
                 this._cjIsManifest = this._cjMediaActive && isManifestMediaUrl(this._cjUrl);
                 this._cjSendStartedAt = 0;
+                if (this._cjAutoTimeout) {
+                    try { this.timeout = 0; } catch (eTo0) {}
+                }
+                this._cjAutoTimeout = false;
+                this._cjAutoTimeoutMs = 0;
                 if (this._cjMediaActive && !this._cjHooksBound) {
                     this._cjHooksBound = true;
                     var self = this;
@@ -1360,6 +1383,9 @@ object SpatialNavigationEngine {
                             }
                             if (savedTimeout) {
                                 try { self.timeout = savedTimeout; } catch (eTo) {}
+                            }
+                            if (self._cjAutoTimeoutMs) {
+                                try { self.timeout = self._cjAutoTimeoutMs; self._cjAutoTimeout = true; } catch (eTo2) {}
                             }
                             if (self._cjHeaders) {
                                 for (var hi = 0; hi < self._cjHeaders.length; hi++) {
@@ -1398,6 +1424,10 @@ object SpatialNavigationEngine {
                         }
                     }
                     this.addEventListener("readystatechange", function(ev) {
+                        if (self._cjAutoTimeout && self.readyState >= 2) {
+                            self._cjAutoTimeout = false;
+                            try { self.timeout = 0; } catch (eTtfb) {}
+                        }
                         if (!self._cjMediaActive || self._cjAborted) {
                             return;
                         }
@@ -1452,7 +1482,8 @@ object SpatialNavigationEngine {
                 this._cjBody = (arguments.length > 0) ? body : null;
                 this._cjSendStartedAt = Date.now();
                 if (this._cjMediaActive && !this.timeout) {
-                    try { this.timeout = this._cjIsManifest ? 6000 : 12000; } catch (eTo) {}
+                    this._cjAutoTimeoutMs = this._cjIsManifest ? 6000 : 12000;
+                    try { this.timeout = this._cjAutoTimeoutMs; this._cjAutoTimeout = true; } catch (eTo) {}
                 }
                 if (this._cjMediaActive) {
                     var self = this;

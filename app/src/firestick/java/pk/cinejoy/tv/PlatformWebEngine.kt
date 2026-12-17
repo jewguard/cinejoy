@@ -3035,7 +3035,6 @@ object PlatformWebEngine {
                 }
                 try {
                     var escEvt = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true });
-                    window.dispatchEvent(escEvt);
                     document.dispatchEvent(escEvt);
                 } catch (e) {}
                 rememberEscapeSent(overlay, Date.now());

@@ -615,6 +615,13 @@ class MainActivity : AppCompatActivity() {
                 handleBridgeAction("enterPictureInPicture", null)
             }
         }
+
+        @JavascriptInterface
+        fun navigateBackFromErrorPage(token: String?) {
+            runIfTrustedOrigin(token) {
+                handleBridgeAction("navigateBackFromErrorPage", null)
+            }
+        }
     }
 
     private var pipReceiverRegistered = false

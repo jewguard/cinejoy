@@ -191,6 +191,8 @@ function errorPage(bodyText, buttons, posted) {
         document: { body },
         Date: { now: () => ctx.now },
         now: 10000,
+        window: {},
+        _tk: "tok",
         postNativeAction: (name) => { posted.push(name); return true; }
     };
     vm.createContext(ctx);
@@ -234,6 +236,19 @@ test("Go back falls back to the site when the native bridge is missing", () => {
     ctx.postNativeAction = () => false;
     const ev = click(ctx, back);
     assert.equal(ev.prevented, false);
+});
+
+test("Go back uses the older WebView bridge when the message bridge is missing", () => {
+    const back = el("BUTTON", "Go back");
+    const ctx = errorPage("Oops", [back], []);
+    ctx.postNativeAction = () => false;
+    const calls = [];
+    ctx.window.__cinejoyNative = { navigateBackFromErrorPage: (tk) => calls.push(tk) };
+    const ev = click(ctx, back);
+    assert.deepEqual(calls, ["tok"]);
+    assert.equal(ev.prevented, true);
+    const main = read("app/src/main/java/pk/cinejoy/tv/MainActivity.kt");
+    assert.ok(main.indexOf("fun navigateBackFromErrorPage(token: String?)") >= 0, "legacy bridge method exists");
 });
 
 test("Try again cannot be stacked: repeats within 1.5 s are ignored", () => {

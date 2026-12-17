@@ -157,6 +157,10 @@ enum IOSTestRunner {
         assertEqual(cl.added, ["Fast splash"], "iOS changelog added")
         assertEqual(cl.fixed, ["Audio session timing"], "iOS changelog fixed")
         assertEqual(cl.removed, ["Polling timer"], "iOS changelog removed")
+        let plainCl = GitHubUpdateNotifier.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n")
+        assertEqual(plainCl.fixed, ["Faster loading", "Fixed Back button"], "iOS plain Fixed heading parsed")
+        assertEqual(GitHubUpdateNotifier.parseShortChangelog("Fixed Back button\n- Not an item\n").fixed, [], "iOS sentence is not a heading")
+        assertTrue(GitHubUpdateNotifier.isAllowedReleasePageURL(GitHubUpdateNotifier.fallbackGiteaReleasesPageURL), "iOS Gitea fallback release page passes its own allow-list")
 
         let xssNotice = IOSUpdateNotice(
             version: "1.0.9",
@@ -563,9 +567,45 @@ enum IOSTestRunner {
         assertTrue(iosDownRes.notice == nil, "iOS Gitea downgrade produces no notice")
         iosDowngradeNotifier.cancel()
 
+        let iosDismissName = "pk.cinejoy.ios.dismiss.\(UUID().uuidString)"
+        let iosDismissDefs = UserDefaults(suiteName: iosDismissName)!
+        let validIOSGithubPayload = """
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"Fixed\\n- Faster loading","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://github.com/jewguard/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/jewguard/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"}]}
+        """.data(using: .utf8)!
+        var dismissCalls = 0
+        let iosDismissNotifier = GitHubUpdateNotifier(
+            currentVersion: "1.0.7",
+            defaults: iosDismissDefs,
+            metadataFetcher: { req, completion in
+                let abs = req.url?.absoluteString ?? ""
+                guard abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString else {
+                    completion(404, nil, nil)
+                    return
+                }
+                dismissCalls += 1
+                if dismissCalls >= 3 && req.value(forHTTPHeaderField: "If-None-Match") == "\"e2\"" {
+                    completion(304, nil, "\"e2\"")
+                } else {
+                    completion(200, validIOSGithubPayload, dismissCalls == 1 ? "\"e1\"" : "\"e2\"")
+                }
+            }
+        )
+        let firstDismissRes = runIOSCheck(iosDismissNotifier, manual: false)
+        assertEqual(firstDismissRes.status, .available, "iOS update shows before it is dismissed")
+        assertEqual(firstDismissRes.notice?.fixed ?? [], ["Faster loading"], "iOS plain release notes reach the banner")
+        iosDismissNotifier.dismissCurrentNotice()
+        assertEqual(runIOSCheck(iosDismissNotifier, manual: false).status, .upToDate, "iOS dismissed update stays hidden on a full response")
+        assertEqual(runIOSCheck(iosDismissNotifier, manual: false).status, .upToDate, "iOS dismissed update stays hidden on a not modified response")
+        assertEqual(dismissCalls, 3, "iOS dismissal test made three checks")
+        iosDismissNotifier.cancel()
+        iosDismissDefs.removePersistentDomain(forName: iosDismissName)
+
         let sanitizedRange = AdBlockerRules.sanitizeMediaHeaders(["range": "bytes=0-1023", "Authorization": "Bearer secret"])
         assertEqual(sanitizedRange["Range"], "bytes=0-1023", "iOS sanitizeMediaHeaders preserves Range header")
         assertTrue(sanitizedRange["Authorization"] == nil, "iOS sanitizeMediaHeaders strips Authorization header")
+        let loaderHeaders = ResilientMediaLoader.loaderHeaders(["Range": "bytes=0-1023", "Referer": "https://cinejoy.pk/"])
+        assertTrue(loaderHeaders["Range"] == nil && loaderHeaders["range"] == nil, "iOS native loader drops a Range copied from the page")
+        assertEqual(loaderHeaders["Referer"], "https://cinejoy.pk/", "iOS native loader keeps Referer")
 
         if let ruleJSON = AdBlockerRules.buildContentRuleListJSON(),
            let ruleData = ruleJSON.data(using: .utf8),

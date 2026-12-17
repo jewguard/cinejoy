@@ -241,6 +241,19 @@ enum MacTestRunner {
             stagedBinarySha256: stagedBinSha,
             changelog: MacChangelogSummary(added: [], fixed: [], removed: [])
         )
+        assertTrue(!GitHubUpdater.shouldOpenReleasePageInsteadOfRestart(mockStaged), "macOS in-place update asks to restart")
+        assertTrue(!GitHubUpdater.shouldOpenReleasePageInsteadOfRestart(nil), "macOS no staged update does nothing")
+        let downloadOnlyStaged = MacStagedUpdate(
+            version: "1.0.8",
+            canApplyInPlace: false,
+            releaseURL: GitHubUpdater.fallbackReleasesPageURL,
+            stagedAppURL: nil,
+            stagedBinaryURL: nil,
+            sha256: nil,
+            stagedBinarySha256: nil,
+            changelog: MacChangelogSummary(added: [], fixed: [], removed: [])
+        )
+        assertTrue(GitHubUpdater.shouldOpenReleasePageInsteadOfRestart(downloadOnlyStaged), "macOS Download opens the release page, not a restart prompt")
         let launchGuardUpdater = GitHubUpdater(
             currentVersion: "1.0.7",
             updatesRootOverride: updatesRoot,
@@ -297,6 +310,13 @@ enum MacTestRunner {
         assertTrue(docStart.contains("__cinejoyEnsureWatchPreconnects"), "macOS deferred watch preconnect present")
         assertTrue(docStart.contains("__cinejoyPruneSubtitleTracks"), "macOS subtitle track pruning present")
         assertTrue(docStart.contains("__cinejoyAttachVideoStallRecovery"), "macOS stall recovery present")
+        for name in ["__cj_attach_stall_recovery", "__cj_prune_subtitle_tracks", "__cj_ensure_watch_preconnects", "__cj_content_ready"] {
+            assertTrue(docStart.contains("document.addEventListener(\"\(name)\""), "macOS page world listens for \(name)")
+            assertTrue(docEnd.contains("dispatchPageBridgeEvent(\"\(name)\""), "macOS end script sends \(name)")
+        }
+        for fn in ["__cinejoyAttachVideoStallRecovery(", "__cinejoyPruneSubtitleTracks(", "__cinejoyEnsureWatchPreconnects(", "__cinejoyNotifyContentReady("] {
+            assertTrue(!docEnd.contains("window." + fn), "macOS end script does not call page function \(fn) it cannot see")
+        }
         assertTrue(docStart.contains("if (vid.seeking) {"), "macOS stall gap nudge skips pending seeks")
         assertTrue(docStart.contains("!nudged && !vid.seeking"), "macOS stall blind nudge skips pending seeks")
         assertTrue(docStart.contains("navigator.serviceWorker"), "macOS serviceWorker deferral present")
@@ -404,6 +424,10 @@ enum MacTestRunner {
         assertEqual(cl.added, ["Native macOS arm64 app"], "changelog added")
         assertEqual(cl.fixed, ["Turnstile signup"], "changelog fixed")
         assertEqual(cl.removed, ["Fullscreen toggle"], "changelog removed")
+        let plainCl = GitHubUpdater.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n")
+        assertEqual(plainCl.fixed, ["Faster loading", "Fixed Back button"], "macOS plain Fixed heading parsed")
+        assertEqual(GitHubUpdater.parseShortChangelog("Fixed Back button\n- Not an item\n").fixed, [], "macOS sentence is not a heading")
+        assertTrue(GitHubUpdater.isAllowedReleasePageURL(GitHubUpdater.fallbackGiteaReleasesPageURL), "macOS Gitea fallback release page passes its own allow-list")
 
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-macos-arm64.zip")!, source: .gitea), "gitea release download URL allowed")
         assertTrue(GitHubUpdater.isAllowedDownloadURL(URL(string: "https://git.jewguard.dev/attachments/12345")!, source: .gitea), "gitea attachment URL allowed")
