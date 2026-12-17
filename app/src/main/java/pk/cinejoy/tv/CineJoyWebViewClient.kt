@@ -21,6 +21,22 @@ class CineJoyWebViewClient(
     private val onPageVisible: (WebView, String) -> Unit = { _, _ -> }
 ) : WebViewClient() {
 
+    class MainFrameLoadState {
+        private var failed = false
+
+        fun onStarted() {
+            failed = false
+        }
+
+        fun onError() {
+            failed = true
+        }
+
+        fun shouldReportReady(): Boolean = !failed
+    }
+
+    private val loadState = MainFrameLoadState()
+
     companion object {
         private const val HOME_URL = "https://cinejoy.pk"
         private const val SAVE_URL_DEBOUNCE_MS = 800L
@@ -129,6 +145,7 @@ class CineJoyWebViewClient(
                 lastVisitedUrl = url
                 CineJoyApplication.saveLastUrl(view.context, url)
             }
+            loadState.onStarted()
             onPageStart(view, url)
         }
     }
@@ -139,7 +156,9 @@ class CineJoyWebViewClient(
             cancelDebouncedSaveLastUrl(view)
             lastVisitedUrl = url
             CineJoyApplication.saveLastUrl(view.context, url)
-            onPageReady(view, url)
+            if (loadState.shouldReportReady()) {
+                onPageReady(view, url)
+            }
         }
     }
 
@@ -178,6 +197,9 @@ class CineJoyWebViewClient(
     ) {
         handler?.cancel()
         if (shouldReportSslErrorAsFatal(error?.url, view?.url)) {
+            if (error?.url == null || error.url == view?.url) {
+                loadState.onError()
+            }
             val failedUrl = error?.url ?: lastVisitedUrl.ifBlank { HOME_URL }
             onLoadError("Secure connection could not be verified.", failedUrl)
         }
@@ -192,6 +214,7 @@ class CineJoyWebViewClient(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request?.isForMainFrame == true) {
             val failedUrl = request.url?.toString() ?: HOME_URL
             if (failedUrl != "about:blank") {
+                loadState.onError()
                 onLoadError(error?.description?.toString() ?: "Network unavailable", failedUrl)
             }
         }
@@ -206,6 +229,7 @@ class CineJoyWebViewClient(
     ) {
         super.onReceivedError(view, errorCode, description, failingUrl)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M && failingUrl != "about:blank") {
+            loadState.onError()
             onLoadError(description ?: "Network unavailable", failingUrl ?: HOME_URL)
         }
     }

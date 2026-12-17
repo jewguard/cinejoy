@@ -499,6 +499,16 @@ inline ChangelogSummary parseShortChangelog(std::string_view markdown) {
         if (line.empty()) {
             continue;
         }
+        {
+            std::string bare = adblock::toLowerAscii(line);
+            if (!bare.empty() && bare.back() == ':') {
+                bare = trimWhitespace(std::string_view(bare).substr(0, bare.size() - 1));
+            }
+            if (bare == "added" || bare == "fixed" || bare == "removed") {
+                section = bare;
+                continue;
+            }
+        }
         if (line.size() >= 3 && line[0] == '#' && line[1] == '#') {
             size_t idx = 0;
             while (idx < line.size() && line[idx] == '#') {

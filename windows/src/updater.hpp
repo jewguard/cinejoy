@@ -1041,7 +1041,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         : ("https://git.jewguard.dev/admin/cinejoy/releases/tag/" + tagName);
     const std::wstring fallbackReleaseUrl = isGithub
         ? std::wstring(L"https://github.com/jewguard/cinejoy/releases/latest")
-        : std::wstring(L"https://git.jewguard.dev/admin/cinejoy/releases");
+        : std::wstring(L"https://git.jewguard.dev/admin/cinejoy/releases/latest");
     const std::wstring releaseUrl = updater::isAllowedReleasePageUrl(releaseUrlUtf8)
         ? utf8ToWide(releaseUrlUtf8)
         : fallbackReleaseUrl;

@@ -515,7 +515,7 @@ final class GitHubUpdater {
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/jewguard/cinejoy/releases/latest")!
     static let latestGiteaReleaseAPIURL = URL(string: "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest")!
     static let fallbackReleasesPageURL = URL(string: "https://github.com/jewguard/cinejoy/releases/latest")!
-    static let fallbackGiteaReleasesPageURL = URL(string: "https://git.jewguard.dev/admin/cinejoy/releases")!
+    static let fallbackGiteaReleasesPageURL = URL(string: "https://git.jewguard.dev/admin/cinejoy/releases/latest")!
     static let giteaHost = "git.jewguard.dev"
     static let expectedBundleIdentifier = "pk.cinejoy.macos"
     static let expectedAppName = "CineJoy.app"
@@ -988,6 +988,13 @@ final class GitHubUpdater {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    static func shouldOpenReleasePageInsteadOfRestart(_ staged: MacStagedUpdate?) -> Bool {
+        guard let staged = staged else {
+            return false
+        }
+        return !staged.canApplyInPlace
+    }
+
     static func parseShortChangelog(_ markdown: String) -> MacChangelogSummary {
         var added: [String] = []
         var fixed: [String] = []
@@ -997,6 +1004,11 @@ final class GitHubUpdater {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { continue }
             let lower = line.lowercased()
+            let bare = lower.hasSuffix(":") ? String(lower.dropLast()).trimmingCharacters(in: .whitespaces) : lower
+            if bare == "added" || bare == "fixed" || bare == "removed" {
+                section = bare
+                continue
+            }
             if lower.hasPrefix("### ") || lower.hasPrefix("## ") {
                 let heading = lower.drop(while: { $0 == "\u{23}" }).trimmingCharacters(in: .whitespaces)
                 if heading.hasPrefix("added") {

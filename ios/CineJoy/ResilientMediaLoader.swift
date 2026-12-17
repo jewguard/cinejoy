@@ -229,8 +229,12 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         return customURL
     }
 
+    static func loaderHeaders(_ raw: [String: String]) -> [String: String] {
+        return AdBlockerRules.sanitizeMediaHeaders(raw).filter { $0.key.lowercased() != "range" }
+    }
+
     init(customHeaders: [String: String] = [:], hostResolver: HostResolver? = nil) {
-        let sanitized = AdBlockerRules.sanitizeMediaHeaders(customHeaders)
+        let sanitized = Self.loaderHeaders(customHeaders)
         self.customHeaders = sanitized
         self.hostResolver = hostResolver
         let pooled = SharedMediaSessionPool.shared.acquire(headers: sanitized)
