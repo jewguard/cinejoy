@@ -7,7 +7,7 @@ object PlatformWebEngine {
     const val IS_TV_ENGINE: Boolean = false
 
     private val scriptTemplate: String by lazy {
-        buildScriptTemplate()
+        InjectedScriptCompactor.compact(buildScriptTemplate())
     }
 
     private val documentStartScript: String by lazy {
@@ -761,22 +761,8 @@ object PlatformWebEngine {
     ) {
     }
 
-    fun handleBackKey(
-        webView: WebView,
-        safeEvaluate: (WebView, String, ((String?) -> Unit)?) -> Unit,
-        onBlurIme: () -> Unit,
-        onNotDismissed: () -> Unit
-    ) {
-        safeEvaluate(
-            webView,
-            "window.__cinejoyMobileHud ? window.__cinejoyMobileHud.dismissActiveOverlay() : 'none'"
-        ) { rawResult ->
-            val cleaned = rawResult?.trim()?.trim('"') ?: "none"
-            if (cleaned != "dismissed") {
-                onNotDismissed()
-            }
-        }
-    }
+    fun dismissOverlayExpression(): String =
+        "window.__cinejoyMobileHud ? window.__cinejoyMobileHud.dismissActiveOverlay() : 'none'"
 
     fun moveFocus(
         webView: WebView,

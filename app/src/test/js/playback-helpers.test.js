@@ -10,7 +10,7 @@ const repoRoot = path.resolve(__dirname, "../../../..");
 
 const BLOCKS = {
     "app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt": {
-        "cj-endcard": ["var END_CTA_TEXT_RE = /^(?:next(?:\\s+episode)?|next\\s+ep\\.?|up\\s+next|play\\s+next(?:\\s+episode)?|watch\\s+next(?:\\s+episode)?|skip\\s+(?:credits|outro|to\\s+next(?:\\s+episode)?))(?:\\s|\\W|\\b)/i;", "function isProtectedPlayerNode(node, vid) {"],
+        "cj-endcard": ["var END_CTA_TEXT_RE = /^(?:next(?:\\s+episode)?|next\\s+ep\\.?|up\\s+next|play\\s+next(?:\\s+episode)?|watch\\s+next(?:\\s+episode)?|skip\\s+(?:credits|outro|to\\s+next(?:\\s+episode)?))(?:\\s|\\W|\\b)/i;", "function endCtaGroup(cta) {"],
     },
     "app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt": {
         "cj-resume-clamp": ["window.__cinejoyClampResumeTime = function(savedSeconds, durationSeconds) {", "window.__cinejoyResumeMedia = function() {"],

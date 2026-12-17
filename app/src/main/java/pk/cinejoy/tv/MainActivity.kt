@@ -70,6 +70,8 @@ class MainActivity : AppCompatActivity() {
         private const val MAX_WEBVIEW_CRASH_RECOVERIES = 3
         private const val CRASH_WINDOW_MS = 30_000L
         private const val BLANK_WATCHDOG_DELAY_MS = 12_000L
+        private const val MAX_AUTO_RETRIES = 3
+        private const val MANUAL_RETRY_MIN_GAP_MS = 1500L
         private const val ACTION_PIP_CONTROL = "pk.cinejoy.tv.ACTION_PIP_CONTROL"
         private const val EXTRA_PIP_COMMAND = "pip_command"
         private const val PIP_CMD_REWIND = "rewind"
@@ -180,6 +182,7 @@ class MainActivity : AppCompatActivity() {
     private var hoverStep = 0
     private var lastMouseHoverPulseMs = 0L
     private var failedNavAttempts = 0
+    private var lastManualRetryMs = 0L
     private var lastFailedUrl: String = CineJoyApplication.HOME_URL
     private var errorRetryRunnable: Runnable? = null
     private var crashRecoveryCount = 0
@@ -311,6 +314,11 @@ class MainActivity : AppCompatActivity() {
                 exoPlayerController?.applyFitMode(mode)
             }
             "onWebContentRendered" -> handleWebContentRendered()
+            "navigateBackFromErrorPage" -> {
+                if (hasRecentNativeUserGesture()) {
+                    navigateBackPastErrorPage()
+                }
+            }
             "applyUpdateNow" -> {
                 if (!hasRecentNativeUserGesture()) {
                     resetWebApplyState()
@@ -726,7 +734,7 @@ class MainActivity : AppCompatActivity() {
             onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     if (::errorOverlay.isInitialized && errorOverlay.visibility == View.VISIBLE) {
-                        finish()
+                        backOutOfNativeErrorOverlay()
                         return
                     }
                     if (::chromeClient.isInitialized && chromeClient.exitCustomViewIfActive()) {
@@ -743,7 +751,8 @@ class MainActivity : AppCompatActivity() {
                             onBlurIme = {
                                 isWebInputFocused = false
                                 hideSoftKeyboard(cinejoyWebView)
-                            }
+                            },
+                            onErrorPage = { navigateBackPastErrorPage() }
                         ) {
                             if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
                                 SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
@@ -1117,6 +1126,10 @@ class MainActivity : AppCompatActivity() {
                 errorRetryStatusText.text = "Press Retry Now to reload"
                 errorOverlay.visibility = View.VISIBLE
                 errorRetryButton.requestFocus()
+            } else if (failedNavAttempts >= MAX_AUTO_RETRIES) {
+                errorRetryStatusText.text = "Press Retry Now to try again, or Back to go back"
+                errorOverlay.visibility = View.VISIBLE
+                errorRetryButton.requestFocus()
             } else {
                 val delaySec = min(3 * (1 shl min(failedNavAttempts, 2)), 12)
                 failedNavAttempts++
@@ -1135,6 +1148,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun retryFailedNavigationNow() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastManualRetryMs < MANUAL_RETRY_MIN_GAP_MS) {
+            return
+        }
+        lastManualRetryMs = now
         cancelErrorRetryTimer()
         if (needsWebViewRecreation && !isDestroyed && !isFinishing) {
             needsWebViewRecreation = false
@@ -1147,6 +1165,44 @@ class MainActivity : AppCompatActivity() {
         if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized) {
             errorRetryStatusText.text = "Retrying..."
             cinejoyWebView.loadUrl(lastFailedUrl)
+        }
+    }
+
+    private fun backOutOfNativeErrorOverlay() {
+        cancelErrorRetryTimer()
+        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
+            hideErrorOverlay()
+            failedNavAttempts = 0
+            cinejoyWebView.stopLoading()
+            val steps = SpatialNavigationEngine.backStepsPastCurrent(cinejoyWebView)
+            if (steps < 0) {
+                cinejoyWebView.goBackOrForward(steps)
+            } else {
+                cinejoyWebView.goBack()
+            }
+        } else {
+            finish()
+        }
+    }
+
+    private fun navigateBackPastErrorPage() {
+        if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            finish()
+            return
+        }
+        val wv = cinejoyWebView
+        val steps = SpatialNavigationEngine.backStepsPastCurrent(wv)
+        if (steps < 0) {
+            wv.stopLoading()
+            wv.goBackOrForward(steps)
+            return
+        }
+        val current = wv.url.orEmpty().trimEnd('/')
+        if (current != CineJoyApplication.HOME_URL.trimEnd('/') && current != "https://www.cinejoy.pk") {
+            wv.stopLoading()
+            wv.loadUrl(CineJoyApplication.HOME_URL)
+        } else {
+            finish()
         }
     }
 
@@ -1705,8 +1761,10 @@ class MainActivity : AppCompatActivity() {
         val action = event.action
 
         if (::errorOverlay.isInitialized && errorOverlay.visibility == View.VISIBLE) {
-            if (keyCode == KeyEvent.KEYCODE_BACK && action == KeyEvent.ACTION_DOWN) {
-                finish()
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    backOutOfNativeErrorOverlay()
+                }
                 return true
             }
             if ((keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
@@ -1889,9 +1947,10 @@ class MainActivity : AppCompatActivity() {
                     onBlurIme = {
                         isWebInputFocused = false
                         hideSoftKeyboard(cinejoyWebView)
-                    }
+                    },
+                    onErrorPage = { navigateBackPastErrorPage() }
                 ) {
-                    if (cinejoyWebView.canGoBack()) {
+                    if (!isWebViewDestroyed && cinejoyWebView.canGoBack()) {
                         SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
                     } else {
                         finish()
