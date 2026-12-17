@@ -16,6 +16,7 @@ const BLOCKS = {
     },
     "app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt": {
         "cj-back-escape": ["var ESCAPE_PROBE_WINDOW_MS = 15000;", "function dismissActiveOverlay() {"],
+        "cj-endcard": ["var END_CTA_TEXT_RE = /^(?:next(?:\\s+episode)?|next\\s+ep\\.?|up\\s+next|play\\s+next(?:\\s+episode)?|watch\\s+next(?:\\s+episode)?|skip\\s+(?:credits|outro|to\\s+next(?:\\s+episode)?))(?:\\s|\\W|\\b)/i;", "function isProtectedPlayerNode(node, vid) {"],
         "cj-input-restore": ["var INPUT_RESTORE_WINDOW_MS = 10000;", "function ensureFocus(knownOverlay) {"],
         "cj-instant-scroll": ["function scrollIntoViewNow(el, block, inline) {", "function clearFocusClass() {"],
         "cj-overlay-close": ["var CLOSE_TEXT_RE = /^(close|done|cancel|back|dismiss|later|hide)$/;", "function scanElements(useCache, knownOverlay) {"],
@@ -101,6 +102,9 @@ function matches(el, sel) {
         const s = raw.trim();
         if (s === "button" || s === "input" || s === "textarea") {
             return el.tagName.toLowerCase() === s;
+        }
+        if (s === "a[href]") {
+            return el.tagName === "A" && el.getAttribute("href") !== null;
         }
         if (s === '[role="button"]') {
             return el.getAttribute("role") === "button";
@@ -341,4 +345,57 @@ test("stall recovery never interrupts a seek in progress", () => {
         assert.match(head, /if \(vid\.seeking\) \{\s*return false;/, rel);
         assert.ok(src.indexOf("!nudged && !vid.seeking") >= 0, rel);
     }
+});
+
+function endChoiceHarness() {
+    const body = makeNode({ tag: "BODY" });
+    const player = body.appendChild(makeNode({ tag: "DIV" }));
+    const seek = player.appendChild(makeNode({ tag: "INPUT", type: "range" }));
+    const prompt = player.appendChild(makeNode({ tag: "DIV" }));
+    const buttons = prompt.appendChild(makeNode({ tag: "DIV" }));
+    const resume = buttons.appendChild(makeNode({ text: "Resume" }));
+    const replay = buttons.appendChild(makeNode({ text: "Replay" }));
+    const next = buttons.appendChild(makeNode({ text: "Next Episode" }));
+    const ctx = run(["cj-endcard"], {
+        window: { innerWidth: 1280, innerHeight: 720 },
+        document: { body, documentElement: body, activeElement: null },
+        state: { hudHidden: true, endCtaFocused: null, endCtaRevealed: null }
+    });
+    return { ctx, seek, resume, replay, next, buttons };
+}
+
+test("end of episode choice: Down and Up move between Resume, Replay and Next", () => {
+    const { ctx, resume, replay, next, buttons } = endChoiceHarness();
+    assert.equal(ctx.endCtaGroup(next), buttons);
+    assert.equal(ctx.shouldJumpToEndCta(next, resume), false);
+    assert.equal(ctx.focusedInEndCtaGroup(next, resume), resume);
+    assert.equal(ctx.shouldJumpToEndCta(next, replay), false);
+    assert.equal(ctx.focusedInEndCtaGroup(next, next), next);
+    assert.equal(ctx.shouldJumpToEndCta(next, next), false);
+});
+
+test("end of episode choice: the page's own focus counts too", () => {
+    const { ctx, seek, replay, next } = endChoiceHarness();
+    ctx.document.activeElement = replay;
+    assert.equal(ctx.focusedInEndCtaGroup(next, seek), replay);
+    assert.equal(ctx.shouldJumpToEndCta(next, seek), false);
+});
+
+test("from the player controls, a press near the end still reaches Next", () => {
+    const { ctx, seek, next } = endChoiceHarness();
+    assert.equal(ctx.focusedInEndCtaGroup(next, seek), null);
+    assert.equal(ctx.shouldJumpToEndCta(next, seek), true);
+    ctx.state.hudHidden = false;
+    ctx.state.endCtaFocused = next;
+    assert.equal(ctx.shouldJumpToEndCta(next, seek), false, "once reached, the user can leave it");
+    assert.equal(ctx.shouldJumpToEndCta(null, seek), false);
+});
+
+test("move() keeps focus inside the end of episode choice", () => {
+    const src = fs.readFileSync(path.join(repoRoot, FIRESTICK), "utf8");
+    const move = src.slice(src.indexOf("function move(direction, isRepeat) {"));
+    const head = move.slice(0, move.indexOf("var hudWasVisible"));
+    assert.ok(head.indexOf("var endChoice = focusedInEndCtaGroup(endCtaNow, state.currentElement);") >= 0);
+    assert.ok(head.indexOf("if (endChoice) {") < head.indexOf("showPlayerControls(true)") || head.indexOf("showPlayerControls(true)") === -1);
+    assert.ok(head.indexOf("} else if (!activeOverlayNow) {") > head.indexOf("if (endChoice) {"));
 });
