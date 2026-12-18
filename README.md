@@ -59,8 +59,36 @@ SHA-256 checksums for every binary are published on the [latest release page](ht
 <summary><b>iPhone and iPad</b></summary>
 <br>
 
-1. `cinejoy-ios.ipa` is unsigned. Sideload it with AltStore, SideStore, or Sideloadly.
-2. Free Apple ID signatures expire every 7 days and need periodic refreshing.
+`cinejoy-ios.ipa` is unsigned and needs iOS 16.4 or later. The easiest way to install it and get updates is the CineJoy source for AltStore or Feather:
+
+```
+https://raw.githubusercontent.com/jewguard/cinejoy/main/altstore.json
+```
+
+The source is made by the release workflow from the IPA it builds, with the exact version, size and SHA-256 of the file on the GitHub release.
+
+**AltStore Classic**
+
+1. Install AltStore Classic with AltServer on your computer from [altstore.io](https://altstore.io).
+2. In AltStore, open the **Sources** tab and tap **+**.
+3. Paste the source URL above and tap **Add**.
+4. Open **CineJoy** from the source and tap **Free** to install it.
+5. New versions show in the **My Apps** tab. Tap **Update** to install them.
+6. With a free Apple ID, refresh CineJoy in **My Apps** at least every 7 days.
+
+AltStore PAL in the EU only installs notarized apps, so it can't install CineJoy.
+
+**Feather**
+
+1. In Feather, import your signing certificate in **Settings** > **Certificates**.
+2. Open the **Sources** tab, tap **+** or **Add Source**, paste the source URL above into **Enter Source URL** and tap **Save**.
+3. Open **CineJoy** in the source and tap **Get**. It downloads to your **Library**.
+4. In **Library**, tap CineJoy, tap **Sign**, then **Start Signing**, then **Install**.
+5. When a new version is out, Feather shows **Update Available**. Tap it, then sign and install again.
+
+**Other ways**
+
+You can also download `cinejoy-ios.ipa` from the latest release and sideload it with SideStore or Sideloadly. Free Apple ID signatures expire every 7 days and need refreshing.
 
 </details>
 

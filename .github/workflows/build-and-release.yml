@@ -11,6 +11,7 @@ on:
       - "docs/**"
       - ".github/dependabot.yml"
       - ".github/workflows/codeql.yml"
+      - "altstore.json"
   pull_request:
     branches:
       - main
@@ -21,6 +22,7 @@ on:
       - "docs/**"
       - ".github/dependabot.yml"
       - ".github/workflows/codeql.yml"
+      - "altstore.json"
   workflow_dispatch:
     inputs:
       publish_release:
@@ -216,11 +218,51 @@ jobs:
           plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "LaunchBackground"
           plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "SplashLogo"
 
+      - name: Check iOS version and bundle in the IPA
+        run: |
+          MIN_OS="$(sed -n 's/^    deploymentTarget: "\(.*\)"$/\1/p' ios/project.yml)"
+          test -n "${MIN_OS}"
+          python3 .github/scripts/altstore_source.py inspect "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" \
+            --expect-version "${APP_VERSION}" \
+            --expect-build "${VERSION_NUM}" \
+            --expect-min-os "${MIN_OS}"
+
+      - name: Capture iOS screenshots in the simulator
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash .github/scripts/ios_screenshots.sh "${RUNNER_TEMP}/screenshots"
+
+      - name: Preview AltStore source from the built IPA
+        run: |
+          python3 .github/scripts/altstore_source.py generate \
+            --ipa "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" \
+            --tag "v${APP_VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --commit "${GITHUB_SHA}" \
+            --previous altstore.json \
+            --icon ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png \
+            --screenshots-dir "${RUNNER_TEMP}/screenshots" \
+            --out "${RUNNER_TEMP}/altstore-preview.json"
+          python3 .github/scripts/altstore_source.py validate "${RUNNER_TEMP}/altstore-preview.json" --ipa "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" --repo "${GITHUB_REPOSITORY}"
+
       - name: Upload iOS IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cinejoy-ios-ipa
           path: ${{ runner.temp }}/dist/cinejoy-ios.ipa
+
+      - name: Upload iOS screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cinejoy-ios-screenshots
+          path: ${{ runner.temp }}/screenshots/cinejoy-ios-screenshot-*.png
+          if-no-files-found: ignore
+
+      - name: Upload AltStore source preview
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: altstore-source-preview
+          path: ${{ runner.temp }}/altstore-preview.json
 
   build-macos:
     runs-on: macos-15
@@ -415,6 +457,13 @@ jobs:
           name: cinejoy-ios-ipa
           path: release-assets
 
+      - name: Download iOS screenshots
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cinejoy-ios-screenshots
+          path: screenshots
+
       - name: Download macOS arm64 zip and dmg
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -448,11 +497,34 @@ jobs:
       - name: Generate concise release notes
         run: python3 .github/scripts/release_notes.py .github/RELEASE_NOTES.md release-notes.md
 
+      - name: Generate AltStore source from the release IPA
+        run: |
+          TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
+          shopt -s nullglob
+          for shot in screenshots/cinejoy-ios-screenshot-*.png; do
+            cp "${shot}" release-assets/
+          done
+          python3 .github/scripts/altstore_source.py generate \
+            --ipa release-assets/cinejoy-ios.ipa \
+            --tag "${TAG_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --commit "${GITHUB_SHA}" \
+            --notes release-notes.md \
+            --previous altstore.json \
+            --icon ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png \
+            --screenshots-dir release-assets \
+            --out release-assets/altstore.json
+          python3 .github/scripts/altstore_source.py validate release-assets/altstore.json \
+            --ipa release-assets/cinejoy-ios.ipa \
+            --repo "${GITHUB_REPOSITORY}"
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
+          shopt -s nullglob
+          SHOTS=(./release-assets/cinejoy-ios-screenshot-*.png)
           gh release delete "${TAG_NAME}" --yes --cleanup-tag >/dev/null 2>&1 || true
           gh release create "${TAG_NAME}" \
             ./release-assets/cinejoy-firestick.apk \
@@ -462,6 +534,8 @@ jobs:
             ./release-assets/cinejoy-macos-arm64.dmg \
             ./release-assets/cinejoy-windows.exe \
             ./release-assets/SHA256SUMS.txt \
+            ./release-assets/altstore.json \
+            "${SHOTS[@]}" \
             --title "CineJoy ${TAG_NAME}" \
             --notes-file release-notes.md \
             --target "${GITHUB_SHA}" \
@@ -509,3 +583,8 @@ jobs:
               -F "attachment=@${ASSET}" \
               "${API_BASE}/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
           done
+
+      - name: Update AltStore source on main
+        env:
+          ALTSTORE_DEPLOY_KEY: ${{ secrets.ALTSTORE_DEPLOY_KEY }}
+        run: bash .github/scripts/push_altstore_source.sh release-assets/altstore.json "1.0.${GITHUB_RUN_NUMBER}" "${GITHUB_RUN_NUMBER}"

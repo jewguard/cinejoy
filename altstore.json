@@ -1,0 +1,47 @@
+{
+  "name": "CineJoy",
+  "identifier": "pk.cinejoy.source",
+  "subtitle": "Unofficial open source CineJoy client",
+  "description": "AltStore and Feather source for the jewguard/cinejoy GitHub project. Every IPA is built by GitHub Actions and is the same file as the one on the GitHub release. This is an unofficial open source project and is not affiliated with cinejoy.pk.",
+  "website": "https://github.com/jewguard/cinejoy",
+  "tintColor": "#E50914",
+  "iconURL": "https://raw.githubusercontent.com/jewguard/cinejoy/08306d039e580aa4d26bb0a282315e23cbcd1d73/ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "sourceURL": "https://raw.githubusercontent.com/jewguard/cinejoy/main/altstore.json",
+  "featuredApps": [
+    "pk.cinejoy.ios"
+  ],
+  "apps": [
+    {
+      "name": "CineJoy",
+      "bundleIdentifier": "pk.cinejoy.ios",
+      "developerName": "jewguard",
+      "subtitle": "Unofficial open source CineJoy client",
+      "localizedDescription": "An unofficial, free and open source GPL client for the CineJoy website, with Picture in Picture and AirPlay, auto hiding playback controls and automatic reconnection on unstable networks. It is not affiliated with cinejoy.pk and hosts no media. Source code and release notes are at github.com/jewguard/cinejoy.",
+      "tintColor": "#E50914",
+      "category": "entertainment",
+      "iconURL": "https://raw.githubusercontent.com/jewguard/cinejoy/08306d039e580aa4d26bb0a282315e23cbcd1d73/ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "versions": [
+        {
+          "version": "1.0.54",
+          "buildVersion": "54",
+          "date": "2026-12-17T18:20:12Z",
+          "localizedDescription": "- License notices\nSupport for this client is on Discord, not on cinejoy.pk chat. An AI support agent is available there for install help, update questions, and troubleshooting",
+          "downloadURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.54/cinejoy-ios.ipa",
+          "size": 387714,
+          "sha256": "e7801b8978fa14a395801a7a2b95b645ca8d6dc1b78aea2de5526665e767023c",
+          "minOSVersion": "16.4"
+        }
+      ],
+      "version": "1.0.54",
+      "versionDate": "2026-12-17T18:20:12Z",
+      "versionDescription": "- License notices\nSupport for this client is on Discord, not on cinejoy.pk chat. An AI support agent is available there for install help, update questions, and troubleshooting",
+      "downloadURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.54/cinejoy-ios.ipa",
+      "size": 387714,
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
