@@ -62,10 +62,10 @@ SHA-256 checksums for every binary are published on the [latest release page](ht
 `cinejoy-ios.ipa` is unsigned and needs iOS 16.4 or later. The easiest way to install it and get updates is the CineJoy source for AltStore or Feather:
 
 ```
-https://raw.githubusercontent.com/jewguard/cinejoy/main/altstore.json
+https://github.com/jewguard/cinejoy/releases/latest/download/altstore.json
 ```
 
-The source is made by the release workflow from the IPA it builds, with the exact version, size and SHA-256 of the file on the GitHub release.
+Every GitHub release has its own `altstore.json`, made from the IPA in that release with its exact version, size and SHA-256. The URL above always points to the newest release, so AltStore and Feather see each update.
 
 **AltStore Classic**
 

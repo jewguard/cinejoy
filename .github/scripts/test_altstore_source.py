@@ -290,7 +290,19 @@ class RepoFilesTest(unittest.TestCase):
         self.assertIn("altstore_source.py validate", flow)
         self.assertIn("./release-assets/altstore.json", flow)
         self.assertIn('--expect-version "${APP_VERSION}"', flow)
-        self.assertEqual(flow.count('- "altstore.json"'), 2)
+        self.assertIn("--latest", flow)
+        self.assertIn('--previous "${PREVIOUS}"', flow)
+        self.assertIn("gh release download", flow)
+        self.assertNotIn('- "altstore.json"', flow)
+        self.assertNotIn("ALTSTORE_DEPLOY_KEY", flow)
+        self.assertNotIn("push_altstore_source", flow)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, ".github", "scripts", "push_altstore_source.sh")))
+
+    def test_source_url_is_the_latest_release_asset(self):
+        self.assertEqual(alt.SOURCE_URL, "https://github.com/jewguard/cinejoy/releases/latest/download/altstore.json")
+        with open(os.path.join(ROOT, "README.md"), "r", encoding="utf-8") as fh:
+            readme = fh.read()
+        self.assertNotIn("raw.githubusercontent.com/jewguard/cinejoy/main/altstore.json", readme)
 
 
 if __name__ == "__main__":

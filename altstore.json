@@ -6,7 +6,7 @@
   "website": "https://github.com/jewguard/cinejoy",
   "tintColor": "#E50914",
   "iconURL": "https://raw.githubusercontent.com/jewguard/cinejoy/08306d039e580aa4d26bb0a282315e23cbcd1d73/ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
-  "sourceURL": "https://raw.githubusercontent.com/jewguard/cinejoy/main/altstore.json",
+  "sourceURL": "https://github.com/jewguard/cinejoy/releases/latest/download/altstore.json",
   "featuredApps": [
     "pk.cinejoy.ios"
   ],
