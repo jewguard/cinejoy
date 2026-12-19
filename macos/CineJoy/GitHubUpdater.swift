@@ -521,6 +521,8 @@ final class GitHubUpdater {
     static let expectedAppName = "CineJoy.app"
     static let assetName = "cinejoy-macos-arm64.zip"
     static let checksumsAssetName = "SHA256SUMS.txt"
+    static let checksumsSignatureAssetName = "SHA256SUMS.txt.sig"
+    static let sumsPublicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw=="
     static let initialCheckDelaySeconds: TimeInterval = 4.5
     static let periodicCheckIntervalSeconds: TimeInterval = 20.0 * 60.0
     static let manualCheckCooldownSeconds: TimeInterval = 12.0
@@ -1311,6 +1313,22 @@ final class GitHubUpdater {
     private enum SourceAttemptOutcome {
         case terminal(result: MacUpdateCheckResult, wasNotModified: Bool, clearStagedOnFailure: Bool)
         case fallbackToMirror
+        case verificationFailed
+    }
+
+    var sumsPublicKeyOverride: String?
+
+    static func verifySumsSignature(sumsData: Data, signatureText: String, publicKeyBase64: String) -> Bool {
+        let trimmed = signatureText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 4096,
+              let keyData = Data(base64Encoded: publicKeyBase64),
+              let sigData = Data(base64Encoded: trimmed),
+              sigData.count >= 8, sigData.count <= 72, sigData.first == 0x30,
+              let key = try? P256.Signing.PublicKey(derRepresentation: keyData),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: sigData) else {
+            return false
+        }
+        return key.isValidSignature(signature, for: sumsData)
     }
 
     private func fetchFromSource(
@@ -1581,6 +1599,7 @@ final class GitHubUpdater {
 
         var zipURL: URL?
         var sumsURL: URL?
+        var sigURL: URL?
         for asset in assets {
             guard let name = asset["name"] as? String,
                   let rawUrl = asset["browser_download_url"] as? String,
@@ -1592,10 +1611,15 @@ final class GitHubUpdater {
                 zipURL = parsedUrl
             } else if name == Self.checksumsAssetName {
                 sumsURL = parsedUrl
+            } else if name == Self.checksumsSignatureAssetName {
+                sigURL = parsedUrl
             }
         }
         guard let assetDownloadURL = zipURL, let checksumsDownloadURL = sumsURL else {
             return .fallbackToMirror
+        }
+        guard let signatureDownloadURL = sigURL else {
+            return .verificationFailed
         }
 
         var sumsReq = URLRequest(url: checksumsDownloadURL)
@@ -1607,8 +1631,29 @@ final class GitHubUpdater {
         ),
               sumsResult.statusCode == 200,
               let sumsData = sumsResult.data,
-              let sumsText = String(data: sumsData, encoding: .utf8),
-              let expectedSha = Self.parseSha256Sums(sumsText)[Self.assetName] else {
+              let sumsText = String(data: sumsData, encoding: .utf8) else {
+            return .fallbackToMirror
+        }
+        var sigReq = URLRequest(url: signatureDownloadURL)
+        sigReq.setValue("CineJoy-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        guard let sigResult = executeDataSync(
+            request: sigReq,
+            maxBytes: Self.maxMetadataBytes,
+            allowAPIHost: false
+        ),
+              sigResult.statusCode == 200,
+              let sigData = sigResult.data,
+              let sigText = String(data: sigData, encoding: .utf8) else {
+            return .fallbackToMirror
+        }
+        guard Self.verifySumsSignature(
+            sumsData: sumsData,
+            signatureText: sigText,
+            publicKeyBase64: sumsPublicKeyOverride ?? Self.sumsPublicKeyBase64
+        ) else {
+            return .verificationFailed
+        }
+        guard let expectedSha = Self.parseSha256Sums(sumsText)[Self.assetName] else {
             return .fallbackToMirror
         }
 
@@ -1879,13 +1924,41 @@ final class GitHubUpdater {
         alreadyStaged: MacStagedUpdate?,
         manual: Bool
     ) -> (result: MacUpdateCheckResult, wasNotModified: Bool, clearStagedOnFailure: Bool) {
-        if case let .terminal(res, notMod, clr) = fetchFromSource(.github, alreadyStaged: alreadyStaged, manual: manual) {
+        let primary = fetchFromSource(.github, alreadyStaged: alreadyStaged, manual: manual)
+        if case let .terminal(res, notMod, clr) = primary {
             return (res, notMod, clr)
         }
-        if case let .terminal(res, notMod, clr) = fetchFromSource(.gitea, alreadyStaged: alreadyStaged, manual: manual) {
+        let mirror = fetchFromSource(.gitea, alreadyStaged: alreadyStaged, manual: manual)
+        if case let .terminal(res, notMod, clr) = mirror {
             return (res, notMod, clr)
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        var failedSource: MacUpdateSource?
+        if case .verificationFailed = mirror {
+            failedSource = .gitea
+        } else if case .verificationFailed = primary {
+            failedSource = .github
+        }
+        if let source = failedSource {
+            checkLock.lock()
+            _lastSource = source
+            _lastCheckedAtMs = nowMs
+            let latest = _lastLatestVersion
+            checkLock.unlock()
+            return (
+                MacUpdateCheckResult(
+                    status: .error,
+                    currentVersion: currentVersion,
+                    staged: nil,
+                    message: "Update verification failed.",
+                    source: source,
+                    latestVersion: latest,
+                    lastCheckedAtMs: nowMs
+                ),
+                false,
+                false
+            )
+        }
         checkLock.lock()
         _lastSource = .offline
         _lastCheckedAtMs = nowMs

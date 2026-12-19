@@ -548,6 +548,7 @@ class GitHubUpdater(
     private var lastCheckedAtMs: Long = 0L
 
     internal var httpFetchExecutor: ((String, Map<String, String>) -> HttpFetchResponse?)? = null
+    internal var sumsPublicKey: String = StableSumsSignature.PUBLIC_KEY
     internal var apkSignatureVerifierOverride: ((File) -> Boolean)? = null
     internal var clockMsProvider: (() -> Long)? = null
 
@@ -965,7 +966,8 @@ class GitHubUpdater(
 
     private data class SourceAttemptOutcome(
         val terminalResult: UpdateCheckResult? = null,
-        val shouldFallbackToMirror: Boolean = false
+        val shouldFallbackToMirror: Boolean = false,
+        val verificationFailed: Boolean = false
     )
 
     private fun tryFetchFromSource(source: UpdateSource, manual: Boolean): SourceAttemptOutcome {
@@ -1116,6 +1118,7 @@ class GitHubUpdater(
             ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
         var apkDownloadUrl: String? = null
         var sumsDownloadUrl: String? = null
+        var sigDownloadUrl: String? = null
         for (i in 0 until assets.length()) {
             val item = assets.optJSONObject(i) ?: continue
             val name = item.optString("name", "")
@@ -1124,14 +1127,24 @@ class GitHubUpdater(
                 apkDownloadUrl = url
             } else if (name == SHA256SUMS_NAME && isAllowedDownloadUrlForSource(url, source)) {
                 sumsDownloadUrl = url
+            } else if (name == StableSumsSignature.SIG_ASSET_NAME && isAllowedDownloadUrlForSource(url, source)) {
+                sigDownloadUrl = url
             }
         }
         if (apkDownloadUrl == null || sumsDownloadUrl == null) {
             return SourceAttemptOutcome(shouldFallbackToMirror = true)
         }
+        if (sigDownloadUrl == null) {
+            return SourceAttemptOutcome(shouldFallbackToMirror = true, verificationFailed = true)
+        }
 
         val sumsText = downloadSmallText(sumsDownloadUrl, source)
             ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
+        val sigText = downloadSmallText(sigDownloadUrl, source)
+            ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
+        if (!StableSumsSignature.verify(sumsText, sigText, sumsPublicKey)) {
+            return SourceAttemptOutcome(shouldFallbackToMirror = true, verificationFailed = true)
+        }
         val sumsMap = parseSha256Sums(sumsText)
         val expectedSha = sumsMap[assetName]
             ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
@@ -1255,6 +1268,18 @@ class GitHubUpdater(
             return mirror.terminalResult
         }
         val nowMs = currentEpochMs()
+        if (primary.verificationFailed || mirror.verificationFailed) {
+            lastCheckedAtMs = nowMs
+            return UpdateCheckResult(
+                status = UpdateCheckStatus.ERROR,
+                staged = null,
+                message = "Update verification failed.",
+                source = if (mirror.verificationFailed) UpdateSource.GITEA else UpdateSource.GITHUB,
+                currentVersion = currentVersion,
+                latestVersion = lastLatestVersion,
+                lastCheckedAtMs = nowMs
+            )
+        }
         lastSource = UpdateSource.OFFLINE
         lastCheckedAtMs = nowMs
         return UpdateCheckResult(

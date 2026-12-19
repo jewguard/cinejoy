@@ -275,7 +275,7 @@ jobs:
         run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Report signing mode
-        run: echo "::warning::macOS builds are unsigned; release assets are trusted via HTTPS hosts and SHA256SUMS.txt."
+        run: echo "::warning::macOS builds are unsigned; release assets are trusted via HTTPS hosts and the signed SHA256SUMS.txt."
 
       - name: Generate macOS Xcode project
         run: xcodegen generate --spec macos/project.yml --project macos
@@ -314,7 +314,7 @@ jobs:
           if codesign --verify --deep --strict "${APP_PATH}" >/dev/null 2>&1; then
             echo "macOS app signature verified."
           else
-            echo "::warning::macOS app is unsigned; publishing unsigned build verified by SHA256SUMS.txt."
+            echo "::warning::macOS app is unsigned; publishing unsigned build verified by the signed SHA256SUMS.txt."
           fi
           test -s "${APP_PATH}/Contents/Resources/AppIcon.icns"
           test -s "${APP_PATH}/Contents/Resources/Assets.car"
@@ -363,7 +363,7 @@ jobs:
 
       - name: Report signing mode
         shell: pwsh
-        run: Write-Host "::warning::Windows builds are unsigned; release assets are trusted via HTTPS hosts and SHA256SUMS.txt."
+        run: Write-Host "::warning::Windows builds are unsigned; release assets are trusted via HTTPS hosts and the signed SHA256SUMS.txt."
 
       - name: Install Microsoft.Web.WebView2 NuGet package
         shell: pwsh
@@ -434,6 +434,7 @@ jobs:
       - build-windows
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: stable-release
     permissions:
       contents: write
     steps:
@@ -492,6 +493,36 @@ jobs:
             cinejoy-windows.exe > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
+      - name: Sign SHA256SUMS.txt
+        env:
+          STABLE_SUMS_SIGNING_KEY: ${{ secrets.STABLE_SUMS_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STABLE_SUMS_SIGNING_KEY:-}" ]; then
+            echo "::error::STABLE_SUMS_SIGNING_KEY is missing from the stable-release environment. No release without a signed checksum list."
+            exit 1
+          fi
+          umask 077
+          WORK="$(mktemp -d "${RUNNER_TEMP}/sums-sign.XXXXXX")"
+          trap 'rm -rf "${WORK}"' EXIT
+          printf '%s\n' "${STABLE_SUMS_SIGNING_KEY}" > "${WORK}/key.pem"
+          unset STABLE_SUMS_SIGNING_KEY
+          PINNED="$(tr -d '[:space:]' < .github/stable-sums-public-key.txt)"
+          DERIVED="$(openssl pkey -in "${WORK}/key.pem" -pubout -outform DER | base64 -w0)"
+          if [ "${DERIVED}" != "${PINNED}" ]; then
+            echo "::error::The signing key does not match the public key pinned in the apps."
+            exit 1
+          fi
+          printf '%s' "${PINNED}" | base64 -d > "${WORK}/pinned.der"
+          openssl pkey -pubin -inform DER -in "${WORK}/pinned.der" -out "${WORK}/pinned.pem"
+          openssl dgst -sha256 -sign "${WORK}/key.pem" -out "${WORK}/sums.sig" release-assets/SHA256SUMS.txt
+          rm -f "${WORK}/key.pem"
+          openssl dgst -sha256 -verify "${WORK}/pinned.pem" -signature "${WORK}/sums.sig" release-assets/SHA256SUMS.txt
+          base64 -w0 "${WORK}/sums.sig" > release-assets/SHA256SUMS.txt.sig
+          printf '\n' >> release-assets/SHA256SUMS.txt.sig
+          test -s release-assets/SHA256SUMS.txt.sig
+          cat release-assets/SHA256SUMS.txt.sig
+
       - name: Generate concise release notes
         run: python3 .github/scripts/release_notes.py .github/RELEASE_NOTES.md release-notes.md
 
@@ -539,6 +570,7 @@ jobs:
             ./release-assets/cinejoy-macos-arm64.dmg \
             ./release-assets/cinejoy-windows.exe \
             ./release-assets/SHA256SUMS.txt \
+            ./release-assets/SHA256SUMS.txt.sig \
             ./release-assets/altstore.json \
             "${SHOTS[@]}" \
             --title "CineJoy ${TAG_NAME}" \
@@ -581,7 +613,8 @@ jobs:
             ./release-assets/cinejoy-macos-arm64.zip \
             ./release-assets/cinejoy-macos-arm64.dmg \
             ./release-assets/cinejoy-windows.exe \
-            ./release-assets/SHA256SUMS.txt; do
+            ./release-assets/SHA256SUMS.txt \
+            ./release-assets/SHA256SUMS.txt.sig; do
             NAME="$(basename "${ASSET}")"
             curl -fsSL -X POST \
               -H "Authorization: token ${GITEA_TOKEN}" \

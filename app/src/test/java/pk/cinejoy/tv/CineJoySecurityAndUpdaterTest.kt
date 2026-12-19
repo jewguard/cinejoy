@@ -16,7 +16,11 @@ import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.nio.file.Files
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 
 class CineJoySecurityAndUpdaterTest {
 
@@ -723,8 +727,13 @@ class CineJoySecurityAndUpdaterTest {
                 .joinToString("") { b -> "%02x".format(b) }
             val mirrorApkUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-firestick.apk"
             val mirrorSumsUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"
-            val validMirrorJson = """{"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\n- Mirror APK","assets":[{"name":"cinejoy-firestick.apk","browser_download_url":"$mirrorApkUrl"},{"name":"SHA256SUMS.txt","browser_download_url":"$mirrorSumsUrl"}]}""".toByteArray()
+            val mirrorSigUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig"
+            val validMirrorJson = """{"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\n- Mirror APK","assets":[{"name":"cinejoy-firestick.apk","browser_download_url":"$mirrorApkUrl"},{"name":"SHA256SUMS.txt","browser_download_url":"$mirrorSumsUrl"},{"name":"SHA256SUMS.txt.sig","browser_download_url":"$mirrorSigUrl"}]}""".toByteArray()
+            val unsignedMirrorJson = """{"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"","assets":[{"name":"cinejoy-firestick.apk","browser_download_url":"$mirrorApkUrl"},{"name":"SHA256SUMS.txt","browser_download_url":"$mirrorSumsUrl"}]}""".toByteArray()
             val validSumsBytes = "$apkSha  cinejoy-firestick.apk\n".toByteArray()
+            val keys = testKeyPair()
+            val testPublicKey = Base64.getEncoder().encodeToString(keys.public.encoded)
+            val validSigBytes = signSums(validSumsBytes, keys.private)
 
             val triggerCodes = listOf(404, 410, 451, 403, -1, 503, 200)
             for (trigger in triggerCodes) {
@@ -738,6 +747,7 @@ class CineJoySecurityAndUpdaterTest {
                 val updater = GitHubUpdater(subCtx, "1.0.7", "cinejoy-firestick.apk")
                 updater.clockMsProvider = { 1_700_000_000_000L }
                 updater.apkSignatureVerifierOverride = { true }
+                updater.sumsPublicKey = testPublicKey
                 var ghMetaCalls = 0
                 var giteaEtagHeader: String? = "unexpected"
                 updater.httpFetchExecutor = { url, hdrs ->
@@ -755,6 +765,7 @@ class CineJoySecurityAndUpdaterTest {
                             HttpFetchResponse(200, mapOf("ETag" to "\"gitea-etag\""), validMirrorJson)
                         }
                         mirrorSumsUrl -> HttpFetchResponse(200, emptyMap(), validSumsBytes)
+                        mirrorSigUrl -> HttpFetchResponse(200, emptyMap(), validSigBytes)
                         mirrorApkUrl -> HttpFetchResponse(200, emptyMap(), apkBytes)
                         else -> null
                     }
@@ -785,21 +796,73 @@ class CineJoySecurityAndUpdaterTest {
                 override fun getPackageName(): String = "pk.cinejoy.tv"
                 override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
             }
-            val badShaUpdater = GitHubUpdater(badShaCtx, "1.0.7", "cinejoy-firestick.apk")
-            badShaUpdater.apkSignatureVerifierOverride = { true }
-            badShaUpdater.httpFetchExecutor = { url, _ ->
+            val badSums = ("0".repeat(64) + "  cinejoy-firestick.apk\n").toByteArray()
+            val otherKeys = testKeyPair()
+            val signedCases = listOf(
+                "bad-sha" to Triple(validMirrorJson, badSums, signSums(badSums, keys.private)),
+                "tampered" to Triple(validMirrorJson, badSums, validSigBytes),
+                "wrong-key" to Triple(validMirrorJson, validSumsBytes, signSums(validSumsBytes, otherKeys.private)),
+                "unsigned" to Triple(unsignedMirrorJson, validSumsBytes, validSigBytes),
+                "garbage-sig" to Triple(validMirrorJson, validSumsBytes, "bm90IGEgc2lnbmF0dXJl".toByteArray())
+            )
+            for ((name, case) in signedCases) {
+                val caseDir = File(tempRoot, "case-$name").apply { mkdirs() }
+                val caseCtx = object : ContextWrapper(null) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getFilesDir(): File = caseDir
+                    override fun getPackageName(): String = "pk.cinejoy.tv"
+                    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
+                }
+                val caseUpdater = GitHubUpdater(caseCtx, "1.0.7", "cinejoy-firestick.apk")
+                caseUpdater.apkSignatureVerifierOverride = { true }
+                caseUpdater.sumsPublicKey = testPublicKey
+                var apkFetched = false
+                caseUpdater.httpFetchExecutor = { url, _ ->
+                    when (url) {
+                        GitHubUpdater.LATEST_RELEASE_URL -> HttpFetchResponse(404)
+                        GitHubUpdater.LATEST_GITEA_RELEASE_URL -> HttpFetchResponse(200, emptyMap(), case.first)
+                        mirrorSumsUrl -> HttpFetchResponse(200, emptyMap(), case.second)
+                        mirrorSigUrl -> HttpFetchResponse(200, emptyMap(), case.third)
+                        mirrorApkUrl -> {
+                            apkFetched = true
+                            HttpFetchResponse(200, emptyMap(), apkBytes)
+                        }
+                        else -> null
+                    }
+                }
+                val caseResult = caseUpdater.checkForUpdateBlocking(manual = true)
+                assertEquals(name, UpdateCheckStatus.ERROR, caseResult.status)
+                assertNull(name, caseResult.staged)
+                if (name != "bad-sha") {
+                    assertFalse(name, apkFetched)
+                    assertEquals(name, "Update verification failed.", caseResult.message)
+                }
+                caseUpdater.shutdown()
+            }
+
+            val pinnedDir = File(tempRoot, "case-pinned-key").apply { mkdirs() }
+            val pinnedCtx = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = pinnedDir
+                override fun getPackageName(): String = "pk.cinejoy.tv"
+                override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
+            }
+            val pinnedUpdater = GitHubUpdater(pinnedCtx, "1.0.7", "cinejoy-firestick.apk")
+            assertEquals(StableSumsSignature.PUBLIC_KEY, pinnedUpdater.sumsPublicKey)
+            pinnedUpdater.apkSignatureVerifierOverride = { true }
+            pinnedUpdater.httpFetchExecutor = { url, _ ->
                 when (url) {
                     GitHubUpdater.LATEST_RELEASE_URL -> HttpFetchResponse(404)
                     GitHubUpdater.LATEST_GITEA_RELEASE_URL -> HttpFetchResponse(200, emptyMap(), validMirrorJson)
-                    mirrorSumsUrl -> HttpFetchResponse(200, emptyMap(), ("0".repeat(64) + "  cinejoy-firestick.apk\n").toByteArray())
+                    mirrorSumsUrl -> HttpFetchResponse(200, emptyMap(), validSumsBytes)
+                    mirrorSigUrl -> HttpFetchResponse(200, emptyMap(), validSigBytes)
                     mirrorApkUrl -> HttpFetchResponse(200, emptyMap(), apkBytes)
                     else -> null
                 }
             }
-            val badShaResult = badShaUpdater.checkForUpdateBlocking(manual = true)
-            assertEquals(UpdateCheckStatus.ERROR, badShaResult.status)
-            assertNull(badShaResult.staged)
-            badShaUpdater.shutdown()
+            val pinnedResult = pinnedUpdater.checkForUpdateBlocking(manual = true)
+            assertEquals(UpdateCheckStatus.ERROR, pinnedResult.status)
+            pinnedUpdater.shutdown()
 
             val downDir = File(tempRoot, "case-downgrade").apply { mkdirs() }
             val downCtx = object : ContextWrapper(null) {
@@ -827,6 +890,33 @@ class CineJoySecurityAndUpdaterTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    private fun testKeyPair() = KeyPairGenerator.getInstance("EC").apply {
+        initialize(ECGenParameterSpec("secp256r1"))
+    }.generateKeyPair()
+
+    private fun signSums(sums: ByteArray, key: java.security.PrivateKey): ByteArray {
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(key)
+        signer.update(sums)
+        return (Base64.getEncoder().encodeToString(signer.sign()) + "\n").toByteArray()
+    }
+
+    @Test
+    fun stableSumsSignatureVerifiesFixedVectors() {
+        val pub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q=="
+        val sig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i"
+        val names = listOf("cinejoy-firestick.apk", "cinejoy-android.apk", "cinejoy-ios.ipa", "cinejoy-macos-arm64.zip", "cinejoy-macos-arm64.dmg", "cinejoy-windows.exe")
+        val sums = names.mapIndexed { i, n -> "abcdef"[i].toString().repeat(64) + "  " + n + "\n" }.joinToString("")
+        assertTrue(StableSumsSignature.verify(sums, sig, pub))
+        assertTrue(StableSumsSignature.verify(sums, sig + "\n", pub))
+        assertFalse(StableSumsSignature.verify(sums.replace("aaaa", "aaab"), sig, pub))
+        assertFalse(StableSumsSignature.verify(sums, sig, StableSumsSignature.PUBLIC_KEY))
+        assertFalse(StableSumsSignature.verify(sums, "", pub))
+        assertFalse(StableSumsSignature.verify(sums, "!!!!", pub))
+        assertFalse(StableSumsSignature.verify(sums, sig, "MFkw"))
+        assertEquals("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw==", StableSumsSignature.PUBLIC_KEY)
     }
 
     @Test

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum IOSUpdateSource: String {
@@ -144,9 +145,11 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
     private var failed = false
     private var completed = false
     private let onComplete: (Int, Data?, String?) -> Void
+    private let isAllowedURL: (URL) -> Bool
 
-    init(maxBytes: Int, onComplete: @escaping (Int, Data?, String?) -> Void) {
+    init(maxBytes: Int, isAllowedURL: @escaping (URL) -> Bool = { GitHubUpdateNotifier.isAllowedAPIURL($0) }, onComplete: @escaping (Int, Data?, String?) -> Void) {
         self.maxBytes = maxBytes
+        self.isAllowedURL = isAllowedURL
         self.onComplete = onComplete
         super.init()
     }
@@ -170,7 +173,7 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        if let url = request.url, GitHubUpdateNotifier.isAllowedAPIURL(url) {
+        if let url = request.url, isAllowedURL(url) {
             completionHandler(request)
         } else {
             stateLock.lock()
@@ -188,7 +191,7 @@ private final class BoundedJSONFetchDelegate: NSObject, URLSessionDataDelegate {
     ) {
         guard let http = response as? HTTPURLResponse,
               let url = http.url,
-              GitHubUpdateNotifier.isAllowedAPIURL(url) else {
+              isAllowedURL(url) else {
             stateLock.lock()
             failed = true
             stateLock.unlock()
@@ -265,6 +268,21 @@ final class GitHubUpdateNotifier {
     static let giteaHost = "git.jewguard.dev"
     static let expectedAssetName = "cinejoy-ios.ipa"
     static let checksumsAssetName = "SHA256SUMS.txt"
+    static let checksumsSignatureAssetName = "SHA256SUMS.txt.sig"
+    static let sumsPublicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw=="
+
+    static func verifySumsSignature(sumsData: Data, signatureText: String, publicKeyBase64: String) -> Bool {
+        let trimmed = signatureText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 4096,
+              let keyData = Data(base64Encoded: publicKeyBase64),
+              let sigData = Data(base64Encoded: trimmed),
+              sigData.count >= 8, sigData.count <= 72, sigData.first == 0x30,
+              let key = try? P256.Signing.PublicKey(derRepresentation: keyData),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: sigData) else {
+            return false
+        }
+        return key.isValidSignature(signature, for: sumsData)
+    }
     static let maxMetadataBytes = 1024 * 1024
     static let initialCheckDelaySeconds: TimeInterval = 4.5
     static let periodicCheckIntervalSeconds: TimeInterval = 20.0 * 60.0
@@ -292,6 +310,7 @@ final class GitHubUpdateNotifier {
     private var pendingCompletions: [(Bool, (IOSUpdateCheckResult) -> Void)] = []
     private(set) var latestNotice: IOSUpdateNotice?
     private(set) var lastAvailableReleaseURL: URL?
+    var sumsPublicKeyOverride: String?
     private var _lastSource: IOSUpdateSource = .none
     private var _lastLatestVersion: String?
     private var _lastCheckedAtMs: Int64 = 0
@@ -667,6 +686,7 @@ final class GitHubUpdateNotifier {
 
     private func performMetadataRequest(
         _ request: URLRequest,
+        downloadSource: IOSUpdateSource? = nil,
         completion: @escaping (Int, Data?, String?) -> Void
     ) {
         if let customFetcher = metadataFetcher {
@@ -679,7 +699,13 @@ final class GitHubUpdateNotifier {
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 20
 
-        let delegate = BoundedJSONFetchDelegate(maxBytes: Self.maxMetadataBytes, onComplete: completion)
+        let allowURL: (URL) -> Bool
+        if let src = downloadSource {
+            allowURL = { GitHubUpdateNotifier.isAllowedDownloadURL($0, source: src) }
+        } else {
+            allowURL = { GitHubUpdateNotifier.isAllowedAPIURL($0) }
+        }
+        let delegate = BoundedJSONFetchDelegate(maxBytes: Self.maxMetadataBytes, isAllowedURL: allowURL, onComplete: completion)
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         let task = session.dataTask(with: request)
         lock.lock()
@@ -712,7 +738,99 @@ final class GitHubUpdateNotifier {
         task.resume()
     }
 
-    private func startMetadataCheck(source: IOSUpdateSource, sentEtag: String?, retryAttempt: Int) {
+    private func fetchSmallAsset(_ url: URL, source: IOSUpdateSource, completion: @escaping (Data?) -> Void) {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("CineJoy-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        performMetadataRequest(request, downloadSource: source) { statusCode, data, _ in
+            if statusCode == 200, let body = data, !body.isEmpty, body.count <= Self.maxMetadataBytes {
+                completion(body)
+            } else {
+                completion(nil)
+            }
+        }
+    }
+
+    private func verifySignedSums(
+        sumsURL: URL,
+        sigURL: URL,
+        source: IOSUpdateSource,
+        completion: @escaping (Bool?) -> Void
+    ) {
+        fetchSmallAsset(sumsURL, source: source) { [weak self] sumsData in
+            guard let self = self else { return }
+            guard let sums = sumsData else {
+                completion(nil)
+                return
+            }
+            self.fetchSmallAsset(sigURL, source: source) { [weak self] sigData in
+                guard let self = self else { return }
+                guard let sigBody = sigData, let sigText = String(data: sigBody, encoding: .utf8) else {
+                    completion(nil)
+                    return
+                }
+                let key = self.sumsPublicKeyOverride ?? Self.sumsPublicKeyBase64
+                guard Self.verifySumsSignature(sumsData: sums, signatureText: sigText, publicKeyBase64: key) else {
+                    completion(false)
+                    return
+                }
+                guard let sumsText = String(data: sums, encoding: .utf8),
+                      Self.sumsListsAsset(sumsText) else {
+                    completion(nil)
+                    return
+                }
+                completion(true)
+            }
+        }
+    }
+
+    static func sumsListsAsset(_ text: String) -> Bool {
+        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let parts = rawLine.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count == 2 else { continue }
+            let hash = parts[0]
+            var name = String(parts[1])
+            if name.hasPrefix("*") {
+                name.removeFirst()
+            }
+            if name == expectedAssetName && hash.count == 64 && hash.allSatisfy({ $0.isHexDigit }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func finishVerificationFailed(source: IOSUpdateSource) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        lock.lock()
+        let completions = pendingCompletions
+        activeCheckUsedEtag = false
+        isChecking = false
+        activeTask = nil
+        activeSession = nil
+        pendingCompletions = []
+        _lastSource = source
+        _lastCheckedAtMs = nowMs
+        let latest = _lastLatestVersion
+        lock.unlock()
+
+        let res = IOSUpdateCheckResult(
+            status: .error,
+            notice: nil,
+            message: "Update verification failed.",
+            source: source,
+            currentVersion: currentVersion,
+            latestVersion: latest,
+            lastCheckedAtMs: nowMs
+        )
+        DispatchQueue.main.async {
+            for (_, cb) in completions {
+                cb(res)
+            }
+        }
+    }
+
+    private func startMetadataCheck(source: IOSUpdateSource, sentEtag: String?, retryAttempt: Int, priorVerificationFailed: Bool = false) {
         let isGithub = (source == .github)
         var request = URLRequest(url: isGithub ? Self.latestReleaseAPIURL : Self.latestGiteaReleaseAPIURL)
         request.timeoutInterval = 12
@@ -761,6 +879,18 @@ final class GitHubUpdateNotifier {
                 return
             }
 
+            let moveOn: (Bool) -> Void = { failedHere in
+                if isGithub {
+                    self.startMetadataCheck(source: .gitea, sentEtag: nil, retryAttempt: 0, priorVerificationFailed: failedHere)
+                } else if failedHere {
+                    self.finishVerificationFailed(source: .gitea)
+                } else if priorVerificationFailed {
+                    self.finishVerificationFailed(source: .github)
+                } else {
+                    self.finishOffline()
+                }
+            }
+
             if isGithub && statusCode == 304 {
                 self.finishWithNotModified(responseEtag: responseEtag)
                 return
@@ -781,6 +911,8 @@ final class GitHubUpdateNotifier {
                         return
                     }
                     var assetsValid = false
+                    var sumsURL: URL?
+                    var sigURL: URL?
                     if let assets = json["assets"] as? [[String: Any]] {
                         var hasBinary = false
                         var hasSums = false
@@ -795,29 +927,40 @@ final class GitHubUpdateNotifier {
                                 hasBinary = true
                             } else if name == Self.checksumsAssetName {
                                 hasSums = true
+                                sumsURL = url
+                            } else if name == Self.checksumsSignatureAssetName {
+                                sigURL = url
                             }
                         }
                         assetsValid = hasBinary && hasSums
                     }
-                    if assetsValid {
-                        self.finishWithAvailableRelease(
-                            source: source,
-                            tag: tag,
-                            cleanVersion: cleanVer,
-                            json: json,
-                            responseEtag: isGithub ? responseEtag : nil
-                        )
+                    if assetsValid, let sums = sumsURL {
+                        guard let sig = sigURL else {
+                            moveOn(true)
+                            return
+                        }
+                        self.verifySignedSums(sumsURL: sums, sigURL: sig, source: source) { verdict in
+                            switch verdict {
+                            case .some(true):
+                                self.finishWithAvailableRelease(
+                                    source: source,
+                                    tag: tag,
+                                    cleanVersion: cleanVer,
+                                    json: json,
+                                    responseEtag: isGithub ? responseEtag : nil
+                                )
+                            case .some(false):
+                                moveOn(true)
+                            case .none:
+                                moveOn(false)
+                            }
+                        }
                         return
                     }
                 }
             }
 
-            if isGithub {
-                self.startMetadataCheck(source: .gitea, sentEtag: nil, retryAttempt: 0)
-                return
-            }
-
-            self.finishOffline()
+            moveOn(false)
         }
     }
 

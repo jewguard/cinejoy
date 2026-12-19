@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import WebKit
 
@@ -472,8 +473,44 @@ enum IOSTestRunner {
             return got!
         }
 
+        let iosSigningKey = P256.Signing.PrivateKey()
+        let iosOtherKey = P256.Signing.PrivateKey()
+        let iosTestPublicKey = iosSigningKey.publicKey.derRepresentation.base64EncodedString()
+        func iosSign(_ data: Data, _ key: P256.Signing.PrivateKey) -> Data {
+            let sig = try! key.signature(for: data)
+            return (sig.derRepresentation.base64EncodedString() + "\n").data(using: .utf8)!
+        }
+        let iosSums = "\(String(repeating: "c", count: 64))  cinejoy-ios.ipa\n\(String(repeating: "a", count: 64))  cinejoy-firestick.apk\n".data(using: .utf8)!
+        let iosSig = iosSign(iosSums, iosSigningKey)
+        let giteaSumsURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"
+        let giteaSigURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig"
+        let githubSumsURL = "https://github.com/jewguard/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"
+        let githubSigURL = "https://github.com/jewguard/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig"
+        func serveSigned(_ abs: String) -> Data? {
+            if abs == giteaSumsURL || abs == githubSumsURL { return iosSums }
+            if abs == giteaSigURL || abs == githubSigURL { return iosSig }
+            return nil
+        }
+
+        let vectorPub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q=="
+        let vectorSig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i"
+        let vectorNames = ["cinejoy-firestick.apk", "cinejoy-android.apk", "cinejoy-ios.ipa", "cinejoy-macos-arm64.zip", "cinejoy-macos-arm64.dmg", "cinejoy-windows.exe"]
+        let vectorLetters = Array("abcdef")
+        let vectorSums = vectorNames.enumerated().map { String(repeating: String(vectorLetters[$0.offset]), count: 64) + "  " + $0.element + "\n" }.joined()
+        let vectorData = vectorSums.data(using: .utf8)!
+        assertTrue(GitHubUpdateNotifier.verifySumsSignature(sumsData: vectorData, signatureText: vectorSig, publicKeyBase64: vectorPub), "iOS verifies fixed signature vector")
+        assertTrue(!GitHubUpdateNotifier.verifySumsSignature(sumsData: vectorSums.replacingOccurrences(of: "cccc", with: "cccd").data(using: .utf8)!, signatureText: vectorSig, publicKeyBase64: vectorPub), "iOS refuses tampered sums")
+        assertTrue(!GitHubUpdateNotifier.verifySumsSignature(sumsData: vectorData, signatureText: vectorSig, publicKeyBase64: GitHubUpdateNotifier.sumsPublicKeyBase64), "iOS refuses a signature from another key")
+        assertTrue(!GitHubUpdateNotifier.verifySumsSignature(sumsData: vectorData, signatureText: "", publicKeyBase64: vectorPub), "iOS refuses empty signature")
+        assertEqual(GitHubUpdateNotifier.sumsPublicKeyBase64, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw==", "iOS pins the owner key")
+        assertTrue(GitHubUpdateNotifier.sumsListsAsset(vectorSums), "iOS finds its build in the signed list")
+        assertTrue(!GitHubUpdateNotifier.sumsListsAsset("abc  cinejoy-ios.ipa\n"), "iOS refuses a short hash")
+
         let validIOSGiteaPayload = """
-        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\\n- Mirror iOS build","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"}]}
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\\n- Mirror iOS build","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"\(giteaSumsURL)"},{"name":"SHA256SUMS.txt.sig","browser_download_url":"\(giteaSigURL)"}]}
+        """.data(using: .utf8)!
+        let unsignedIOSGiteaPayload = """
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"\(giteaSumsURL)"}]}
         """.data(using: .utf8)!
 
         let iosFallbackCodes = [404, 410, 451, 403, 0, 503, 200]
@@ -501,9 +538,14 @@ enum IOSTestRunner {
                         completion(200, validIOSGiteaPayload, nil)
                         return
                     }
+                    if let body = serveSigned(abs) {
+                        completion(200, body, nil)
+                        return
+                    }
                     completion(0, nil, nil)
                 }
             )
+            mirrorNotifier.sumsPublicKeyOverride = iosTestPublicKey
             mirrorNotifier.saveEtag("\"gh-saved-etag\"")
             let res = runIOSCheck(mirrorNotifier, manual: false)
             assertEqual(res.status, .available, "iOS fallback case \(ghCode) succeeds on Gitea")
@@ -548,6 +590,41 @@ enum IOSTestRunner {
         assertEqual(iosMissingRes.status, .offline, "iOS Gitea release missing assets fails closed to offline")
         iosMissingAssetsNotifier.cancel()
 
+        let iosBadSums = "\(String(repeating: "d", count: 64))  cinejoy-ios.ipa\n".data(using: .utf8)!
+        let iosSignedCases: [(String, Data, Data, Data, String?)] = [
+            ("tampered", validIOSGiteaPayload, iosBadSums, iosSig, iosTestPublicKey),
+            ("wrong-key", validIOSGiteaPayload, iosSums, iosSign(iosSums, iosOtherKey), iosTestPublicKey),
+            ("unsigned", unsignedIOSGiteaPayload, iosSums, iosSig, iosTestPublicKey),
+            ("garbage-sig", validIOSGiteaPayload, iosSums, Data("bm90IGEgc2lnbmF0dXJl".utf8), iosTestPublicKey),
+            ("pinned-key", validIOSGiteaPayload, iosSums, iosSig, nil)
+        ]
+        for (name, payload, sums, sig, key) in iosSignedCases {
+            let caseNotifier = GitHubUpdateNotifier(
+                currentVersion: "1.0.7",
+                defaults: iosOfflineDefs,
+                metadataFetcher: { req, completion in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                        completion(404, nil, nil)
+                    } else if abs == GitHubUpdateNotifier.latestGiteaReleaseAPIURL.absoluteString {
+                        completion(200, payload, nil)
+                    } else if abs == giteaSumsURL {
+                        completion(200, sums, nil)
+                    } else if abs == giteaSigURL {
+                        completion(200, sig, nil)
+                    } else {
+                        completion(0, nil, nil)
+                    }
+                }
+            )
+            caseNotifier.sumsPublicKeyOverride = key
+            let caseRes = runIOSCheck(caseNotifier, manual: true)
+            assertEqual(caseRes.status, .error, "iOS \(name) shows no update")
+            assertTrue(caseRes.notice == nil, "iOS \(name) gives no notice")
+            assertEqual(caseRes.message, "Update verification failed.", "iOS \(name) says verification failed")
+            caseNotifier.cancel()
+        }
+
         let iosDowngradeNotifier = GitHubUpdateNotifier(
             currentVersion: "1.0.7",
             defaults: iosOfflineDefs,
@@ -570,7 +647,7 @@ enum IOSTestRunner {
         let iosDismissName = "pk.cinejoy.ios.dismiss.\(UUID().uuidString)"
         let iosDismissDefs = UserDefaults(suiteName: iosDismissName)!
         let validIOSGithubPayload = """
-        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"Fixed\\n- Faster loading","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://github.com/jewguard/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/jewguard/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"}]}
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"Fixed\\n- Faster loading","assets":[{"name":"cinejoy-ios.ipa","browser_download_url":"https://github.com/jewguard/cinejoy/releases/download/v1.0.8/cinejoy-ios.ipa"},{"name":"SHA256SUMS.txt","browser_download_url":"\(githubSumsURL)"},{"name":"SHA256SUMS.txt.sig","browser_download_url":"\(githubSigURL)"}]}
         """.data(using: .utf8)!
         var dismissCalls = 0
         let iosDismissNotifier = GitHubUpdateNotifier(
@@ -578,6 +655,10 @@ enum IOSTestRunner {
             defaults: iosDismissDefs,
             metadataFetcher: { req, completion in
                 let abs = req.url?.absoluteString ?? ""
+                if let body = serveSigned(abs) {
+                    completion(200, body, nil)
+                    return
+                }
                 guard abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString else {
                     completion(404, nil, nil)
                     return
@@ -590,6 +671,7 @@ enum IOSTestRunner {
                 }
             }
         )
+        iosDismissNotifier.sumsPublicKeyOverride = iosTestPublicKey
         let firstDismissRes = runIOSCheck(iosDismissNotifier, manual: false)
         assertEqual(firstDismissRes.status, .available, "iOS update shows before it is dismissed")
         assertEqual(firstDismissRes.notice?.fixed ?? [], ["Faster loading"], "iOS plain release notes reach the banner")

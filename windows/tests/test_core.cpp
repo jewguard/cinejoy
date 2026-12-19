@@ -552,6 +552,93 @@ int main() {
     }
 
     {
+        const std::string vectorPub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q==";
+        const std::string vectorSig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i";
+        const char* vectorNames[] = {"cinejoy-firestick.apk", "cinejoy-android.apk", "cinejoy-ios.ipa", "cinejoy-macos-arm64.zip", "cinejoy-macos-arm64.dmg", "cinejoy-windows.exe"};
+        std::string vectorSums;
+        for (int i = 0; i < 6; ++i) {
+            vectorSums += std::string(64, static_cast<char>('a' + i)) + "  " + vectorNames[i] + "\n";
+        }
+        std::string tamperedSums = vectorSums;
+        tamperedSums[0] = 'b';
+        namespace wu = cinejoy::win_updater;
+        expect(std::string(kSumsPublicKeyBase64) == "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw==", "Windows pins the owner key");
+        expect(wu::verifySumsSignature(vectorSums, vectorSig, vectorPub), "Windows verifies fixed signature vector");
+        expect(wu::verifySumsSignature(vectorSums, vectorSig + "\n", vectorPub), "Windows allows trailing newline on signature");
+        expect(!wu::verifySumsSignature(tamperedSums, vectorSig, vectorPub), "Windows refuses tampered sums");
+        expect(!wu::verifySumsSignature(vectorSums, vectorSig), "Windows refuses a signature from another key");
+        expect(!wu::verifySumsSignature(vectorSums, "", vectorPub), "Windows refuses empty signature");
+        expect(!wu::verifySumsSignature(vectorSums, "!!!!", vectorPub), "Windows refuses garbage signature");
+        expect(!wu::verifySumsSignature(vectorSums, vectorSig, "MFkw"), "Windows refuses a broken key");
+        auto decoded = decodeBase64Strict("aGk=");
+        expect(decoded && decoded->size() == 2 && (*decoded)[0] == 'h' && (*decoded)[1] == 'i', "Windows base64 decodes");
+        expect(!decodeBase64Strict("a=Gk"), "Windows base64 refuses padding in the middle");
+        expect(!decodeBase64Strict("aGk"), "Windows base64 refuses bad length");
+        auto rawSig = derEcdsaSignatureToRaw(*decodeBase64Strict(vectorSig));
+        expect(rawSig.has_value() && (*rawSig)[0] == 0xfa, "Windows converts DER signature to raw");
+        expect(!derEcdsaSignatureToRaw(std::vector<uint8_t>{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01}), "Windows refuses short DER signature");
+        expect(parseP256PublicKeyPoint(*decodeBase64Strict(vectorPub)).has_value(), "Windows parses P-256 key");
+
+        const std::string sumsUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt";
+        const std::string sigUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig";
+        const std::string signedRelease = R"JSON({"tag_name": "v1.0.8", "draft": false, "prerelease": false, "body": "", "assets": [
+            {"name": "cinejoy-windows.exe", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"},
+            {"name": "SHA256SUMS.txt.sig", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig"}
+        ]})JSON";
+        struct SignedCase {
+            const char* name;
+            const std::string* release;
+            std::string sums;
+            std::string sig;
+            std::string key;
+            bool ok;
+        };
+        const SignedCase cases[] = {
+            {"signed", &signedRelease, vectorSums, vectorSig, vectorPub, true},
+            {"unsigned", &giteaReleaseOk, vectorSums, vectorSig, vectorPub, false},
+            {"tampered", &signedRelease, tamperedSums, vectorSig, vectorPub, false},
+            {"wrong-key", &signedRelease, vectorSums, vectorSig, std::string(kSumsPublicKeyBase64), false},
+            {"garbage-sig", &signedRelease, vectorSums, "bm90IGEgc2lnbmF0dXJl", vectorPub, false}
+        };
+        for (const auto& c : cases) {
+            auto out = resolveReleaseWithMirrorFallback(
+                "1.0.7",
+                "cinejoy-windows.exe",
+                "SHA256SUMS.txt",
+                "",
+                true,
+                [&](std::string_view, std::string_view, UpdateSource src) -> MockHttpResponse {
+                    if (src == UpdateSource::Github) {
+                        return MockHttpResponse{true, 404u, false, "", ""};
+                    }
+                    return MockHttpResponse{true, 200u, false, "", *c.release};
+                },
+                [&](std::string_view url, UpdateSource) -> std::optional<std::string> {
+                    if (url == sumsUrl) {
+                        return c.sums;
+                    }
+                    if (url == sigUrl) {
+                        return c.sig;
+                    }
+                    return std::nullopt;
+                },
+                [&](std::string_view sums, std::string_view sig) -> bool {
+                    return wu::verifySumsSignature(sums, sig, c.key);
+                }
+            );
+            if (c.ok) {
+                expect(out.status == UpdateCheckStatus::Available, c.name);
+                expect(out.expectedSha256 == std::string(64, 'f'), "Windows reads its hash from the signed list");
+            } else {
+                expect(out.status == UpdateCheckStatus::Error, c.name);
+                expect(out.message == "Update verification failed.", c.name);
+                expect(out.expectedSha256.empty(), c.name);
+            }
+        }
+    }
+
+    {
         std::string giteaDowngrade = R"JSON({"tag_name": "v1.0.5", "draft": false, "prerelease": false, "body": "", "assets": []})JSON";
         auto downgradeOut = resolveReleaseWithMirrorFallback(
             "1.0.7",

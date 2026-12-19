@@ -14,6 +14,10 @@ mirror.
 | Latest release | :white_check_mark: |
 | Older releases | :x:               |
 
+Each release ships a signed `SHA256SUMS.txt`. The apps check its signature
+against a pinned key before they trust any update, and refuse a missing,
+changed or wrongly signed list. See `.github/RELEASE_SIGNING.md`.
+
 If you are reporting an issue found in an older release, please update
 first and confirm whether it still happens on the latest version.
 

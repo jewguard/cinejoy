@@ -1,6 +1,7 @@
 #pragma once
 
 #include "adblock.hpp"
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -1063,7 +1064,132 @@ inline std::optional<bool> extractJsonBoolField(std::string_view json, std::stri
 struct ReleaseAssets {
     std::string binaryUrl;
     std::string checksumsUrl;
+    std::string signatureUrl;
 };
+
+inline constexpr const char* kSumsSignatureAssetName = "SHA256SUMS.txt.sig";
+inline constexpr const char* kSumsPublicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw==";
+
+inline std::optional<std::vector<uint8_t>> decodeBase64Strict(std::string_view input) {
+    std::string_view text = input;
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' || text.back() == '\t')) {
+        text.remove_suffix(1);
+    }
+    while (!text.empty() && (text.front() == '\n' || text.front() == '\r' || text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
+    }
+    if (text.empty() || text.size() % 4 != 0 || text.size() > 4096) {
+        return std::nullopt;
+    }
+    size_t pad = 0;
+    if (text.back() == '=') {
+        pad = 1;
+        if (text[text.size() - 2] == '=') {
+            pad = 2;
+        }
+    }
+    auto value = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::vector<uint8_t> out;
+    out.reserve(text.size() / 4 * 3);
+    for (size_t i = 0; i < text.size(); i += 4) {
+        uint32_t chunk = 0;
+        for (size_t j = 0; j < 4; ++j) {
+            const size_t pos = i + j;
+            const char c = text[pos];
+            int v = 0;
+            if (c == '=') {
+                if (pos < text.size() - pad) {
+                    return std::nullopt;
+                }
+            } else {
+                v = value(c);
+                if (v < 0) {
+                    return std::nullopt;
+                }
+            }
+            chunk = (chunk << 6) | static_cast<uint32_t>(v);
+        }
+        const bool last = (i + 4 == text.size());
+        out.push_back(static_cast<uint8_t>((chunk >> 16) & 0xFFu));
+        if (!last || pad < 2) {
+            out.push_back(static_cast<uint8_t>((chunk >> 8) & 0xFFu));
+        }
+        if (!last || pad < 1) {
+            out.push_back(static_cast<uint8_t>(chunk & 0xFFu));
+        }
+    }
+    return out;
+}
+
+inline std::optional<std::array<uint8_t, 64>> parseP256PublicKeyPoint(const std::vector<uint8_t>& der) {
+    static const uint8_t prefix[] = {
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04
+    };
+    if (der.size() != sizeof(prefix) + 64) {
+        return std::nullopt;
+    }
+    for (size_t i = 0; i < sizeof(prefix); ++i) {
+        if (der[i] != prefix[i]) {
+            return std::nullopt;
+        }
+    }
+    std::array<uint8_t, 64> point{};
+    for (size_t i = 0; i < 64; ++i) {
+        point[i] = der[sizeof(prefix) + i];
+    }
+    return point;
+}
+
+inline std::optional<std::array<uint8_t, 64>> derEcdsaSignatureToRaw(const std::vector<uint8_t>& der) {
+    if (der.size() < 8 || der.size() > 72 || der[0] != 0x30 || der[1] >= 0x80 ||
+        static_cast<size_t>(der[1]) + 2 != der.size()) {
+        return std::nullopt;
+    }
+    std::array<uint8_t, 64> raw{};
+    size_t pos = 2;
+    for (size_t part = 0; part < 2; ++part) {
+        if (pos + 2 > der.size() || der[pos] != 0x02) {
+            return std::nullopt;
+        }
+        const size_t len = der[pos + 1];
+        pos += 2;
+        if (len == 0 || len > 33 || pos + len > der.size()) {
+            return std::nullopt;
+        }
+        const uint8_t* start = der.data() + pos;
+        size_t useLen = len;
+        if (start[0] & 0x80u) {
+            return std::nullopt;
+        }
+        if (start[0] == 0x00) {
+            if (len == 1 || !(start[1] & 0x80u)) {
+                return std::nullopt;
+            }
+            ++start;
+            --useLen;
+        }
+        if (useLen > 32) {
+            return std::nullopt;
+        }
+        const size_t offset = part * 32 + (32 - useLen);
+        for (size_t i = 0; i < useLen; ++i) {
+            raw[offset + i] = start[i];
+        }
+        pos += len;
+    }
+    if (pos != der.size()) {
+        return std::nullopt;
+    }
+    return raw;
+}
 
 struct ParsedReleaseMetadata {
     bool isDraft = true;
@@ -1115,6 +1241,8 @@ inline ReleaseAssets extractReleaseAssetUrlsFromRoot(
             result.binaryUrl = *urlVal;
         } else if (*nameVal == checksumsAssetName && result.checksumsUrl.empty()) {
             result.checksumsUrl = *urlVal;
+        } else if (*nameVal == kSumsSignatureAssetName && result.signatureUrl.empty()) {
+            result.signatureUrl = *urlVal;
         }
     }
     return result;
@@ -1192,8 +1320,11 @@ inline ReleaseResolutionOutcome resolveReleaseWithMirrorFallback(
     std::string_view activeGithubEtag,
     bool manual,
     const std::function<MockHttpResponse(std::string_view url, std::string_view etag, UpdateSource source)>& fetchMetadata,
-    const std::function<std::optional<std::string>(std::string_view url, UpdateSource source)>& fetchText = {}
+    const std::function<std::optional<std::string>(std::string_view url, UpdateSource source)>& fetchText = {},
+    const std::function<bool(std::string_view sums, std::string_view signature)>& verifySignature = {}
 ) {
+    bool verificationFailed = false;
+    UpdateSource failedSource = UpdateSource::Offline;
     auto trySource = [&](UpdateSource src) -> std::optional<ReleaseResolutionOutcome> {
         const bool isGithub = (src == UpdateSource::Github);
         const std::string_view apiUrl = isGithub ? kGithubLatestReleaseApiUrl : kGiteaLatestReleaseApiUrl;
@@ -1244,6 +1375,22 @@ inline ReleaseResolutionOutcome resolveReleaseWithMirrorFallback(
             if (!sumsOpt) {
                 return std::nullopt;
             }
+            if (verifySignature) {
+                if (meta->assets.signatureUrl.empty()) {
+                    verificationFailed = true;
+                    failedSource = src;
+                    return std::nullopt;
+                }
+                auto sigOpt = fetchText(meta->assets.signatureUrl, src);
+                if (!sigOpt) {
+                    return std::nullopt;
+                }
+                if (!verifySignature(*sumsOpt, *sigOpt)) {
+                    verificationFailed = true;
+                    failedSource = src;
+                    return std::nullopt;
+                }
+            }
             auto sumsMap = parseSha256Sums(*sumsOpt);
             auto it = sumsMap.find(std::string(binaryAssetName));
             if (it == sumsMap.end()) {
@@ -1269,6 +1416,13 @@ inline ReleaseResolutionOutcome resolveReleaseWithMirrorFallback(
     }
     if (auto giteaRes = trySource(UpdateSource::Gitea)) {
         return *giteaRes;
+    }
+    if (verificationFailed) {
+        ReleaseResolutionOutcome failedOut;
+        failedOut.status = UpdateCheckStatus::Error;
+        failedOut.source = failedSource;
+        failedOut.message = "Update verification failed.";
+        return failedOut;
     }
     ReleaseResolutionOutcome offlineOut;
     offlineOut.status = UpdateCheckStatus::Offline;

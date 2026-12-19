@@ -5,9 +5,11 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shlobj.h>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -297,6 +299,78 @@ inline bool validateApplyUpdatePaths(
         *outCanonicalTarget = canonicalTarget;
     }
     return true;
+}
+
+inline bool sha256Bytes(std::string_view data, std::array<BYTE, 32>& out) {
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    if (data.size() > 16u * 1024u * 1024u ||
+        BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
+        return false;
+    }
+    DWORD hashObjSize = 0;
+    DWORD cbData = 0;
+    if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PBYTE>(&hashObjSize), sizeof(DWORD), &cbData, 0) != 0) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return false;
+    }
+    std::vector<BYTE> hashObj(hashObjSize);
+    bool ok = BCryptCreateHash(hAlg, &hHash, hashObj.data(), hashObjSize, nullptr, 0, 0) == 0;
+    if (ok) {
+        std::vector<BYTE> copy(data.size());
+        if (!data.empty()) {
+            std::memcpy(copy.data(), data.data(), data.size());
+        }
+        ok = BCryptHashData(hHash, copy.empty() ? nullptr : copy.data(), static_cast<ULONG>(copy.size()), 0) == 0 &&
+            BCryptFinishHash(hHash, out.data(), static_cast<ULONG>(out.size()), 0) == 0;
+        BCryptDestroyHash(hHash);
+    }
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    return ok;
+}
+
+inline bool verifySumsSignature(
+    std::string_view sumsText,
+    std::string_view signatureText,
+    std::string_view publicKeyBase64 = updater::kSumsPublicKeyBase64
+) {
+    if (sumsText.empty()) {
+        return false;
+    }
+    auto keyDer = updater::decodeBase64Strict(publicKeyBase64);
+    auto sigDer = updater::decodeBase64Strict(signatureText);
+    if (!keyDer || !sigDer) {
+        return false;
+    }
+    auto point = updater::parseP256PublicKeyPoint(*keyDer);
+    auto rawSig = updater::derEcdsaSignatureToRaw(*sigDer);
+    if (!point || !rawSig) {
+        return false;
+    }
+    std::array<BYTE, 32> digest{};
+    if (!sha256Bytes(sumsText, digest)) {
+        return false;
+    }
+    std::vector<BYTE> blob(sizeof(BCRYPT_ECCKEY_BLOB) + 64);
+    BCRYPT_ECCKEY_BLOB header{};
+    header.dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+    header.cbKey = 32;
+    std::memcpy(blob.data(), &header, sizeof(header));
+    std::memcpy(blob.data() + sizeof(header), point->data(), 64);
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) != 0) {
+        return false;
+    }
+    BCRYPT_KEY_HANDLE hKey = nullptr;
+    bool ok = false;
+    if (BCryptImportKeyPair(hAlg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &hKey, blob.data(), static_cast<ULONG>(blob.size()), 0) == 0) {
+        std::array<BYTE, 64> sigBytes{};
+        std::memcpy(sigBytes.data(), rawSig->data(), 64);
+        ok = BCryptVerifySignature(hKey, nullptr, digest.data(), static_cast<ULONG>(digest.size()), sigBytes.data(), static_cast<ULONG>(sigBytes.size()), 0) == 0;
+        BCryptDestroyKey(hKey);
+    }
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    return ok;
 }
 
 inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexOut) {
@@ -912,7 +986,8 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
     const std::string& alreadyStagedVersion,
     UpdateCancelContext* cancelCtx,
     bool manual,
-    const std::function<void(const std::string&)>& onDownloading
+    const std::function<void(const std::string&)>& onDownloading,
+    bool* verificationFailed = nullptr
 ) {
     const bool isGithub = (source == updater::UpdateSource::Github);
     const std::wstring ua = utf8ToWide("CineJoy-Windows/" + currentVersion);
@@ -1096,6 +1171,37 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         return std::nullopt;
     }
 
+    if (assets.signatureUrl.empty()) {
+        if (verificationFailed) {
+            *verificationFailed = true;
+        }
+        return std::nullopt;
+    }
+    std::string sigBody;
+    if (!winHttpFetchWithValidatedRedirects(
+            assets.signatureUrl,
+            false,
+            64 * 1024,
+            ua,
+            L"text/plain",
+            L"",
+            cancelCtx,
+            &sigBody,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            source)) {
+        return std::nullopt;
+    }
+    if (!verifySumsSignature(sumsBody, sigBody)) {
+        if (verificationFailed) {
+            *verificationFailed = true;
+        }
+        return std::nullopt;
+    }
+
     auto sumsMap = updater::parseSha256Sums(sumsBody);
     auto it = sumsMap.find("cinejoy-windows.exe");
     if (it == sumsMap.end()) {
@@ -1242,13 +1348,16 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
     bool manual = false,
     const std::function<void(const std::string&)>& onDownloading = {}
 ) {
+    bool primaryFailed = false;
+    bool mirrorFailed = false;
     if (auto primary = tryCheckAndStageFromSource(
             updater::UpdateSource::Github,
             currentVersion,
             alreadyStagedVersion,
             cancelCtx,
             manual,
-            onDownloading)) {
+            onDownloading,
+            &primaryFailed)) {
         return *primary;
     }
     if (auto mirror = tryCheckAndStageFromSource(
@@ -1257,8 +1366,19 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
             alreadyStagedVersion,
             cancelCtx,
             manual,
-            onDownloading)) {
+            onDownloading,
+            &mirrorFailed)) {
         return *mirror;
+    }
+    if (primaryFailed || mirrorFailed) {
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::Error,
+            std::nullopt,
+            "Update verification failed.",
+            mirrorFailed ? updater::UpdateSource::Gitea : updater::UpdateSource::Github,
+            alreadyStagedVersion,
+            currentEpochMs()
+        };
     }
     return UpdateCheckOutcome{
         updater::UpdateCheckStatus::Offline,

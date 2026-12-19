@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import WebKit
 
@@ -465,10 +466,36 @@ enum MacTestRunner {
 
         let mirrorAssetURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-macos-arm64.zip"
         let mirrorSumsURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"
+        let mirrorSigURL = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig"
         let validGiteaPayload = """
-        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\\n- Mirror update","assets":[{"name":"cinejoy-macos-arm64.zip","browser_download_url":"\(mirrorAssetURL)"},{"name":"SHA256SUMS.txt","browser_download_url":"\(mirrorSumsURL)"}]}
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"### Fixed\\n- Mirror update","assets":[{"name":"cinejoy-macos-arm64.zip","browser_download_url":"\(mirrorAssetURL)"},{"name":"SHA256SUMS.txt","browser_download_url":"\(mirrorSumsURL)"},{"name":"SHA256SUMS.txt.sig","browser_download_url":"\(mirrorSigURL)"}]}
+        """.data(using: .utf8)!
+        let unsignedGiteaPayload = """
+        {"tag_name":"v1.0.8","draft":false,"prerelease":false,"body":"","assets":[{"name":"cinejoy-macos-arm64.zip","browser_download_url":"\(mirrorAssetURL)"},{"name":"SHA256SUMS.txt","browser_download_url":"\(mirrorSumsURL)"}]}
         """.data(using: .utf8)!
         let validSumsData = "\(archiveSha)  cinejoy-macos-arm64.zip\n".data(using: .utf8)!
+        let testSigningKey = P256.Signing.PrivateKey()
+        let otherSigningKey = P256.Signing.PrivateKey()
+        let testPublicKey = testSigningKey.publicKey.derRepresentation.base64EncodedString()
+        func signSums(_ data: Data, _ key: P256.Signing.PrivateKey) -> Data {
+            let sig = try! key.signature(for: data)
+            return (sig.derRepresentation.base64EncodedString() + "\n").data(using: .utf8)!
+        }
+        let validSigData = signSums(validSumsData, testSigningKey)
+
+        let vectorPub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q=="
+        let vectorSig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i"
+        let vectorNames = ["cinejoy-firestick.apk", "cinejoy-android.apk", "cinejoy-ios.ipa", "cinejoy-macos-arm64.zip", "cinejoy-macos-arm64.dmg", "cinejoy-windows.exe"]
+        let vectorLetters = Array("abcdef")
+        let vectorSums = vectorNames.enumerated().map { String(repeating: String(vectorLetters[$0.offset]), count: 64) + "  " + $0.element + "\n" }.joined()
+        let vectorData = vectorSums.data(using: .utf8)!
+        assertTrue(GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: vectorSig, publicKeyBase64: vectorPub), "macOS verifies fixed signature vector")
+        assertTrue(GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: vectorSig + "\n", publicKeyBase64: vectorPub), "macOS allows trailing newline on signature")
+        assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorSums.replacingOccurrences(of: "aaaa", with: "aaab").data(using: .utf8)!, signatureText: vectorSig, publicKeyBase64: vectorPub), "macOS refuses tampered sums")
+        assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: vectorSig, publicKeyBase64: GitHubUpdater.sumsPublicKeyBase64), "macOS refuses a signature from another key")
+        assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: "", publicKeyBase64: vectorPub), "macOS refuses empty signature")
+        assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: "!!!!", publicKeyBase64: vectorPub), "macOS refuses garbage signature")
+        assertEqual(GitHubUpdater.sumsPublicKeyBase64, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw==", "macOS pins the owner key")
 
         let fallbackStatuses = [404, 410, 451, 403, 0, 502]
         for (idx, ghCode) in fallbackStatuses.enumerated() {
@@ -493,12 +520,16 @@ enum MacTestRunner {
                     if abs == mirrorSumsURL {
                         return MacFetchResult(statusCode: 200, data: validSumsData)
                     }
+                    if abs == mirrorSigURL {
+                        return MacFetchResult(statusCode: 200, data: validSigData)
+                    }
                     if abs == mirrorAssetURL {
                         return MacFetchResult(statusCode: 200, data: archiveData)
                     }
                     return nil
                 }
             )
+            ghUpdater.sumsPublicKeyOverride = testPublicKey
             let res = runMacCheck(ghUpdater, manual: false)
             assertEqual(res.status, .available, "macOS fallback case \(ghCode) reaches Gitea available")
             assertEqual(res.source, .gitea, "macOS fallback reports gitea source")
@@ -525,12 +556,16 @@ enum MacTestRunner {
                 if abs == mirrorSumsURL {
                     return MacFetchResult(statusCode: 200, data: validSumsData)
                 }
+                if abs == mirrorSigURL {
+                    return MacFetchResult(statusCode: 200, data: validSigData)
+                }
                 if abs == mirrorAssetURL {
                     return MacFetchResult(statusCode: 200, data: archiveData)
                 }
                 return nil
             }
         )
+        emptyJsonUpdater.sumsPublicKeyOverride = testPublicKey
         let emptyRes = runMacCheck(emptyJsonUpdater)
         assertEqual(emptyRes.status, .available, "macOS empty GitHub JSON falls back to Gitea")
         emptyJsonUpdater.shutdown()
@@ -546,31 +581,52 @@ enum MacTestRunner {
         assertEqual(offlineRes.source, .offline, "macOS offline source preserved")
         offlineUpdater.shutdown()
 
-        let badSumsUpdater = GitHubUpdater(
-            currentVersion: "1.0.7",
-            updatesRootOverride: updatesRoot.appendingPathComponent("case-bad-sha", isDirectory: true),
-            targetBundleOverride: targetApp,
-            mockTransport: { req in
-                let abs = req.url?.absoluteString ?? ""
-                if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
-                    return MacFetchResult(statusCode: 404)
+        let badSums = "\(String(repeating: "0", count: 64))  cinejoy-macos-arm64.zip\n".data(using: .utf8)!
+        let signedCases: [(String, Data, Data, Data, String?)] = [
+            ("bad-sha", validGiteaPayload, badSums, signSums(badSums, testSigningKey), testPublicKey),
+            ("tampered", validGiteaPayload, badSums, validSigData, testPublicKey),
+            ("wrong-key", validGiteaPayload, validSumsData, signSums(validSumsData, otherSigningKey), testPublicKey),
+            ("unsigned", unsignedGiteaPayload, validSumsData, validSigData, testPublicKey),
+            ("garbage-sig", validGiteaPayload, validSumsData, "bm90IGEgc2lnbmF0dXJl".data(using: .utf8)!, testPublicKey),
+            ("pinned-key", validGiteaPayload, validSumsData, validSigData, nil)
+        ]
+        for (name, payload, sums, sig, key) in signedCases {
+            var archiveFetched = false
+            let caseUpdater = GitHubUpdater(
+                currentVersion: "1.0.7",
+                updatesRootOverride: updatesRoot.appendingPathComponent("case-\(name)", isDirectory: true),
+                targetBundleOverride: targetApp,
+                mockTransport: { req in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 404)
+                    }
+                    if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 200, data: payload)
+                    }
+                    if abs == mirrorSumsURL {
+                        return MacFetchResult(statusCode: 200, data: sums)
+                    }
+                    if abs == mirrorSigURL {
+                        return MacFetchResult(statusCode: 200, data: sig)
+                    }
+                    if abs == mirrorAssetURL {
+                        archiveFetched = true
+                        return MacFetchResult(statusCode: 200, data: archiveData)
+                    }
+                    return nil
                 }
-                if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
-                    return MacFetchResult(statusCode: 200, data: validGiteaPayload)
-                }
-                if abs == mirrorSumsURL {
-                    return MacFetchResult(statusCode: 200, data: "\(String(repeating: "0", count: 64))  cinejoy-macos-arm64.zip\n".data(using: .utf8)!)
-                }
-                if abs == mirrorAssetURL {
-                    return MacFetchResult(statusCode: 200, data: archiveData)
-                }
-                return nil
+            )
+            caseUpdater.sumsPublicKeyOverride = key
+            let caseRes = runMacCheck(caseUpdater)
+            assertEqual(caseRes.status, .error, "macOS \(name) fails closed")
+            assertTrue(caseRes.staged == nil, "macOS \(name) stages nothing")
+            if name != "bad-sha" {
+                assertTrue(!archiveFetched, "macOS \(name) never downloads the update")
+                assertEqual(caseRes.message ?? "", "Update verification failed.", "macOS \(name) says verification failed")
             }
-        )
-        let badShaRes = runMacCheck(badSumsUpdater)
-        assertEqual(badShaRes.status, .error, "macOS Gitea checksum mismatch fails closed")
-        assertTrue(badShaRes.staged == nil, "macOS Gitea checksum mismatch stages nothing")
-        badSumsUpdater.shutdown()
+            caseUpdater.shutdown()
+        }
 
         let downgradePayload = """
         {"tag_name":"v1.0.2","draft":false,"prerelease":false,"body":"","assets":[]}
