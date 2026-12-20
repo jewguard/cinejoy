@@ -69,6 +69,15 @@ class StableSumsKeyTests(unittest.TestCase):
         self.assertLess(job.index("Sign SHA256SUMS.txt"), job.index("Sync Gitea Mirror Release"))
         self.assertNotIn("set -x", sign_step())
 
+    def test_gitea_release_waits_for_mirror_commit(self):
+        text = read(".github/workflows/build-and-release.yml")
+        step = text[text.index("      - name: Sync Gitea Mirror Release"):]
+        self.assertIn("/mirror-sync", step)
+        self.assertIn('/git/commits/${GITHUB_SHA}', step)
+        self.assertIn('"target_commitish": os.environ["GITHUB_SHA"]', step)
+        self.assertLess(step.index("/git/commits/"), step.index("-X DELETE"))
+        self.assertLess(step.index("TAG_SHA"), step.index("-X DELETE"))
+
 
 @unittest.skipUnless(have_openssl(), "openssl not installed")
 class StableSumsSignStepTests(unittest.TestCase):
