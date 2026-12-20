@@ -581,14 +581,13 @@ jobs:
       - name: Sync Gitea Mirror Release
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "${GITEA_TOKEN:-}" ]; then
             exit 0
           fi
-          TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
           REPO_API="https://git.jewguard.dev/api/v1/repos/admin/cinejoy"
-          API_BASE="${REPO_API}/releases"
           curl -sS -o /dev/null -X POST -H "Authorization: token ${GITEA_TOKEN}" "${REPO_API}/mirror-sync" || true
           FOUND=""
           for _ in $(seq 1 40); do
@@ -602,45 +601,4 @@ jobs:
             echo "::error::Gitea mirror does not have ${GITHUB_SHA}"
             exit 1
           fi
-          TAG_SHA="$(curl -sS -H "Authorization: token ${GITEA_TOKEN}" "${REPO_API}/tags/${TAG_NAME}" | python3 -c 'import sys, json
-          try:
-              print(json.load(sys.stdin).get("commit", {}).get("sha", ""))
-          except Exception:
-              print("")')"
-          if [ -n "${TAG_SHA}" ] && [ "${TAG_SHA}" != "${GITHUB_SHA}" ]; then
-            echo "::error::Gitea tag ${TAG_NAME} is on ${TAG_SHA}, not ${GITHUB_SHA}"
-            exit 1
-          fi
-          EXISTING_ID="$(curl -sS -H "Authorization: token ${GITEA_TOKEN}" "${API_BASE}/tags/${TAG_NAME}" | python3 -c 'import sys, json
-          try:
-              data = json.load(sys.stdin)
-              print(data.get("id", ""))
-          except Exception:
-              print("")')"
-          if [ -n "${EXISTING_ID}" ]; then
-            curl -fsSL -X DELETE -H "Authorization: token ${GITEA_TOKEN}" "${API_BASE}/${EXISTING_ID}" >/dev/null
-          fi
-          PAYLOAD="$(TAG_NAME="${TAG_NAME}" python3 -c 'import json, os
-          body = open("release-notes.md", "r", encoding="utf-8").read()
-          tag = os.environ["TAG_NAME"]
-          print(json.dumps({"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"], "name": f"CineJoy {tag}", "body": body, "draft": False, "prerelease": False}))')"
-          RELEASE_ID="$(curl -fsSL -X POST \
-            -H "Authorization: token ${GITEA_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d "${PAYLOAD}" \
-            "${API_BASE}" | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')"
-          for ASSET in \
-            ./release-assets/cinejoy-firestick.apk \
-            ./release-assets/cinejoy-android.apk \
-            ./release-assets/cinejoy-ios.ipa \
-            ./release-assets/cinejoy-macos-arm64.zip \
-            ./release-assets/cinejoy-macos-arm64.dmg \
-            ./release-assets/cinejoy-windows.exe \
-            ./release-assets/SHA256SUMS.txt \
-            ./release-assets/SHA256SUMS.txt.sig; do
-            NAME="$(basename "${ASSET}")"
-            curl -fsSL -X POST \
-              -H "Authorization: token ${GITEA_TOKEN}" \
-              -F "attachment=@${ASSET}" \
-              "${API_BASE}/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
-          done
+          python3 .github/scripts/gitea_mirror_releases.py --keep 10 --apply --prune
