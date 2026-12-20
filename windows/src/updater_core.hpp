@@ -1290,6 +1290,7 @@ inline ReleaseAssets extractReleaseAssetUrls(
     return extractReleaseAssetUrlsFromRoot(*root, binaryAssetName, checksumsAssetName, requiredSource);
 }
 
+inline constexpr const wchar_t* kBetaSiteUrl = L"https://beta.jewguard.dev";
 inline constexpr const char* kGithubLatestReleaseApiUrl = "https://api.github.com/repos/jewguard/cinejoy/releases/latest";
 inline constexpr const char* kGiteaLatestReleaseApiUrl = "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest";
 

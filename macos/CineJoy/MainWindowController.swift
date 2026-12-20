@@ -926,6 +926,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                     "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJson)); }"
                 )
             }
+        case "openBetaSite":
+            NSWorkspace.shared.open(GitHubUpdater.betaSiteURL)
         case "toggleFullscreen":
             toggleFullscreen()
         case "exitNativeFullscreen":

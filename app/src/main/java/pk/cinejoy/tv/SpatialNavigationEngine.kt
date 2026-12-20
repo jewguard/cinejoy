@@ -2564,6 +2564,51 @@ object SpatialNavigationEngine {
             list.appendChild(sourceRow);
             list.appendChild(lastCheckedRow);
             list.appendChild(checkRow);
+            var channelRow = document.createElement("div");
+            channelRow.className = "setting-row cj-up-row" + sc;
+            if (!hasScope) {
+                channelRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:16px;";
+            }
+            var channelMeta = document.createElement("div");
+            channelMeta.className = "setting-meta" + sc;
+            if (!hasScope) {
+                channelMeta.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+            }
+            var channelTitle = document.createElement("span");
+            channelTitle.className = "setting-title" + sc;
+            channelTitle.textContent = "Switch to Beta";
+            if (!hasScope) {
+                channelTitle.style.cssText = "font-size:14.4px;font-weight:500;color:var(--cj-up-fg);";
+            }
+            var channelDesc = document.createElement("span");
+            channelDesc.className = "setting-desc" + sc;
+            channelDesc.textContent = "Opens beta.jewguard.dev to sign in with your key or Discord and download CineJoy Beta.";
+            if (!hasScope) {
+                channelDesc.style.cssText = "font-size:12.8px;color:var(--cj-up-muted);";
+            }
+            channelMeta.appendChild(channelTitle);
+            channelMeta.appendChild(channelDesc);
+            var channelActions = document.createElement("div");
+            channelActions.className = "cj-up-row-actions";
+            var channelBtn = document.createElement("button");
+            channelBtn.type = "button";
+            channelBtn.className = "cj-up-action-btn";
+            channelBtn.setAttribute("data-cj-switch-beta-btn", "1");
+            channelBtn.textContent = "Switch to Beta";
+            channelBtn.addEventListener("click", function(ev) {
+                if (!isTrustedUserGesture(ev)) {
+                    return;
+                }
+                try {
+                    if (!postNativeAction("openBetaSite") && window.__cinejoyNative && window.__cinejoyNative.openBetaSite) {
+                        window.__cinejoyNative.openBetaSite(_tk);
+                    }
+                } catch (eChannel) {}
+            });
+            channelActions.appendChild(channelBtn);
+            channelRow.appendChild(channelMeta);
+            channelRow.appendChild(channelActions);
+            list.appendChild(channelRow);
             sec.appendChild(header);
             sec.appendChild(list);
             sec.appendChild(fixesPanel);

@@ -357,6 +357,9 @@ int main() {
     expect(scriptView.find(L"data-layout") != std::wstring::npos, "update banner data-layout present");
     expect(scriptView.find(L"\"compact\"") != std::wstring::npos, "watch compact banner layout present");
     expect(scriptView.find(L"cinejoy-app-updates") != std::wstring::npos, "app updates settings card present");
+    expect(scriptView.find(L"Switch to Beta") != std::wstring::npos, "switch to beta settings row present");
+    expect(scriptView.find(L"openBetaSite") != std::wstring::npos, "switch to beta bridge message present");
+    expect(std::wstring(cinejoy::updater::kBetaSiteUrl) == L"https://beta.jewguard.dev", "switch to beta opens the beta site only");
     expect(scriptView.find(L"cinejoy-settings-tab-updates") != std::wstring::npos, "updates settings nav tab present");
     expect(scriptView.find(L"cinejoy_auto_update") != std::wstring::npos, "auto update storage key present");
     expect(scriptView.find(L"setAutoUpdateEnabled") != std::wstring::npos, "auto update bridge message present");

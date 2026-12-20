@@ -705,6 +705,8 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                     self?.resetWebApplyState()
                 }
             )
+        case "openBetaSite":
+            UIApplication.shared.open(GitHubUpdateNotifier.betaSiteURL, options: [:], completionHandler: nil)
         case "dismissUpdateBanner":
             pendingUpdateBannerJSON = nil
             updateNotifier.dismissCurrentNotice()

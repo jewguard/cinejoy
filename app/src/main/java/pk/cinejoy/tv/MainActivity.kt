@@ -65,6 +65,7 @@ import kotlin.math.min
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        const val BETA_SITE_URL = "https://beta.jewguard.dev"
         private const val NATIVE_BRIDGE_NAME = "__cinejoyNative"
         private const val SPLASH_FALLBACK_TIMEOUT_MS = 3500L
         private const val MAX_WEBVIEW_CRASH_RECOVERIES = 3
@@ -363,6 +364,12 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             "checkForUpdatesNow" -> handleCheckForUpdatesNow()
+            "openBetaSite" -> {
+                if (!hasRecentNativeUserGesture()) {
+                    return
+                }
+                openBetaSite()
+            }
             "openNativePlayer" -> {
                 val url = obj?.optString("url", "")
                 if (url.isNullOrBlank() || !AdBlockerFilter.isAllowedMediaUrl(url) || !hasRecentNativeUserGesture()) {
@@ -431,6 +438,15 @@ class MainActivity : AppCompatActivity() {
             } else {
                 runUpdateCheck()
             }
+        }
+    }
+
+    private fun openBetaSite() {
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(BETA_SITE_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
+            android.widget.Toast.makeText(this, "Open beta.jewguard.dev in a browser to get CineJoy Beta.", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -588,6 +604,13 @@ class MainActivity : AppCompatActivity() {
         fun checkForUpdatesNow(token: String?) {
             runIfTrustedOrigin(token) {
                 handleCheckForUpdatesNow()
+            }
+        }
+
+        @JavascriptInterface
+        fun openBetaSite(token: String?) {
+            runIfTrustedOrigin(token) {
+                handleBridgeAction("openBetaSite", null)
             }
         }
 

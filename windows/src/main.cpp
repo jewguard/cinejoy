@@ -1016,6 +1016,10 @@ void handleWebMessage(const std::string& senderUrlUtf8, const std::string& rawJs
         }
     } else if (*msgType == "checkForUpdatesNow") {
         triggerManualUpdateCheck(gState->hwnd);
+    } else if (*msgType == "openBetaSite") {
+        if (hasRecentNativeUserInput(gState->hwnd)) {
+            ShellExecuteW(gState->hwnd, L"open", cinejoy::updater::kBetaSiteUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        }
     } else if (*msgType == "applyUpdateNow") {
         if (!hasRecentNativeUserInput(gState->hwnd)) {
             resetWebApplyState();
