@@ -2056,13 +2056,7 @@ final class GitHubUpdater {
             return 1
         }
         let lockFileURL = updatesRoot.appendingPathComponent(".apply.lock")
-        let lockFd = open(lockFileURL.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-        if lockFd >= 0 {
-            if flock(lockFd, LOCK_EX | LOCK_NB) != 0 {
-                close(lockFd)
-                return 1
-            }
-        }
+        var lockFd: Int32 = -1
         defer {
             if lockFd >= 0 {
                 _ = flock(lockFd, LOCK_UN)
@@ -2072,41 +2066,72 @@ final class GitHubUpdater {
 
         let targetURL = URL(fileURLWithPath: rawTarget).standardizedFileURL
         let sourceURL = Bundle.main.bundleURL.standardizedFileURL
-        guard validateApplyUpdatePaths(sourceURL: sourceURL, targetURL: targetURL, updatesRootURL: updatesRoot) else {
-            return 1
-        }
 
-        if waitPid > 1 && getppid() == waitPid {
-            for _ in 0..<1000 {
-                if getppid() != waitPid {
-                    break
+        return AppApplyHelperFlow.run(
+            relaunch: relaunch,
+            lock: {
+                let fd = open(lockFileURL.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+                if fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                    close(fd)
+                    return false
                 }
-                usleep(10_000)
+                lockFd = fd
+                return true
+            },
+            pathsValid: {
+                validateApplyUpdatePaths(sourceURL: sourceURL, targetURL: targetURL, updatesRootURL: updatesRoot)
+            },
+            waitForParent: {
+                waitForParentExit(waitPid)
+            },
+            install: {
+                installBundle(from: sourceURL, to: targetURL)
+            },
+            targetRelaunchable: {
+                isRelaunchableBundle(targetURL)
+            },
+            relaunchTarget: {
+                relaunchBundleViaOpen(targetURL)
             }
-            if getppid() == waitPid {
-                _ = kill(waitPid, SIGTERM)
-                for _ in 0..<300 {
-                    if getppid() != waitPid {
-                        break
-                    }
-                    usleep(10_000)
-                }
-                if getppid() == waitPid {
-                    return 2
-                }
+        )
+    }
+
+    private static func waitForParentExit(_ waitPid: pid_t) -> Bool {
+        guard waitPid > 1 && getppid() == waitPid else { return true }
+        for _ in 0..<1000 {
+            if getppid() != waitPid {
+                return true
             }
+            usleep(10_000)
         }
-
-        guard validateApplyUpdatePaths(sourceURL: sourceURL, targetURL: targetURL, updatesRootURL: updatesRoot) else {
-            return 1
+        _ = kill(waitPid, SIGTERM)
+        for _ in 0..<300 {
+            if getppid() != waitPid {
+                return true
+            }
+            usleep(10_000)
         }
+        return getppid() != waitPid
+    }
 
+    private static func isRelaunchableBundle(_ targetURL: URL) -> Bool {
+        let targetStd = targetURL.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard !isSymbolicLink(at: targetStd),
+              !targetStd.path.contains("/AppTranslocation/"),
+              targetStd.lastPathComponent == expectedAppName,
+              FileManager.default.fileExists(atPath: targetStd.path, isDirectory: &isDir),
+              isDir.boolValue else {
+            return false
+        }
+        return validateBundleInfoPlist(targetStd)
+    }
+
+    private static func installBundle(from sourceURL: URL, to targetURL: URL) -> Int32 {
         let fm = FileManager.default
         let targetParent = targetURL.deletingLastPathComponent()
         let stagingURL = targetParent
             .appendingPathComponent(".CineJoy-staging-\(getpid()).app", isDirectory: true)
-        var exitCode: Int32 = 0
-
         do {
             guard !isSymbolicLink(at: stagingURL) else {
                 return 2
@@ -2141,13 +2166,9 @@ final class GitHubUpdater {
             }
         } catch {
             try? fm.removeItem(at: stagingURL)
-            exitCode = 2
+            return 2
         }
-
-        if relaunch && fm.fileExists(atPath: targetURL.path) {
-            relaunchBundleViaOpen(targetURL)
-        }
-        return exitCode
+        return 0
     }
 
     private static func clearQuarantineRecursively(at root: URL) {
@@ -2158,5 +2179,29 @@ final class GitHubUpdater {
                 _ = removexattr(fileURL.path, attrName, XATTR_NOFOLLOW)
             }
         }
+    }
+}
+
+enum AppApplyHelperFlow {
+    static func run(
+        relaunch: Bool,
+        lock: () -> Bool,
+        pathsValid: () -> Bool,
+        waitForParent: () -> Bool,
+        install: () -> Int32,
+        targetRelaunchable: () -> Bool,
+        relaunchTarget: () -> Void
+    ) -> Int32 {
+        guard lock() else { return 1 }
+        let validBeforeWait = pathsValid()
+        guard waitForParent() else { return 2 }
+        var code: Int32 = 1
+        if validBeforeWait && pathsValid() {
+            code = install()
+        }
+        if relaunch && targetRelaunchable() {
+            relaunchTarget()
+        }
+        return code
     }
 }

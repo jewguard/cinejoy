@@ -693,6 +693,41 @@ enum MacTestRunner {
             assertTrue(false, "macOS content rule list JSON parses for WKContentRuleListStore check")
         }
 
+        func runHelperFlow(relaunch: Bool = true, lock: Bool = true, valid: [Bool] = [true, true], parentGone: Bool = true, installCode: Int32 = 0, targetOk: Bool = true) -> (Int32, Bool, Bool) {
+            var checks = valid
+            var installed = false
+            var relaunched = false
+            let code = AppApplyHelperFlow.run(
+                relaunch: relaunch,
+                lock: { lock },
+                pathsValid: { checks.isEmpty ? false : checks.removeFirst() },
+                waitForParent: { parentGone },
+                install: {
+                    installed = true
+                    return installCode
+                },
+                targetRelaunchable: { targetOk },
+                relaunchTarget: { relaunched = true }
+            )
+            return (code, installed, relaunched)
+        }
+        let helperOk = runHelperFlow()
+        assertTrue(helperOk.0 == 0 && helperOk.1 && helperOk.2, "a good update installs and reopens")
+        let helperBadFirst = runHelperFlow(valid: [false, true])
+        assertTrue(helperBadFirst.0 == 1 && !helperBadFirst.1 && helperBadFirst.2, "a failed check before the app quits still reopens the old app")
+        let helperBadSecond = runHelperFlow(valid: [true, false])
+        assertTrue(helperBadSecond.0 == 1 && !helperBadSecond.1 && helperBadSecond.2, "a failed check after the app quits still reopens the old app")
+        let helperCopyFailed = runHelperFlow(installCode: 2)
+        assertTrue(helperCopyFailed.0 == 2 && helperCopyFailed.2, "a failed copy reopens the old app")
+        let helperParentStuck = runHelperFlow(parentGone: false)
+        assertTrue(helperParentStuck.0 == 2 && !helperParentStuck.1 && !helperParentStuck.2, "an app that did not quit is not opened twice")
+        let helperLocked = runHelperFlow(lock: false)
+        assertTrue(helperLocked.0 == 1 && !helperLocked.1 && !helperLocked.2, "a second helper leaves the running one alone")
+        let helperNoRelaunch = runHelperFlow(relaunch: false, valid: [false])
+        assertTrue(helperNoRelaunch.0 == 1 && !helperNoRelaunch.2, "no reopen when not asked")
+        let helperBrokenTarget = runHelperFlow(valid: [false], targetOk: false)
+        assertTrue(!helperBrokenTarget.2, "a target that is not the app is never opened")
+
         print("ALL MACOS SWIFT TESTS PASSED")
     }
 }
