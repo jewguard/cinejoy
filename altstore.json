@@ -25,7 +25,7 @@
           "version": "1.0.54",
           "buildVersion": "54",
           "date": "2026-12-17T18:20:12Z",
-          "localizedDescription": "- License notices\nSupport for this client is on Discord, not on cinejoy.pk chat. An AI support agent is available there for install help, update questions, and troubleshooting",
+          "localizedDescription": "- License notices\nSupport is on the website, not in chat. Open a ticket for install help, updates, and troubleshooting: https://beta.jewguard.dev/tickets",
           "downloadURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.54/cinejoy-ios.ipa",
           "size": 387714,
           "sha256": "e7801b8978fa14a395801a7a2b95b645ca8d6dc1b78aea2de5526665e767023c",
@@ -34,7 +34,7 @@
       ],
       "version": "1.0.54",
       "versionDate": "2026-12-17T18:20:12Z",
-      "versionDescription": "- License notices\nSupport for this client is on Discord, not on cinejoy.pk chat. An AI support agent is available there for install help, update questions, and troubleshooting",
+      "versionDescription": "- License notices\nSupport is on the website, not in chat. Open a ticket for install help, updates, and troubleshooting: https://beta.jewguard.dev/tickets",
       "downloadURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.54/cinejoy-ios.ipa",
       "size": 387714,
       "appPermissions": {

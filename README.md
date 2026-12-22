@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/jewguard/cinejoy?style=for-the-badge&label=latest&color=e50914)](https://github.com/jewguard/cinejoy/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jewguard/cinejoy/total?style=for-the-badge&color=1f1f1f)](https://github.com/jewguard/cinejoy/releases)
 [![Stars](https://img.shields.io/github/stars/jewguard/cinejoy?style=for-the-badge)](https://github.com/jewguard/cinejoy/stargazers)
-[![Discord](https://img.shields.io/badge/discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3yvFVcJMVF)
+[![Support](https://img.shields.io/badge/support-website-e50914?style=for-the-badge)](https://beta.jewguard.dev/tickets)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1f1f1f?style=for-the-badge)](LICENSE)
 
 <br>
@@ -196,7 +196,7 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 
 ## Community
 
-This is an unofficial open-source project. Support and updates are shared in the [Discord server](https://discord.gg/3yvFVcJMVF) and on [GitHub Releases](https://github.com/jewguard/cinejoy/releases). An AI support agent is available on Discord for install help, update questions, and troubleshooting.
+This is an unofficial open-source project. Updates are on [GitHub Releases](https://github.com/jewguard/cinejoy/releases). Support is on the [Website](https://beta.jewguard.dev/tickets), not in chat. Open a ticket for install help, updates, and troubleshooting.
 
 ## License
 

@@ -158,7 +158,7 @@ enum IOSTestRunner {
         assertEqual(cl.added, ["Fast splash"], "iOS changelog added")
         assertEqual(cl.fixed, ["Audio session timing"], "iOS changelog fixed")
         assertEqual(cl.removed, ["Polling timer"], "iOS changelog removed")
-        let plainCl = GitHubUpdateNotifier.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n")
+        let plainCl = GitHubUpdateNotifier.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on the Website.\n")
         assertEqual(plainCl.fixed, ["Faster loading", "Fixed Back button"], "iOS plain Fixed heading parsed")
         assertEqual(GitHubUpdateNotifier.parseShortChangelog("Fixed Back button\n- Not an item\n").fixed, [], "iOS sentence is not a heading")
         assertTrue(GitHubUpdateNotifier.isAllowedReleasePageURL(GitHubUpdateNotifier.fallbackGiteaReleasesPageURL), "iOS Gitea fallback release page passes its own allow-list")

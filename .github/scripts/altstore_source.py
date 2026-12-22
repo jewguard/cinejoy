@@ -17,6 +17,8 @@ ICON_PATH = "ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 SOURCE_URL = "https://github.com/jewguard/cinejoy/releases/latest/download/altstore.json"
 MAX_VERSIONS = 10
 MAX_NOTE_LEN = 400
+SUPPORT_NOTE = "Support is on the website, not in chat. Open a ticket for install help, updates, and troubleshooting: https://beta.jewguard.dev/tickets"
+SUPPORT_RE = re.compile(r"^Support (?:for this client )?is on .*$", re.MULTILINE)
 PRIVACY_RE = re.compile(r"^(?:NS)?(.+)UsageDescription.*$")
 IMPLICIT_ENTITLEMENTS = {"application-identifier", "com.apple.developer.team-identifier"}
 CATEGORIES = {"developer", "entertainment", "games", "lifestyle", "other", "photo-video", "social", "utilities"}
@@ -237,10 +239,13 @@ def plain_notes(text):
         line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
         line = line.replace("`", "").replace("**", "").replace(";", ",")
         lines.append(line)
-    note = "\n".join(lines).strip()
-    if len(note) > MAX_NOTE_LEN:
-        note = note[:MAX_NOTE_LEN].rsplit(" ", 1)[0].rstrip(" ,.-") + "..."
-    return note
+    items = [line for line in lines if not SUPPORT_RE.match(line)]
+    tail = "\n" + SUPPORT_NOTE if len(items) < len(lines) else ""
+    note = "\n".join(items).strip()
+    limit = MAX_NOTE_LEN - len(tail)
+    if len(note) > limit:
+        note = note[:limit].rsplit(" ", 1)[0].rstrip(" ,.-") + "..."
+    return (note + tail).strip()
 
 
 def iso_date(value):
@@ -302,6 +307,9 @@ def build_source(meta, repo, tag, commit, date, notes, previous=None, screenshot
             for old in old_app.get("versions", []):
                 if (old.get("version"), str(old.get("buildVersion"))) == (version["version"], version["buildVersion"]):
                     continue
+                old = dict(old)
+                if isinstance(old.get("localizedDescription"), str):
+                    old["localizedDescription"] = SUPPORT_RE.sub(SUPPORT_NOTE, old["localizedDescription"])
                 history.append(old)
     history = history[:MAX_VERSIONS]
     if screenshots is None:

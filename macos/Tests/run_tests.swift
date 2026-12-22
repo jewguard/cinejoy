@@ -428,7 +428,7 @@ enum MacTestRunner {
         assertEqual(cl.added, ["Native macOS arm64 app"], "changelog added")
         assertEqual(cl.fixed, ["Turnstile signup"], "changelog fixed")
         assertEqual(cl.removed, ["Fullscreen toggle"], "changelog removed")
-        let plainCl = GitHubUpdater.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n")
+        let plainCl = GitHubUpdater.parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on the Website.\n")
         assertEqual(plainCl.fixed, ["Faster loading", "Fixed Back button"], "macOS plain Fixed heading parsed")
         assertEqual(GitHubUpdater.parseShortChangelog("Fixed Back button\n- Not an item\n").fixed, [], "macOS sentence is not a heading")
         assertTrue(GitHubUpdater.isAllowedReleasePageURL(GitHubUpdater.fallbackGiteaReleasesPageURL), "macOS Gitea fallback release page passes its own allow-list")

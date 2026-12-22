@@ -280,7 +280,7 @@ int main() {
     expect(cl.fixed.size() == 1 && cl.fixed[0] == "Auth retry on 502", "fixed parsed");
     expect(cl.removed.size() == 1 && cl.removed[0] == "Fullscreen button", "removed parsed");
     {
-        auto plainCl = parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on Discord.\n");
+        auto plainCl = parseShortChangelog("Fixed\n- Faster loading\n- Fixed Back button\n\nSupport is on the Website.\n");
         expect(plainCl.fixed.size() == 2 && plainCl.fixed[0] == "Faster loading", "plain Fixed heading parsed");
         expect(parseShortChangelog("Fixed Back button\n- Not an item\n").fixed.empty(), "sentence is not a heading");
     }

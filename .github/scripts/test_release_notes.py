@@ -19,14 +19,14 @@ class ReleaseNotesTest(unittest.TestCase):
                 "Fix Fire TV Escape firing twice",
                 "Add plain release notes",
             ],
-            "Support is on Discord.\nhttps://discord.gg/3yvFVcJMVF\n",
+            "Support is on the [Website](https://beta.jewguard.dev/tickets), not in chat.\n",
         )
         self.assertNotIn(";", notes)
         self.assertIn("### Fixed\n- Windows small window after a reload, keep layout\n", notes)
         self.assertIn("### Added\n- Plain release notes\n", notes)
         fixed_items = notes.split("### Fixed\n")[1].split("\n\n")[0].splitlines()
         self.assertEqual(len(fixed_items), 3)
-        self.assertTrue(notes.endswith("https://discord.gg/3yvFVcJMVF\n"))
+        self.assertTrue(notes.endswith("Support is on the [Website](https://beta.jewguard.dev/tickets), not in chat\n"))
 
     def test_long_subject_is_cut_at_a_word(self):
         notes = build_notes(["Fix " + "very long words here " * 10])
@@ -44,6 +44,8 @@ class ReleaseNotesTest(unittest.TestCase):
         with open(FOOTER_PATH, encoding="utf-8") as fh:
             footer = fh.read()
         self.assertNotIn(";", footer)
+        self.assertNotIn("discord", footer.lower())
+        self.assertIn("[Website](https://beta.jewguard.dev/tickets)", footer)
         self.assertLessEqual(len([line for line in footer.splitlines() if line.strip()]), 2)
 
 

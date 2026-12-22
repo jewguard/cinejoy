@@ -171,12 +171,27 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(len(versions), alt.MAX_VERSIONS)
         self.assertEqual(versions[0]["version"], "1.0.55")
 
+    def test_support_line_is_whole_and_old_versions_get_it(self):
+        with open(os.path.join(ROOT, ".github", "RELEASE_NOTES.md"), encoding="utf-8") as fh:
+            footer = fh.read()
+        note = alt.plain_notes("### Fixed\n" + "- A long line about one fix in the app\n" * 20 + footer)
+        self.assertLessEqual(len(note), alt.MAX_NOTE_LEN + 3)
+        self.assertTrue(note.endswith("...\n" + alt.SUPPORT_NOTE))
+        self.assertEqual(alt.plain_notes("- Seek fix"), "- Seek fix")
+        with tempfile.TemporaryDirectory() as d:
+            _, previous = self.generate(d, version="1.0.54", build="54", tag="v1.0.54")
+        previous["apps"][0]["versions"][0]["localizedDescription"] = "- Notices\nSupport for this client is on Discord, not on cinejoy.pk chat. Ask there"
+        with tempfile.TemporaryDirectory() as d:
+            _, source = self.generate(d, previous=previous)
+        self.assertEqual(source["apps"][0]["versions"][1]["localizedDescription"], "- Notices\n" + alt.SUPPORT_NOTE)
+        self.assertNotIn("discord", json.dumps(source).lower())
+
     def test_generate_command_writes_a_valid_file(self):
         with tempfile.TemporaryDirectory() as d:
             ipa = make_ipa(d)
             notes = os.path.join(d, "notes.md")
             with open(notes, "w") as fh:
-                fh.write("### Fixed\n- Seek on slow links; and more\n\nSupport is on [Discord](https://discord.gg/x)\n")
+                fh.write("### Fixed\n- Seek on slow links; and more\n\nSupport is on the [Website](https://beta.jewguard.dev/tickets), not in chat.\n")
             out = os.path.join(d, "altstore.json")
             icon = os.path.join(ROOT, alt.ICON_PATH)
             self.assertEqual(alt.main(["generate", "--ipa", ipa, "--tag", "v1.0.55", "--repo", REPO, "--commit", SHA, "--notes", notes, "--icon", icon, "--out", out]), 0)
@@ -184,7 +199,7 @@ class GenerateTest(unittest.TestCase):
             note = data["apps"][0]["versions"][0]["localizedDescription"]
             self.assertNotIn(";", note)
             self.assertNotIn("###", note)
-            self.assertIn("Support is on Discord", note)
+            self.assertTrue(note.endswith(alt.SUPPORT_NOTE))
             self.assertEqual(alt.main(["validate", out, "--ipa", ipa, "--repo", REPO]), 0)
 
 
