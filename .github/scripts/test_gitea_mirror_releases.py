@@ -190,14 +190,134 @@ class SyncTests(unittest.TestCase):
                 os.environ["GITEA_TOKEN"] = old
 
 
+class SlowMirror:
+    def __init__(self, ready_at=None, statuses=(200,), breaks=()):
+        self.now = 0
+        self.ready_at = ready_at
+        self.statuses = list(statuses)
+        self.breaks = set(breaks)
+        self.asked = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def has_commit(self, _):
+        if self.now in self.breaks:
+            raise OSError("timed out")
+        return self.ready_at is not None and self.now >= self.ready_at
+
+    def request_sync(self):
+        self.asked.append(self.now)
+        return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+
+    def state(self):
+        return "mirror main is abc1234"
+
+
+class WaitTests(unittest.TestCase):
+    def wait(self, mirror):
+        lines = []
+        gm.wait_for_commit(mirror, sha(5), lines.append, clock=mirror.clock, sleep=mirror.sleep)
+        return lines
+
+    def test_ready_mirror_is_not_asked(self):
+        mirror_now = SlowMirror(ready_at=0)
+        self.wait(mirror_now)
+        self.assertEqual(mirror_now.asked, [])
+
+    def test_asks_again_every_minute(self):
+        late = SlowMirror(ready_at=150)
+        self.wait(late)
+        self.assertEqual(late.asked, [0, 60, 120])
+
+    def test_network_trouble_and_server_errors_are_retried(self):
+        shaky = SlowMirror(ready_at=80, statuses=(500, 200), breaks=(0, 10))
+        self.wait(shaky)
+        self.assertEqual(shaky.asked, [20])
+
+    def test_refused_sync_stops_at_once_and_says_why(self):
+        for status in (400, 401, 403, 404):
+            no = SlowMirror(statuses=(status,))
+            with self.assertRaises(gm.WaitError) as caught:
+                self.wait(no)
+            self.assertIn(f"HTTP {status}", str(caught.exception))
+            self.assertIn("abc1234", str(caught.exception))
+            self.assertEqual(no.now, 0)
+
+    def test_gives_up_after_ten_minutes_with_the_mirror_state(self):
+        never = SlowMirror()
+        with self.assertRaises(gm.WaitError) as caught:
+            self.wait(never)
+        self.assertEqual(never.now, 600)
+        self.assertIn("mirror main is abc1234", str(caught.exception))
+
+    def test_state_problem_does_not_hide_the_error(self):
+        never = SlowMirror()
+
+        def broken():
+            raise gm.HttpError(500, "down")
+
+        never.state = broken
+        with self.assertRaises(gm.WaitError) as caught:
+            self.wait(never)
+        self.assertIn("state unknown", str(caught.exception))
+
+
+class MainTests(unittest.TestCase):
+    def run_main(self, wait):
+        calls = []
+        old = (gm.wait_for_commit, gm.sync, os.environ.get("GITEA_TOKEN"))
+
+        def fake_wait(gitea, want, log):
+            calls.append(("wait", want))
+            if wait:
+                raise wait
+
+        gm.wait_for_commit = fake_wait
+        gm.sync = lambda *args: calls.append(("sync",)) or []
+        os.environ["GITEA_TOKEN"] = "fake"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = gm.main(["--wait-for", sha(5), "--apply", "--prune"])
+        finally:
+            gm.wait_for_commit, gm.sync = old[:2]
+            if old[2] is None:
+                del os.environ["GITEA_TOKEN"]
+            else:
+                os.environ["GITEA_TOKEN"] = old[2]
+        return code, calls, out.getvalue()
+
+    def test_waits_before_it_copies(self):
+        code, calls, _ = self.run_main(None)
+        self.assertEqual((code, calls), (0, [("wait", sha(5)), ("sync",)]))
+
+    def test_copies_nothing_when_the_wait_fails(self):
+        code, calls, text = self.run_main(gm.WaitError("late"))
+        self.assertEqual((code, calls), (1, [("wait", sha(5))]))
+        self.assertIn("::error::late", text)
+
+
 class WorkflowTests(unittest.TestCase):
     def test_release_job_uses_backfill_script(self):
         with open(os.path.join(ROOT, ".github", "workflows", "build-and-release.yml"), "r", encoding="utf-8") as handle:
             text = handle.read()
-        step = text[text.index("      - name: Sync Gitea Mirror Release"):]
-        self.assertIn("python3 .github/scripts/gitea_mirror_releases.py --keep 10 --apply --prune", step)
-        self.assertLess(step.index("/git/commits/"), step.index("gitea_mirror_releases.py"))
-        self.assertNotIn("-X DELETE", step)
+        publish = text[text.index("\n  publish-release:"):text.index("\n  mirror-release:")]
+        job = text[text.index("\n  mirror-release:"):]
+        self.assertIn('gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune', job)
+        self.assertIn("needs: publish-release", job)
+        self.assertNotIn("gh release", job)
+        self.assertNotIn("GITEA", publish)
+        self.assertNotIn("contents: write", job)
+
+    def test_release_branches_build_but_never_publish(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "build-and-release.yml"), "r", encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn('      - "release/**"\n', text[:text.index("pull_request:")])
+        publish = text[text.index("\n  publish-release:"):text.index("\n  mirror-release:")]
+        self.assertIn("github.ref == 'refs/heads/main'", publish)
 
 
 class HttpTests(unittest.TestCase):

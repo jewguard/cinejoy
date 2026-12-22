@@ -72,9 +72,8 @@ class StableSumsKeyTests(unittest.TestCase):
     def test_gitea_release_waits_for_mirror_commit(self):
         text = read(".github/workflows/build-and-release.yml")
         step = text[text.index("      - name: Sync Gitea Mirror Release"):]
-        self.assertIn("/mirror-sync", step)
-        self.assertIn('/git/commits/${GITHUB_SHA}', step)
-        self.assertLess(step.index("/mirror-sync"), step.index("/git/commits/"))
+        self.assertIn('--wait-for "${GITHUB_SHA}"', step)
+        self.assertNotIn("|| true", step)
 
 
 @unittest.skipUnless(have_openssl(), "openssl not installed")

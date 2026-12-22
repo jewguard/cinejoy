@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,6 +29,10 @@ class HttpError(Exception):
         super().__init__(f"HTTP {status}: {body[:300]}")
         self.status = status
         self.body = body
+
+
+class WaitError(Exception):
+    pass
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -124,6 +129,17 @@ class Gitea:
         status, _ = self.http.call("GET", f"{self.base}/git/commits/{sha}")
         return status == 200
 
+    def request_sync(self):
+        status, _ = self.http.call("POST", f"{self.base}/mirror-sync")
+        return status
+
+    def state(self):
+        repo = self.http.json("GET", self.base)
+        branch = self.http.json("GET", f"{self.base}/branches/main")
+        head = ((branch.get("commit") or {}).get("id") or "unknown")[:7]
+        kind = "a pull mirror" if repo.get("mirror") else "not a pull mirror"
+        return f"mirror main is {head}, {kind}, last sync {repo.get('mirror_updated') or 'unknown'}"
+
     def create_release(self, payload):
         return self.http.json("POST", f"{self.base}/releases", payload)
 
@@ -149,6 +165,36 @@ class Gitea:
             return self.http.json("GET", f"{self.base}/releases/latest").get("tag_name")
         except HttpError:
             return None
+
+
+def describe(gitea):
+    try:
+        return gitea.state()
+    except (HttpError, OSError, ValueError, AttributeError) as err:
+        return f"mirror state unknown, {err}"
+
+
+def wait_for_commit(gitea, want, log, limit=600, ask_every=60, look_every=10, clock=time.monotonic, sleep=time.sleep):
+    start = clock()
+    asked = None
+    trouble = "none"
+    while True:
+        try:
+            if gitea.has_commit(want):
+                log(f"mirror has {want[:7]} after {int(clock() - start)} s")
+                return
+            if asked is None or clock() - asked >= ask_every:
+                asked = clock()
+                status = gitea.request_sync()
+                log(f"asked the mirror to sync, HTTP {status}")
+                if status in (400, 401, 403, 404):
+                    raise WaitError(f"the mirror refused to sync, HTTP {status}, {describe(gitea)}")
+        except OSError as err:
+            trouble = str(err)
+            log(f"mirror not reachable, {err}")
+        if clock() - start >= limit:
+            raise WaitError(f"mirror does not have {want[:7]} after {int(clock() - start)} s, {describe(gitea)}, last network error {trouble}")
+        sleep(look_every)
 
 
 def stable(releases):
@@ -282,14 +328,23 @@ def main(argv=None):
     parser.add_argument("--keep", type=int, default=10)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--prune", action="store_true")
+    parser.add_argument("--wait-for")
     args = parser.parse_args(argv)
     if args.keep < 1:
         parser.error("--keep must be at least 1")
+    if args.wait_for and not SHA.match(args.wait_for):
+        parser.error("--wait-for needs a full commit")
     token = os.environ.get("GITEA_TOKEN") or None
     if args.apply and not token:
         parser.error("GITEA_TOKEN is required with --apply")
     github = GitHub(args.github_repo, os.environ.get("GH_TOKEN") or None)
     gitea = Gitea(args.gitea_url, args.gitea_repo, token)
+    if args.wait_for:
+        try:
+            wait_for_commit(gitea, args.wait_for, lambda line: print(line, flush=True))
+        except WaitError as err:
+            print(f"::error::{err}")
+            return 1
     errors = sync(github, gitea, args.keep, args.apply, args.prune, print)
     if not args.apply:
         print("dry run, nothing changed")

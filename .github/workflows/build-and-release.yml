@@ -579,6 +579,19 @@ jobs:
             --target "${GITHUB_SHA}" \
             --latest
 
+  mirror-release:
+    needs: publish-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: stable-release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
       - name: Sync Gitea Mirror Release
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
@@ -588,18 +601,4 @@ jobs:
           if [ -z "${GITEA_TOKEN:-}" ]; then
             exit 0
           fi
-          REPO_API="https://git.jewguard.dev/api/v1/repos/admin/cinejoy"
-          curl -sS -o /dev/null -X POST -H "Authorization: token ${GITEA_TOKEN}" "${REPO_API}/mirror-sync" || true
-          FOUND=""
-          for _ in $(seq 1 40); do
-            if curl -fsS -o /dev/null -H "Authorization: token ${GITEA_TOKEN}" "${REPO_API}/git/commits/${GITHUB_SHA}"; then
-              FOUND="yes"
-              break
-            fi
-            sleep 15
-          done
-          if [ -z "${FOUND}" ]; then
-            echo "::error::Gitea mirror does not have ${GITHUB_SHA}"
-            exit 1
-          fi
-          python3 .github/scripts/gitea_mirror_releases.py --keep 10 --apply --prune
+          python3 .github/scripts/gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune
