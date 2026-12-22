@@ -252,6 +252,7 @@ class WaitTests(unittest.TestCase):
         with self.assertRaises(gm.WaitError) as caught:
             self.wait(never)
         self.assertEqual(never.now, 600)
+        self.assertIn(gm.HINT, str(caught.exception))
         self.assertIn("mirror main is abc1234", str(caught.exception))
 
     def test_state_problem_does_not_hide_the_error(self):

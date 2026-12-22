@@ -15,6 +15,7 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:([0-9a-f]{64})$")
 SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(\S+)$")
 USER_AGENT = "cinejoy-mirror-releases"
+HINT = "The sync time moves even when a sync fails, so read the notices in Gitea site administration"
 
 
 def version_key(tag):
@@ -138,7 +139,7 @@ class Gitea:
         branch = self.http.json("GET", f"{self.base}/branches/main")
         head = ((branch.get("commit") or {}).get("id") or "unknown")[:7]
         kind = "a pull mirror" if repo.get("mirror") else "not a pull mirror"
-        return f"mirror main is {head}, {kind}, last sync {repo.get('mirror_updated') or 'unknown'}"
+        return f"mirror main is {head}, {kind}, last tried {repo.get('mirror_updated') or 'unknown'}"
 
     def create_release(self, payload):
         return self.http.json("POST", f"{self.base}/releases", payload)
@@ -193,7 +194,7 @@ def wait_for_commit(gitea, want, log, limit=600, ask_every=60, look_every=10, cl
             trouble = str(err)
             log(f"mirror not reachable, {err}")
         if clock() - start >= limit:
-            raise WaitError(f"mirror does not have {want[:7]} after {int(clock() - start)} s, {describe(gitea)}, last network error {trouble}")
+            raise WaitError(f"mirror does not have {want[:7]} after {int(clock() - start)} s, {describe(gitea)}, last network error {trouble}. {HINT}")
         sleep(look_every)
 
 
