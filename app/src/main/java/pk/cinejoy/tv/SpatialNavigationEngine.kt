@@ -2582,7 +2582,7 @@ object SpatialNavigationEngine {
             }
             var channelDesc = document.createElement("span");
             channelDesc.className = "setting-desc" + sc;
-            channelDesc.textContent = "Opens beta.jewguard.dev to sign in with your key or Discord and download CineJoy Beta.";
+            channelDesc.textContent = "Opens beta.jewguard.dev to sign in with your key and download CineJoy Beta.";
             if (!hasScope) {
                 channelDesc.style.cssText = "font-size:12.8px;color:var(--cj-up-muted);";
             }
