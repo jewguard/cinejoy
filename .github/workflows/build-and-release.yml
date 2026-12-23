@@ -43,9 +43,50 @@ env:
   VERSION_NUM: ${{ github.run_number }}
 
 jobs:
-  build-android:
+  test-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configure Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_ROOT}" --licenses > /dev/null || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+
+      - name: Test scripts and Android apps
+        run: |
+          . .github/scripts/together.sh
+          unit_tests() {
+            sh ./gradlew --no-daemon --no-build-cache --configuration-cache --parallel -Pkotlin.compiler.execution.strategy=in-process testFirestickDebugUnitTest testAndroidDebugUnitTest
+          }
+          start playback-scripts node --test app/src/test/js/*.test.js
+          start release-scripts python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+          start unit-tests unit_tests
+          finish
+
+  app-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        app: [firestick, android]
+    env:
+      APP: ${{ matrix.app }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -93,73 +134,80 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
 
-      - name: Test injected playback scripts
-        run: node --test app/src/test/js/*.test.js
-
-      - name: Test release notes
-        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
-
-      - name: Test, lint, and build Android and Fire OS APKs
+      - name: Lint and build the APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          NAME="${APP^}"
           if [ "${HAS_RELEASE_SIGNING}" = "true" ]; then
-            sh ./gradlew --no-daemon testFirestickDebugUnitTest testAndroidDebugUnitTest assembleFirestickRelease assembleAndroidRelease lintVitalFirestickRelease lintVitalAndroidRelease
+            sh ./gradlew --no-daemon --no-build-cache --configuration-cache --parallel -Pkotlin.compiler.execution.strategy=in-process "assemble${NAME}Release" "lintVital${NAME}Release"
           else
-            sh ./gradlew --no-daemon testFirestickDebugUnitTest testAndroidDebugUnitTest assembleFirestickDebug assembleAndroidDebug
+            sh ./gradlew --no-daemon --no-build-cache --configuration-cache --parallel -Pkotlin.compiler.execution.strategy=in-process "assemble${NAME}Debug"
           fi
 
       - name: Package and verify signed APKs
         if: env.HAS_RELEASE_SIGNING == 'true'
         run: |
           mkdir -p "${RUNNER_TEMP}/dist"
-          cp app/build/outputs/apk/firestick/release/app-firestick-release.apk "${RUNNER_TEMP}/dist/cinejoy-firestick.apk"
-          cp app/build/outputs/apk/android/release/app-android-release.apk "${RUNNER_TEMP}/dist/cinejoy-android.apk"
+          APK="${RUNNER_TEMP}/dist/cinejoy-${APP}.apk"
+          cp "app/build/outputs/apk/${APP}/release/app-${APP}-release.apk" "${APK}"
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
           test -n "${APKSIGNER}"
-          "${APKSIGNER}" verify "${RUNNER_TEMP}/dist/cinejoy-firestick.apk"
-          "${APKSIGNER}" verify "${RUNNER_TEMP}/dist/cinejoy-android.apk"
-          for apk_file in "${RUNNER_TEMP}/dist/cinejoy-firestick.apk" "${RUNNER_TEMP}/dist/cinejoy-android.apk"; do
-            CERT_OUTPUT="$("${APKSIGNER}" verify --print-certs "${apk_file}")"
-            printf '%s\n' "${CERT_OUTPUT}"
-            printf '%s\n' "${CERT_OUTPUT}" | tr -d ':' | grep -qi "64cb6f1e170601cc53e1a4b336e2b124fcb4d51a14ced46b1a328b13e9f82c90"
-            if printf '%s\n' "${CERT_OUTPUT}" | grep -qi "Android Debug"; then
-              echo "::error::Release APK ${apk_file} uses debug certificate."
-              exit 1
-            fi
-          done
+          "${APKSIGNER}" verify "${APK}"
+          CERT_OUTPUT="$("${APKSIGNER}" verify --print-certs "${APK}")"
+          printf '%s\n' "${CERT_OUTPUT}"
+          printf '%s\n' "${CERT_OUTPUT}" | tr -d ':' | grep -qi "64cb6f1e170601cc53e1a4b336e2b124fcb4d51a14ced46b1a328b13e9f82c90"
+          if printf '%s\n' "${CERT_OUTPUT}" | grep -qi "Android Debug"; then
+            echo "::error::Release APK ${APK} uses debug certificate."
+            exit 1
+          fi
           AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
           test -n "${AAPT2}"
-          python3 - "${AAPT2}" "${RUNNER_TEMP}/dist/cinejoy-firestick.apk" "${RUNNER_TEMP}/dist/cinejoy-android.apk" <<'PY'
+          python3 - "${AAPT2}" "${APK}" "${APP}" <<'PY'
           import re
           import subprocess
           import sys
 
-          aapt2, fs_apk, and_apk = sys.argv[1], sys.argv[2], sys.argv[3]
-          for apk in (fs_apk, and_apk):
-              out = subprocess.check_output([aapt2, "dump", "resources", apk], text=True)
-              assert "ic_launcher_foreground" in out, f"ic_launcher_foreground missing from {apk}"
-              assert "mipmap/ic_launcher" in out, f"mipmap/ic_launcher missing from {apk}"
-          fs_out = subprocess.check_output([aapt2, "dump", "resources", fs_apk], text=True)
-          m = re.search(r"drawable/tv_banner\b([\s\S]*?)(?:\n\s*resource |\ntype |\Z)", fs_out)
-          assert m, "tv_banner missing from Firestick APK"
-          block = m.group(1)
-          for density in ("xhdpi", "xxhdpi", "xxxhdpi"):
-              assert density in block, f"tv_banner missing {density} density in Firestick APK"
+          aapt2, apk, app = sys.argv[1:4]
+          out = subprocess.check_output([aapt2, "dump", "resources", apk], text=True)
+          assert "ic_launcher_foreground" in out, f"ic_launcher_foreground missing from {apk}"
+          assert "mipmap/ic_launcher" in out, f"mipmap/ic_launcher missing from {apk}"
+          if app == "firestick":
+              m = re.search(r"drawable/tv_banner\b([\s\S]*?)(?:\n\s*resource |\ntype |\Z)", out)
+              assert m, "tv_banner missing from Firestick APK"
+              for density in ("xhdpi", "xxhdpi", "xxxhdpi"):
+                  assert density in m.group(1), f"tv_banner missing {density} density in Firestick APK"
           PY
 
       - name: Clean up release keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/cinejoy-release.keystore"
 
-      - name: Upload Android APKs
+      - name: Upload the APK
         if: env.HAS_RELEASE_SIGNING == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cinejoy-android-apks
-          path: ${{ runner.temp }}/dist/*.apk
+          name: cinejoy-apk-${{ matrix.app }}
+          path: ${{ runner.temp }}/dist/cinejoy-${{ matrix.app }}.apk
+
+  build-android:
+    if: always()
+    needs:
+      - test-android
+      - app-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every Android part must have passed
+        env:
+          TESTS: ${{ needs.test-android.result }}
+          APPS: ${{ needs.app-android.result }}
+        run: |
+          echo "tests ${TESTS}, apps ${APPS}"
+          test "${TESTS}" = "success"
+          test "${APPS}" = "success"
 
   build-ios:
     runs-on: macos-15
@@ -176,35 +224,40 @@ jobs:
       - name: Generate iOS Xcode project
         run: xcodegen generate --spec ios/project.yml --project ios
 
-      - name: Run iOS Swift unit tests
+      - name: Run iOS Swift unit tests and build the release app
         run: |
-          swiftc -target arm64-apple-macosx14.0 \
-            -framework Foundation -framework Security -framework WebKit -framework AVFoundation -framework UniformTypeIdentifiers \
-            ios/Tests/run_tests.swift \
-            ios/CineJoy/GitHubUpdateNotifier.swift \
-            ios/CineJoy/ResilientMediaLoader.swift \
-            ios/CineJoy/CrashGuard.swift \
-            ios/CineJoy/CineJoyWebScripts.swift \
-            ios/CineJoy/AdBlockerRules.swift \
-            ios/CineJoy/StartupPolicy.swift \
-            -o "${RUNNER_TEMP}/cinejoy-ios-tests"
-          "${RUNNER_TEMP}/cinejoy-ios-tests"
-
-      - name: Build unsigned iOS release app
-        run: |
-          xcodebuild build \
-            -project ios/CineJoy.xcodeproj \
-            -scheme CineJoy \
-            -sdk iphoneos \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath ios/DerivedData \
-            MARKETING_VERSION="${APP_VERSION}" \
-            CURRENT_PROJECT_VERSION="${VERSION_NUM}" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=NO
+          . .github/scripts/together.sh
+          swift_tests() {
+            swiftc -target arm64-apple-macosx14.0 \
+              -framework Foundation -framework Security -framework WebKit -framework AVFoundation -framework UniformTypeIdentifiers \
+              ios/Tests/run_tests.swift \
+              ios/CineJoy/GitHubUpdateNotifier.swift \
+              ios/CineJoy/ResilientMediaLoader.swift \
+              ios/CineJoy/CrashGuard.swift \
+              ios/CineJoy/CineJoyWebScripts.swift \
+              ios/CineJoy/AdBlockerRules.swift \
+              ios/CineJoy/StartupPolicy.swift \
+              -o "${RUNNER_TEMP}/cinejoy-ios-tests"
+            "${RUNNER_TEMP}/cinejoy-ios-tests"
+          }
+          release_app() {
+            xcodebuild build \
+              -project ios/CineJoy.xcodeproj \
+              -scheme CineJoy \
+              -sdk iphoneos \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath ios/DerivedData \
+              MARKETING_VERSION="${APP_VERSION}" \
+              CURRENT_PROJECT_VERSION="${VERSION_NUM}" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              ONLY_ACTIVE_ARCH=NO
+          }
+          start swift-tests swift_tests
+          start release-app release_app
+          finish
 
       - name: Package unsigned IPA
         run: |
@@ -228,11 +281,6 @@ jobs:
             --expect-build "${VERSION_NUM}" \
             --expect-min-os "${MIN_OS}"
 
-      - name: Capture iOS screenshots in the simulator
-        continue-on-error: true
-        timeout-minutes: 15
-        run: bash .github/scripts/ios_screenshots.sh "${RUNNER_TEMP}/screenshots"
-
       - name: Preview AltStore source from the built IPA
         run: |
           python3 .github/scripts/altstore_source.py generate \
@@ -242,7 +290,6 @@ jobs:
             --commit "${GITHUB_SHA}" \
             --previous altstore.json \
             --icon ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png \
-            --screenshots-dir "${RUNNER_TEMP}/screenshots" \
             --out "${RUNNER_TEMP}/altstore-preview.json"
           python3 .github/scripts/altstore_source.py validate "${RUNNER_TEMP}/altstore-preview.json" --ipa "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" --repo "${GITHUB_REPOSITORY}"
 
@@ -252,18 +299,53 @@ jobs:
           name: cinejoy-ios-ipa
           path: ${{ runner.temp }}/dist/cinejoy-ios.ipa
 
+      - name: Upload AltStore source preview
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: altstore-source-preview
+          path: ${{ runner.temp }}/altstore-preview.json
+
+  ios-screenshots:
+    if: github.event_name != 'pull_request'
+    continue-on-error: true
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Look for pictures of these exact iOS files
+        id: earlier
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/reuse_screenshots.py --repo "${GITHUB_REPOSITORY}" --out "${RUNNER_TEMP}/screenshots" | tee -a "${GITHUB_OUTPUT}"
+
+      - name: Capture iOS screenshots in the simulator
+        if: steps.earlier.outputs.found != 'true'
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+          bash .github/scripts/ios_screenshots.sh "${RUNNER_TEMP}/screenshots"
+
+      - name: Keep the pictures for the same iOS files
+        if: steps.earlier.outputs.found != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.earlier.outputs.name }}
+          path: ${{ runner.temp }}/screenshots/cinejoy-ios-screenshot-*.png
+          if-no-files-found: ignore
+
       - name: Upload iOS screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cinejoy-ios-screenshots
           path: ${{ runner.temp }}/screenshots/cinejoy-ios-screenshot-*.png
           if-no-files-found: ignore
-
-      - name: Upload AltStore source preview
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: altstore-source-preview
-          path: ${{ runner.temp }}/altstore-preview.json
 
   build-macos:
     runs-on: macos-15
@@ -436,6 +518,7 @@ jobs:
       - build-ios
       - build-macos
       - build-windows
+      - ios-screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: stable-release
@@ -451,7 +534,8 @@ jobs:
       - name: Download Android APKs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: cinejoy-android-apks
+          pattern: cinejoy-apk-*
+          merge-multiple: true
           path: release-assets
 
       - name: Download iOS IPA
@@ -562,25 +646,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
-          shopt -s nullglob
-          SHOTS=(./release-assets/cinejoy-ios-screenshot-*.png)
-          gh release delete "${TAG_NAME}" --yes --cleanup-tag >/dev/null 2>&1 || true
-          gh release create "${TAG_NAME}" \
-            ./release-assets/cinejoy-firestick.apk \
-            ./release-assets/cinejoy-android.apk \
-            ./release-assets/cinejoy-ios.ipa \
-            ./release-assets/cinejoy-macos-arm64.zip \
-            ./release-assets/cinejoy-macos-arm64.dmg \
-            ./release-assets/cinejoy-windows.exe \
-            ./release-assets/SHA256SUMS.txt \
-            ./release-assets/SHA256SUMS.txt.sig \
-            ./release-assets/altstore.json \
-            "${SHOTS[@]}" \
-            --title "CineJoy ${TAG_NAME}" \
-            --notes-file release-notes.md \
-            --target "${GITHUB_SHA}" \
-            --latest
+          python3 .github/scripts/publish_release.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "v1.0.${GITHUB_RUN_NUMBER}" \
+            --sha "${GITHUB_SHA}" \
+            --dir release-assets \
+            --title "CineJoy v1.0.${GITHUB_RUN_NUMBER}" \
+            --notes release-notes.md
 
   mirror-release:
     needs: publish-release

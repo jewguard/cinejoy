@@ -15,6 +15,7 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:([0-9a-f]{64})$")
 SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(\S+)$")
 USER_AGENT = "cinejoy-mirror-releases"
+EMPTY_SYNCS = 2
 HINT = "The sync time moves even when a sync fails, so read the notices in Gitea site administration"
 
 
@@ -141,8 +142,17 @@ class Gitea:
         kind = "a pull mirror" if repo.get("mirror") else "not a pull mirror"
         return f"mirror main is {head}, {kind}, last tried {repo.get('mirror_updated') or 'unknown'}"
 
+    def last_tried(self):
+        return self.http.json("GET", self.base).get("mirror_updated")
+
     def create_release(self, payload):
         return self.http.json("POST", f"{self.base}/releases", payload)
+
+    def release(self, release_id):
+        return self.http.json("GET", f"{self.base}/releases/{release_id}")
+
+    def publish_release(self, release_id):
+        return self.http.json("PATCH", f"{self.base}/releases/{release_id}", {"draft": False})
 
     def upload_asset(self, release_id, name, data):
         boundary = uuid.uuid4().hex
@@ -164,7 +174,7 @@ class Gitea:
     def latest_tag(self):
         try:
             return self.http.json("GET", f"{self.base}/releases/latest").get("tag_name")
-        except HttpError:
+        except (HttpError, OSError):
             return None
 
 
@@ -175,10 +185,22 @@ def describe(gitea):
         return f"mirror state unknown, {err}"
 
 
+def again(work, sleep=time.sleep, tries=3):
+    for turn in range(tries):
+        try:
+            return work()
+        except (HttpError, OSError) as err:
+            temporary = not isinstance(err, HttpError) or err.status == 429 or err.status >= 500
+            if not temporary or turn == tries - 1:
+                raise
+            sleep(5 * (turn + 1))
+
+
 def wait_for_commit(gitea, want, log, limit=600, ask_every=60, look_every=10, clock=time.monotonic, sleep=time.sleep):
     start = clock()
     asked = None
     trouble = "none"
+    tried = set()
     while True:
         try:
             if gitea.has_commit(want):
@@ -190,6 +212,12 @@ def wait_for_commit(gitea, want, log, limit=600, ask_every=60, look_every=10, cl
                 log(f"asked the mirror to sync, HTTP {status}")
                 if status in (400, 401, 403, 404):
                     raise WaitError(f"the mirror refused to sync, HTTP {status}, {describe(gitea)}")
+            tried.add(gitea.last_tried())
+            if len(tried - {None}) > EMPTY_SYNCS and not gitea.has_commit(want):
+                raise WaitError(f"the mirror finished {EMPTY_SYNCS} syncs and still does not have {want[:7]}, so its own fetch from GitHub fails, {describe(gitea)}. {HINT}")
+        except HttpError as err:
+            trouble = str(err)
+            log(f"mirror answered badly, {err}")
         except OSError as err:
             trouble = str(err)
             log(f"mirror not reachable, {err}")
@@ -249,7 +277,26 @@ def fetch_verified(github, release):
     return files
 
 
-def sync(github, gitea, keep, apply, prune, log):
+def add_asset(gitea, release_id, name, data, sleep):
+    def attempt():
+        present = {a["name"]: a for a in gitea.release(release_id).get("assets") or []}
+        if name in present:
+            return present[name]
+        return gitea.upload_asset(release_id, name, data)
+
+    uploaded = again(attempt, sleep)
+    if uploaded.get("size") not in (None, len(data)):
+        raise ValueError(f"{name} uploaded size differs")
+
+
+def check_complete(gitea, release_id, assets):
+    present = {a["name"]: a.get("size") for a in gitea.release(release_id).get("assets") or []}
+    for asset in assets:
+        if present.get(asset["name"]) != asset.get("size"):
+            raise ValueError(f"{asset['name']} is not complete on the mirror, the release stays a draft")
+
+
+def sync(github, gitea, keep, apply, prune, log, sleep=time.sleep):
     errors = []
     kept = newest(github.releases(), keep)
     kept_tags = [r["tag_name"] for r in kept]
@@ -276,30 +323,30 @@ def sync(github, gitea, keep, apply, prune, log):
             other = present.get(asset["name"])
             if other and other.get("size") != asset.get("size"):
                 errors.append(f"{tag}: mirror {asset['name']} size differs")
-        if current and not missing:
+        if current and not missing and not current.get("draft"):
             log(f"ok {tag}")
             continue
         log(f"{'create' if not current else 'fill'} {tag}: {len(missing)} assets")
         if not apply:
             continue
         try:
-            files = fetch_verified(github, release)
+            files = again(lambda: fetch_verified(github, release), sleep)
             if not current:
                 current = gitea.create_release({
                     "tag_name": tag,
                     "target_commitish": want,
                     "name": release.get("name") or f"CineJoy {tag}",
                     "body": release.get("body") or "",
-                    "draft": False,
+                    "draft": True,
                     "prerelease": False,
                 })
             for asset in missing:
-                data, _ = files[asset["name"]]
-                uploaded = gitea.upload_asset(current["id"], asset["name"], data)
-                if uploaded.get("size") not in (None, len(data)):
-                    raise ValueError(f"{asset['name']} uploaded size differs")
+                add_asset(gitea, current["id"], asset["name"], files[asset["name"]][0], sleep)
+            if current.get("draft"):
+                check_complete(gitea, current["id"], release.get("assets", []))
+                again(lambda: gitea.publish_release(current["id"]), sleep)
             log(f"done {tag}")
-        except (HttpError, ValueError, KeyError) as err:
+        except (HttpError, OSError, ValueError, KeyError) as err:
             errors.append(f"{tag}: {err}")
             log(f"fail {tag}: {err}")
     stale = prune_list(list(existing.values()), set(kept_tags))
@@ -308,7 +355,7 @@ def sync(github, gitea, keep, apply, prune, log):
             try:
                 gitea.delete_release(rel["id"])
                 log(f"pruned {rel['tag_name']} (tag kept)")
-            except HttpError as err:
+            except (HttpError, OSError) as err:
                 errors.append(f"{rel['tag_name']}: {err}")
         else:
             log(f"would prune {rel['tag_name']} (tag kept)")
@@ -346,7 +393,11 @@ def main(argv=None):
         except WaitError as err:
             print(f"::error::{err}")
             return 1
-    errors = sync(github, gitea, args.keep, args.apply, args.prune, print)
+    try:
+        errors = sync(github, gitea, args.keep, args.apply, args.prune, print)
+    except (HttpError, OSError, ValueError) as err:
+        print(f"::error::copying to the mirror stopped, {err}")
+        return 1
     if not args.apply:
         print("dry run, nothing changed")
     return 1 if errors else 0

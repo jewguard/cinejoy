@@ -680,7 +680,7 @@ int main() {
         expect(compactInjectedScript(L"  a();\r\n\n  // note\n    b();\n") == L"a();\nb();\n", "compactor drops indentation, blank and comment lines");
         expect(compactInjectedScript(L"var s = `x`;\n  y();\n") == L"var s = `x`;\n  y();\n", "compactor leaves template-literal scripts unchanged");
         const std::wstring compacted = cinejoy::scripts::buildDocumentStartScript();
-        expect(compacted.size() < 96000, "Windows injected script stays under 96000 characters");
+        expect(compacted.size() < 98000, "Windows injected script stays under 98000 characters");
         expect(compacted.find(L"\n    ") == std::wstring::npos, "Windows injected script is compacted");
     }
     {

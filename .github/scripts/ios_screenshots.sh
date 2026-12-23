@@ -9,20 +9,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 mkdir -p "${OUT_DIR}"
 
-xcodebuild build \
-  -project ios/CineJoy.xcodeproj \
-  -scheme CineJoy \
-  -sdk iphonesimulator \
-  -configuration Release \
-  -destination "generic/platform=iOS Simulator" \
-  -derivedDataPath "${DERIVED}" \
-  CODE_SIGNING_ALLOWED=NO \
-  ONLY_ACTIVE_ARCH=NO > "${RUNNER_TEMP:-/tmp}/ios-sim-build.log" 2>&1 || { tail -n 60 "${RUNNER_TEMP:-/tmp}/ios-sim-build.log"; exit 1; }
-
-APP_PATH="${DERIVED}/Build/Products/Release-iphonesimulator/CineJoy.app"
-test -d "${APP_PATH}"
-codesign --force --sign - "${APP_PATH}"
-
 UDID="$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 data = json.load(sys.stdin)["devices"]
@@ -49,8 +35,25 @@ for runtime, devices in sorted(data.items(), reverse=True):
 fi
 test -n "${UDID}"
 
-xcrun simctl boot "${UDID}" || true
-xcrun simctl bootstatus "${UDID}" -b
+(xcrun simctl boot "${UDID}" || true; xcrun simctl bootstatus "${UDID}" -b) &
+BOOT="$!"
+
+xcodebuild build \
+  -project ios/CineJoy.xcodeproj \
+  -scheme CineJoy \
+  -sdk iphonesimulator \
+  -configuration Release \
+  -destination "generic/platform=iOS Simulator" \
+  -derivedDataPath "${DERIVED}" \
+  CODE_SIGNING_ALLOWED=NO \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=YES > "${RUNNER_TEMP:-/tmp}/ios-sim-build.log" 2>&1 || { tail -n 60 "${RUNNER_TEMP:-/tmp}/ios-sim-build.log"; exit 1; }
+
+APP_PATH="${DERIVED}/Build/Products/Release-iphonesimulator/CineJoy.app"
+test -d "${APP_PATH}"
+codesign --force --sign - "${APP_PATH}"
+
+wait "${BOOT}"
 xcrun simctl status_bar "${UDID}" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
 xcrun simctl install "${UDID}" "${APP_PATH}"
 xcrun simctl launch "${UDID}" "${BUNDLE_ID}"

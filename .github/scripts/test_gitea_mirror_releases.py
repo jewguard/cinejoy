@@ -63,9 +63,19 @@ class FakeGitea:
         self.next_id = 100
         self.deleted = []
         self.created = []
+        self.published = []
+        self.breaks = {}
 
     def releases(self):
         return [dict(r) for r in self.rels]
+
+    def release(self, release_id):
+        return next(r for r in self.rels if r["id"] == release_id)
+
+    def publish_release(self, release_id):
+        rel = self.release(release_id)
+        rel["draft"] = False
+        self.published.append((rel["tag_name"], len(rel["assets"])))
 
     def tag_commit(self, tag):
         return self.tags.get(tag)
@@ -83,6 +93,13 @@ class FakeGitea:
 
     def upload_asset(self, release_id, name, data):
         rel = next(r for r in self.rels if r["id"] == release_id)
+        trouble = self.breaks.get(name)
+        if trouble:
+            err, kept, times = trouble
+            self.breaks[name] = (err, kept, times - 1) if times > 1 else None
+            if kept:
+                rel["assets"].append({"name": name, "size": len(data)})
+            raise err
         rel["assets"].append({"name": name, "size": len(data)})
         return {"name": name, "size": len(data)}
 
@@ -115,7 +132,7 @@ class PlanTests(unittest.TestCase):
 class SyncTests(unittest.TestCase):
     def run_sync(self, github, gitea, apply=True, prune=False, keep=10):
         lines = []
-        errors = gm.sync(github, gitea, keep, apply, prune, lines.append)
+        errors = gm.sync(github, gitea, keep, apply, prune, lines.append, sleep=lambda _: None)
         return errors, lines
 
     def test_dry_run_changes_nothing(self):
@@ -158,6 +175,47 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(gt.created, before)
         self.assertEqual(sum(1 for line in lines if line.startswith("ok ")), 10)
 
+    def test_a_new_release_shows_only_once_every_file_is_there(self):
+        gh = FakeGitHub([gh_release(1)])
+        gt = mirror([1])
+        seen = []
+        plain = gt.upload_asset
+        gt.upload_asset = lambda rid, name, data: seen.append(gt.release(rid)["draft"]) or plain(rid, name, data)
+        errors, _ = self.run_sync(gh, gt, keep=1)
+        self.assertEqual(errors, [])
+        self.assertEqual(seen, [True, True, True])
+        self.assertEqual(gt.published, [("v1.0.1", 3)])
+
+    def test_a_dropped_connection_is_retried_without_doubling_a_file(self):
+        for kept in (False, True):
+            gh = FakeGitHub([gh_release(1)])
+            gt = mirror([1])
+            gt.breaks["cinejoy-windows.exe"] = (OSError("reset"), kept, 1)
+            errors, _ = self.run_sync(gh, gt, keep=1)
+            self.assertEqual(errors, [])
+            self.assertEqual(sorted(a["name"] for a in gt.rels[0]["assets"]), ["SHA256SUMS.txt", "cinejoy-android.apk", "cinejoy-windows.exe"])
+
+    def test_a_copy_that_keeps_failing_stays_hidden_and_the_next_run_finishes_it(self):
+        gh = FakeGitHub([gh_release(1), gh_release(2)])
+        gt = mirror([1, 2])
+        gt.breaks["cinejoy-windows.exe"] = (OSError("down"), False, 3)
+        errors, _ = self.run_sync(gh, gt, keep=2)
+        self.assertTrue(any("v1.0.1: down" in e for e in errors))
+        self.assertTrue(gt.rels[0]["draft"])
+        self.assertEqual([t for t, _ in gt.published], ["v1.0.2"])
+        errors, _ = self.run_sync(gh, gt, keep=2)
+        self.assertEqual(errors, [])
+        self.assertEqual(gt.published[-1], ("v1.0.1", 3))
+        self.assertEqual(gt.created, ["v1.0.1", "v1.0.2"])
+
+    def test_a_refusal_is_not_retried(self):
+        gh = FakeGitHub([gh_release(1)])
+        gt = mirror([1])
+        gt.breaks["cinejoy-android.apk"] = (gm.HttpError(403, "no"), False, 1)
+        errors, _ = self.run_sync(gh, gt, keep=1)
+        self.assertTrue(any("HTTP 403" in e for e in errors))
+        self.assertTrue(gt.rels[0]["draft"])
+
     def test_checksum_mismatch_uploads_nothing(self):
         gh = FakeGitHub([gh_release(1, bad=True)])
         gt = mirror([1])
@@ -191,7 +249,8 @@ class SyncTests(unittest.TestCase):
 
 
 class SlowMirror:
-    def __init__(self, ready_at=None, statuses=(200,), breaks=()):
+    def __init__(self, ready_at=None, statuses=(200,), breaks=(), sync_takes=None):
+        self.sync_takes = sync_takes
         self.now = 0
         self.ready_at = ready_at
         self.statuses = list(statuses)
@@ -212,6 +271,11 @@ class SlowMirror:
     def request_sync(self):
         self.asked.append(self.now)
         return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+
+    def last_tried(self):
+        if self.sync_takes is None:
+            return "earlier"
+        return f"sync {sum(1 for at in self.asked if at + self.sync_takes <= self.now)}"
 
     def state(self):
         return "mirror main is abc1234"
@@ -255,6 +319,17 @@ class WaitTests(unittest.TestCase):
         self.assertIn(gm.HINT, str(caught.exception))
         self.assertIn("mirror main is abc1234", str(caught.exception))
 
+    def test_two_finished_syncs_without_the_commit_stop_the_wait_early(self):
+        broken = SlowMirror(sync_takes=5)
+        with self.assertRaises(gm.WaitError) as caught:
+            self.wait(broken)
+        self.assertEqual(broken.now, 70)
+        self.assertIn("its own fetch from GitHub fails", str(caught.exception))
+        self.assertIn(gm.HINT, str(caught.exception))
+        late = SlowMirror(ready_at=60, sync_takes=5)
+        self.wait(late)
+        self.assertEqual(late.now, 60)
+
     def test_state_problem_does_not_hide_the_error(self):
         never = SlowMirror()
 
@@ -294,6 +369,25 @@ class MainTests(unittest.TestCase):
     def test_waits_before_it_copies(self):
         code, calls, _ = self.run_main(None)
         self.assertEqual((code, calls), (0, [("wait", sha(5)), ("sync",)]))
+
+    def test_a_mirror_that_is_down_ends_with_one_clear_line(self):
+        def down(*args):
+            raise OSError("no route")
+
+        old = gm.sync
+        gm.sync = down
+        before = os.environ.get("GITEA_TOKEN")
+        os.environ["GITEA_TOKEN"] = "fake"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(gm.main(["--apply"]), 1)
+        finally:
+            gm.sync = old
+            if before is None:
+                del os.environ["GITEA_TOKEN"]
+            else:
+                os.environ["GITEA_TOKEN"] = before
+        self.assertIn("::error::copying to the mirror stopped, no route", out.getvalue())
 
     def test_copies_nothing_when_the_wait_fails(self):
         code, calls, text = self.run_main(gm.WaitError("late"))

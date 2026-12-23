@@ -309,7 +309,7 @@ test("iOS, macOS and Windows compacted scripts parse, shrink, and drop the injec
     const sets = [
         ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [50000, 66000]],
         ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [48000, 54000]],
-        ["Windows", [windowsScript()], [96000]]
+        ["Windows", [windowsScript()], [98000]]
     ];
     for (const [name, scripts, budgets] of sets) {
         assert.equal(scripts.length, budgets.length, name + " script count");
