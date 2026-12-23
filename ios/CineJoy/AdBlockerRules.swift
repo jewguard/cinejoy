@@ -5,9 +5,8 @@ import WebKit
 
 enum AdBlockerRules {
 
-    private static let legacyRuleListIdentifier = "cinejoy-adblock-rules-v3"
-    private static let ruleListIdentifier = "cinejoy-adblock-rules-v4"
-    private static let legacyMigrationKey = "cinejoy_removed_legacy_rules_v3"
+    static let ruleListPrefix = "cinejoy-adblock-rules-"
+    private static let ruleFormat = "5"
 
     static let blockedHosts: Set<String> = [
         "a.wing.st",
@@ -661,34 +660,73 @@ enum AdBlockerRules {
         return String(data: jsonData, encoding: .utf8)
     }
 
-    static func compileContentRuleList(completion: @escaping (WKContentRuleList?) -> Void) {
-        let compileV4 = {
-            guard let jsonString = buildContentRuleListJSON() else {
+    static func ruleListFingerprint() -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        let groups = [
+            [ruleFormat],
+            blockedPathFragments,
+            mediaExtensions.sorted(),
+            blockedHosts.sorted(),
+            allowedServiceExactHosts,
+            allowedServiceSuffixHosts
+        ]
+        for group in groups {
+            for item in group {
+                for byte in item.utf8 {
+                    hash = (hash ^ UInt64(byte)) &* 0x100000001b3
+                }
+                hash = (hash ^ 0x1f) &* 0x100000001b3
+            }
+            hash = (hash ^ 0x1e) &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
+    }
+
+    static func ruleListIdentifier() -> String {
+        return ruleListPrefix + ruleListFingerprint()
+    }
+
+    static func staleRuleListIdentifiers(_ all: [String], current: String) -> [String] {
+        return all.filter { $0.hasPrefix(ruleListPrefix) && $0 != current }
+    }
+
+    static func loadContentRuleList(
+        store: WKContentRuleListStore = WKContentRuleListStore.default(),
+        completion: @escaping (WKContentRuleList?) -> Void
+    ) {
+        let identifier = ruleListIdentifier()
+        store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in
+            if let list = list {
                 DispatchQueue.main.async {
-                    completion(nil)
+                    completion(list)
                 }
                 return
             }
-            WKContentRuleListStore.default().compileContentRuleList(
-                forIdentifier: ruleListIdentifier,
-                encodedContentRuleList: jsonString
-            ) { list, error in
-                DispatchQueue.main.async {
-                    if error != nil {
-                        completion(nil)
-                    } else {
-                        completion(list)
+            compileContentRuleList(store: store, identifier: identifier, completion: completion)
+        }
+    }
+
+    private static func compileContentRuleList(
+        store: WKContentRuleListStore,
+        identifier: String,
+        completion: @escaping (WKContentRuleList?) -> Void
+    ) {
+        guard let jsonString = buildContentRuleListJSON() else {
+            DispatchQueue.main.async {
+                completion(nil)
+            }
+            return
+        }
+        store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: jsonString) { list, error in
+            DispatchQueue.main.async {
+                completion(error == nil ? list : nil)
+                guard error == nil else { return }
+                store.getAvailableContentRuleListIdentifiers { all in
+                    for old in staleRuleListIdentifiers(all ?? [], current: identifier) {
+                        store.removeContentRuleList(forIdentifier: old) { _ in }
                     }
                 }
             }
-        }
-        if !UserDefaults.standard.bool(forKey: legacyMigrationKey) {
-            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: legacyRuleListIdentifier) { _ in
-                UserDefaults.standard.set(true, forKey: legacyMigrationKey)
-                compileV4()
-            }
-        } else {
-            compileV4()
         }
     }
 }

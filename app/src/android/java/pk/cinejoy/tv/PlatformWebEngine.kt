@@ -594,6 +594,16 @@ object PlatformWebEngine {
         }
     }
 
+    var lastRoutePath = location.pathname;
+    function onHistoryChange() {
+        if (location.pathname === lastRoutePath) {
+            scheduleDebouncedRefresh();
+            return;
+        }
+        lastRoutePath = location.pathname;
+        scheduleImmediateRefresh();
+    }
+
     document.addEventListener("click", function(e) {
         if (!isWatchRoute()) {
             return;
@@ -619,7 +629,7 @@ object PlatformWebEngine {
         if (typeof origPushState === "function") {
             window.history.pushState = function() {
                 var ret = origPushState.apply(this, arguments);
-                scheduleImmediateRefresh();
+                onHistoryChange();
                 return ret;
             };
         }
@@ -627,12 +637,12 @@ object PlatformWebEngine {
         if (typeof origReplaceState === "function") {
             window.history.replaceState = function() {
                 var ret = origReplaceState.apply(this, arguments);
-                scheduleImmediateRefresh();
+                onHistoryChange();
                 return ret;
             };
         }
     }
-    window.addEventListener("popstate", scheduleImmediateRefresh);
+    window.addEventListener("popstate", onHistoryChange);
 
     function requestNativePip() {
         try {

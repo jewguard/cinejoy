@@ -164,7 +164,7 @@ class CineJoyWebViewClient(
 
     override fun onPageCommitVisible(view: WebView?, url: String?) {
         super.onPageCommitVisible(view, url)
-        if (view != null && url != null && url != "about:blank") {
+        if (view != null && url != null && url != "about:blank" && loadState.shouldReportReady()) {
             onPageVisible(view, url)
         }
     }

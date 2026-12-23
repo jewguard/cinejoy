@@ -147,11 +147,18 @@ class GitHubUpdater(
         const val UPDATE_INITIAL_CHECK_DELAY_MS = 1_500L
         const val UPDATE_CHECK_INTERVAL_SECONDS = 20 * 60
         const val UPDATE_CHECK_INTERVAL_MS = UPDATE_CHECK_INTERVAL_SECONDS * 1000L
+
+        fun firstCheckDelayMs(nowMs: Long, lastCheckedAtMs: Long): Long {
+            if (lastCheckedAtMs <= 0L || lastCheckedAtMs > nowMs) return UPDATE_INITIAL_CHECK_DELAY_MS
+            val left = UPDATE_CHECK_INTERVAL_MS - (nowMs - lastCheckedAtMs)
+            return left.coerceIn(UPDATE_INITIAL_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS)
+        }
         const val MANUAL_CHECK_COOLDOWN_MS = 12_000L
         private const val SHA256SUMS_NAME = "SHA256SUMS.txt"
         private const val MAX_METADATA_BYTES = 1024L * 1024L
         private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
+        const val APK_CALL_TIMEOUT_MINUTES = 30L
         private const val PREFS_NAME = "cinejoy_updater_state"
         fun shouldSuppressUpdateBanner(
             stagedVersion: String,
@@ -521,13 +528,15 @@ class GitHubUpdater(
         downloadClientCreated = true
         ResilientNetworkClient.okHttpClient.newBuilder()
             .dispatcher(Dispatcher())
-            .callTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(APK_CALL_TIMEOUT_MINUTES, TimeUnit.MINUTES)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
     }
+
+    internal fun apkDownloadClient(): OkHttpClient = downloadHttpClient
 
     @Volatile
     private var latestStaged: StagedUpdateInfo? = null

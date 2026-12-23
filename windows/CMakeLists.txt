@@ -84,6 +84,7 @@ if(WEBVIEW2_DIR)
         "${WEBVIEW2_DIR}/build/native/${WEBVIEW2_ARCH}/WebView2LoaderStatic.lib"
         winhttp
         ws2_32
+        iphlpapi
         bcrypt
         ole32
         oleaut32

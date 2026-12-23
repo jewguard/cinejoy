@@ -1,4 +1,5 @@
 import AVFoundation
+import Network
 import UIKit
 import WebKit
 
@@ -177,7 +178,6 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
-    private static let splashTimeoutSeconds: TimeInterval = 3.5
     private static let blankWatchdogDelaySeconds: TimeInterval = 12.0
     private static let autoUpdateEnabledKey = "cinejoy_auto_update_enabled"
     private static let blankPageJS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
@@ -191,6 +191,12 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var splashOverlayView: UIView?
     private var splashTimeoutTimer: Timer?
     private var splashDismissed = false
+    private var splashNoticeLabel: UILabel?
+    private var splashTimedOut = false
+    private var hasCommittedPage = false
+    private var errorFromNetwork = false
+    private var pathMonitor: NWPathMonitor?
+    private var pathWasLost = false
     private var errorOverlayView: UIView?
     private var errorMessageLabel: UILabel?
     private var errorStatusLabel: UILabel?
@@ -250,7 +256,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         scheduleUpdateChecks()
 
         let initialURL = CrashGuard.consumeRecoveryURL()
-        AdBlockerRules.compileContentRuleList { [weak self] ruleList in
+        startPathMonitor()
+        lastFailedURL = initialURL
+        AdBlockerRules.loadContentRuleList { [weak self] ruleList in
             guard let self = self else { return }
             if let list = ruleList {
                 self.compiledContentRuleList = list
@@ -298,6 +306,17 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         stack.addArrangedSubview(logoView)
         stack.addArrangedSubview(accentBar)
         overlay.addSubview(stack)
+
+        let notice = UILabel()
+        notice.translatesAutoresizingMaskIntoConstraints = false
+        notice.text = StartupPolicy.slowMessage
+        notice.textColor = UIColor(white: 0.72, alpha: 1.0)
+        notice.font = .systemFont(ofSize: 15)
+        notice.textAlignment = .center
+        notice.numberOfLines = 2
+        notice.isHidden = true
+        overlay.addSubview(notice)
+        splashNoticeLabel = notice
         view.addSubview(overlay)
 
         NSLayoutConstraint.activate([
@@ -310,16 +329,80 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             accentBar.widthAnchor.constraint(equalToConstant: 96),
             accentBar.heightAnchor.constraint(equalToConstant: 3),
             stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
+            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            notice.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 22),
+            notice.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 28),
+            notice.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -28)
         ])
 
         splashOverlayView = overlay
         splashTimeoutTimer?.invalidate()
-        let timer = Timer(timeInterval: Self.splashTimeoutSeconds, repeats: false) { [weak self] _ in
-            self?.dismissSplashOverlay()
+        let timer = Timer(timeInterval: StartupPolicy.splashSeconds, repeats: false) { [weak self] _ in
+            self?.handleSplashTimeout()
         }
         RunLoop.main.add(timer, forMode: .common)
         splashTimeoutTimer = timer
+    }
+
+    private func handleSplashTimeout() {
+        splashTimedOut = true
+        guard StartupPolicy.keepSplash(pageCommitted: hasCommittedPage, errorVisible: errorOverlayView != nil) else {
+            dismissSplashOverlay()
+            return
+        }
+        splashNoticeLabel?.isHidden = false
+        splashTimeoutTimer?.invalidate()
+        let timer = Timer(timeInterval: StartupPolicy.slowLoadSeconds - StartupPolicy.splashSeconds, repeats: false) { [weak self] _ in
+            self?.handleSlowInitialLoad()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        splashTimeoutTimer = timer
+    }
+
+    private func handleSlowInitialLoad() {
+        guard !splashDismissed else { return }
+        dismissSplashOverlay()
+        guard StartupPolicy.keepSplash(pageCommitted: hasCommittedPage, errorVisible: errorOverlayView != nil) else { return }
+        showErrorOverlay(
+            message: StartupPolicy.slowMessage,
+            retryURL: lastFailedURL ?? CrashGuard.homeURL,
+            allowAutoRetry: false,
+            fromNetwork: true
+        )
+    }
+
+    private func startPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            DispatchQueue.main.async { [weak self] in
+                self?.handlePathChange(online: online)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "pk.cinejoy.path", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func handlePathChange(online: Bool) {
+        guard online else {
+            pathWasLost = true
+            return
+        }
+        guard pathWasLost else { return }
+        pathWasLost = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + StartupPolicy.networkReturnDelaySeconds) { [weak self] in
+            guard let self = self,
+                  StartupPolicy.retryOnNetworkReturn(
+                      wasLost: true,
+                      errorVisible: self.errorOverlayView != nil,
+                      errorFromNetwork: self.errorFromNetwork
+                  ) else { return }
+            self.errorRetryTimer?.invalidate()
+            self.errorRetryTimer = nil
+            self.failedNavigationAttempt = 0
+            self.errorStatusLabel?.text = "Back online. Reloading..."
+            self.webView.load(URLRequest(url: self.lastFailedURL ?? CrashGuard.homeURL))
+        }
     }
 
     private func dismissSplashOverlay() {
@@ -329,6 +412,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         splashDismissed = true
         guard let overlay = splashOverlayView else { return }
         splashOverlayView = nil
+        splashNoticeLabel = nil
         UIView.animate(withDuration: 0.10, animations: {
             overlay.alpha = 0.0
         }, completion: { _ in
@@ -451,6 +535,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     deinit {
+        pathMonitor?.cancel()
         splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
         blankWatchdogTimer?.invalidate()
@@ -896,7 +981,11 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         cancelBlankWatchdog()
+        hasCommittedPage = true
         hideErrorOverlay()
+        if splashTimedOut {
+            dismissSplashOverlay()
+        }
         failedNavigationAttempt = 0
         rotateBridgeToken(for: webView.url)
         pushBridgeTokenToWeb()
@@ -1047,10 +1136,11 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         let rawTarget = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url ?? CrashGuard.homeURL
         let safeTarget = AdBlockerRules.isCineJoyHttpsURL(rawTarget) ? rawTarget : CrashGuard.homeURL
         lastFailedURL = safeTarget
-        showErrorOverlay(message: error.localizedDescription, retryURL: safeTarget)
+        showErrorOverlay(message: error.localizedDescription, retryURL: safeTarget, fromNetwork: true)
     }
 
-    private func showErrorOverlay(message: String, retryURL: URL, allowAutoRetry: Bool = true) {
+    private func showErrorOverlay(message: String, retryURL: URL, allowAutoRetry: Bool = true, fromNetwork: Bool = false) {
+        errorFromNetwork = fromNetwork
         if errorOverlayView == nil {
             let container = UIView()
             container.translatesAutoresizingMaskIntoConstraints = false

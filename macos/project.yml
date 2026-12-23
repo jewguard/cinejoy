@@ -13,6 +13,7 @@ targets:
         excludes:
           - Info.plist
       - path: ../ios/CineJoy/AdBlockerRules.swift
+      - path: ../ios/CineJoy/StartupPolicy.swift
     settings:
       base:
         PRODUCT_NAME: CineJoy

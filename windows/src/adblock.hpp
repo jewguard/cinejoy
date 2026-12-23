@@ -612,6 +612,18 @@ inline bool isBlockedUrl(std::string_view rawUrl) {
     return false;
 }
 
+inline std::vector<std::string> resourceFilterPatterns() {
+    std::vector<std::string> patterns;
+    patterns.reserve(kBlockedHosts.size() + kBlockedPathFragments.size());
+    for (std::string_view host : kBlockedHosts) {
+        patterns.push_back("*" + std::string(host) + "*");
+    }
+    for (std::string_view frag : kBlockedPathFragments) {
+        patterns.push_back("*" + std::string(frag) + "*");
+    }
+    return patterns;
+}
+
 inline bool isAllowedNavigationUrl(std::string_view rawUrl, bool isMainFrame) {
     if (rawUrl == "about:blank") {
         return true;

@@ -731,6 +731,20 @@ enum MacTestRunner {
         let helperBrokenTarget = runHelperFlow(valid: [false], targetOk: false)
         assertTrue(!helperBrokenTarget.2, "a target that is not the app is never opened")
 
+        assertTrue(StartupPolicy.keepSplash(pageCommitted: false, errorVisible: false), "the splash stays while the page has not arrived")
+        assertTrue(!StartupPolicy.keepSplash(pageCommitted: true, errorVisible: false), "the splash leaves once the page arrives")
+        assertTrue(!StartupPolicy.keepSplash(pageCommitted: false, errorVisible: true), "the splash leaves for an error")
+        assertTrue(StartupPolicy.retryOnNetworkReturn(wasLost: true, errorVisible: true, errorFromNetwork: true), "the page reloads when the network is back")
+        assertTrue(!StartupPolicy.retryOnNetworkReturn(wasLost: false, errorVisible: true, errorFromNetwork: true), "a steady network does not reload")
+        assertTrue(!StartupPolicy.retryOnNetworkReturn(wasLost: true, errorVisible: false, errorFromNetwork: true), "a working page is never reloaded")
+        assertTrue(!StartupPolicy.retryOnNetworkReturn(wasLost: true, errorVisible: true, errorFromNetwork: false), "a crashed page is not reloaded by the network")
+        assertTrue(!PlaybackRetryRule.madeProgress(position: 61, from: 60), "failing at the same spot is not progress")
+        assertTrue(PlaybackRetryRule.madeProgress(position: 90, from: 60), "playing on is progress")
+        assertTrue(!PlaybackRetryRule.madeProgress(position: .nan, from: 0), "unknown position is not progress")
+        let listId = AdBlockerRules.ruleListIdentifier()
+        assertTrue(listId.hasPrefix(AdBlockerRules.ruleListPrefix) && listId == AdBlockerRules.ruleListIdentifier(), "the block list name is stable")
+        assertEqual(AdBlockerRules.staleRuleListIdentifiers(["cinejoy-adblock-rules-v3", "cinejoy-adblock-rules-v4", listId, "other"], current: listId), ["cinejoy-adblock-rules-v3", "cinejoy-adblock-rules-v4"], "old block lists are cleaned up")
+
         print("ALL MACOS SWIFT TESTS PASSED")
     }
 }

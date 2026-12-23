@@ -29,6 +29,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var controlsHideTimer: Timer?
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
+    private var retryBaseSeconds = 0.0
     private let maxRetries = 3
     private var activeURLString: String?
     private var activeHeaders: [String: String] = [:]
@@ -292,7 +293,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 }
                 switch item.status {
                 case .readyToPlay:
-                    self.retryAttempt = 0
+                    self.retryBaseSeconds = seekSeconds.isFinite ? max(0, seekSeconds) : 0
                     item.preferredForwardBufferDuration = 10.0
                     let stayPaused = self.keepPausedAfterRestore
                     self.keepPausedAfterRestore = false
@@ -514,6 +515,12 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     private func schedulePlaybackRetry() {
+        if retryWorkItem != nil {
+            return
+        }
+        if let player = player, PlaybackRetryRule.madeProgress(position: CMTimeGetSeconds(player.currentTime()), from: retryBaseSeconds) {
+            retryAttempt = 0
+        }
         guard retryAttempt < maxRetries,
               let urlString = activeURLString,
               let originalURL = URL(string: urlString) else {
@@ -529,9 +536,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         }
         let delay = 0.5 * pow(2.0, Double(min(retryAttempt, 3)))
         retryAttempt += 1
-        retryWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self = self, self.activeURLString == urlString else { return }
+            guard let self = self else { return }
+            self.retryWorkItem = nil
+            guard self.activeURLString == urlString else { return }
             self.buildAndPresentPlayer(
                 originalURL: originalURL,
                 headers: self.activeHeaders,

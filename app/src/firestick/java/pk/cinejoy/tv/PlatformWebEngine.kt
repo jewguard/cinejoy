@@ -1447,39 +1447,12 @@ object PlatformWebEngine {
         return null;
     }
 
-    function getVisibleElementRect(el, vw, vh, ignoreCull) {
+    function getVisibleElementRect(el, vw, vh, ignoreCull, watchNow) {
         if (!el || !el.getBoundingClientRect) {
             return null;
         }
-        if (el.closest && el.closest("[inert]")) {
-            return null;
-        }
-        if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
-            return null;
-        }
-        if (el.tagName === "INPUT" && (el.type === "hidden" || (el.type === "range" && isSeekControlElement(el)))) {
-            return null;
-        }
-        if (el.tagName === "BUTTON") {
-            var bAria = (el.getAttribute("aria-label") || "").toLowerCase();
-            if (bAria === "scroll left" || bAria === "scroll right" || bAria.indexOf("go to slide ") === 0) {
-                return null;
-            }
-            if ((bAria === "fullscreen" || bAria === "exit fullscreen") && isWatchRoute()) {
-                return null;
-            }
-        }
-        var tabIdx = el.getAttribute("tabindex");
-        if (tabIdx === "-1" && !matchesSelector(el, "a[href], button, input, select, textarea, iframe, .turnstile-slot, [data-sitekey]")) {
-            return null;
-        }
         var rect = el.getBoundingClientRect();
-        var isRangeInput = el.tagName === "INPUT" && el.type === "range";
-        var minH = isRangeInput ? 2 : (isSeekControlElement(el) ? 6 : 12);
-        if (rect.width < 12 || rect.height < minH) {
-            return null;
-        }
-        if (rect.width > vw * 0.92 && rect.height > vh * 0.85) {
+        if (rect.width < 12 || rect.height < 2) {
             return null;
         }
         if (!ignoreCull) {
@@ -1491,13 +1464,44 @@ object PlatformWebEngine {
                 return null;
             }
         }
-        if (el.tagName === "DIV" && !isTurnstileElement(el)) {
-            if (rect.width > vw * 0.70 && rect.height > vh * 0.50 && !isSeekControlElement(el)) {
+        if (rect.width > vw * 0.92 && rect.height > vh * 0.85) {
+            return null;
+        }
+        var onWatch = (typeof watchNow === "boolean") ? watchNow : isWatchRoute();
+        var isSeek = onWatch && isSeekControlElement(el);
+        var tag = el.tagName;
+        var isRangeInput = tag === "INPUT" && el.type === "range";
+        if (rect.height < (isRangeInput ? 2 : (isSeek ? 6 : 12))) {
+            return null;
+        }
+        if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") {
+            return null;
+        }
+        if (tag === "INPUT" && (el.type === "hidden" || (isRangeInput && isSeek))) {
+            return null;
+        }
+        if (tag === "BUTTON") {
+            var bAria = (el.getAttribute("aria-label") || "").toLowerCase();
+            if (bAria === "scroll left" || bAria === "scroll right" || bAria.indexOf("go to slide ") === 0) {
                 return null;
             }
-            var divTxt = (el.innerText || "").replace(/\s+/g, "").trim();
-            if (!el.getAttribute("aria-label") && !el.getAttribute("title") && !divTxt &&
-                el.querySelector("img, picture, svg") && !el.querySelector("button, a, input")) {
+            if ((bAria === "fullscreen" || bAria === "exit fullscreen") && onWatch) {
+                return null;
+            }
+        }
+        if (el.getAttribute("tabindex") === "-1" && !matchesSelector(el, "a[href], button, input, select, textarea, iframe, .turnstile-slot, [data-sitekey]")) {
+            return null;
+        }
+        if (el.closest && el.closest("[inert]")) {
+            return null;
+        }
+        if (tag === "DIV" && !isTurnstileElement(el)) {
+            if (rect.width > vw * 0.70 && rect.height > vh * 0.50 && !isSeek) {
+                return null;
+            }
+            if (!el.getAttribute("aria-label") && !el.getAttribute("title") &&
+                el.querySelector("img, picture, svg") && !el.querySelector("button, a, input") &&
+                !(el.innerText || "").replace(/\s+/g, "")) {
                 return null;
             }
         }
@@ -1505,10 +1509,10 @@ object PlatformWebEngine {
         if (!style || style.display === "none" || style.visibility === "hidden" || style.pointerEvents === "none") {
             return null;
         }
-        if (parseFloat(style.opacity || "1") <= 0.05 && !isSeekControlElement(el)) {
+        if (parseFloat(style.opacity || "1") <= 0.05 && !isSeek) {
             return null;
         }
-        if (el.offsetParent === null && style.position !== "fixed" && style.position !== "sticky" && el.tagName !== "BODY") {
+        if (el.offsetParent === null && style.position !== "fixed" && style.position !== "sticky" && tag !== "BODY") {
             return null;
         }
         return rect;
@@ -1533,20 +1537,11 @@ object PlatformWebEngine {
             if (!href) {
                 continue;
             }
-            var key = href;
-            var rawTxt = (item.el.innerText || "").replace(/\s+/g, " ").trim();
-            var isAction = /^(resume|play|watch|more info)$/i.test(rawTxt);
-            var area = item.width * item.height;
-            if (!inPreview && item.el.parentElement) {
-                if (!hrefBest[key]) {
-                    hrefBest[key] = [];
+            if (inPreview || item.el.parentElement) {
+                if (!hrefBest[href]) {
+                    hrefBest[href] = [];
                 }
-                hrefBest[key].push({ idx: i, parent: item.el.parentElement, area: area, isAction: isAction, rawTxt: rawTxt });
-            } else if (inPreview) {
-                if (!hrefBest[key]) {
-                    hrefBest[key] = [];
-                }
-                hrefBest[key].push({ idx: i, isAction: isAction, rawTxt: rawTxt });
+                hrefBest[href].push({ idx: i, parent: item.el.parentElement, area: item.width * item.height, isAction: false, rawTxt: "" });
             }
         }
 
@@ -1554,6 +1549,10 @@ object PlatformWebEngine {
             var group = hrefBest[k];
             if (group.length < 2) {
                 continue;
+            }
+            for (var gt = 0; gt < group.length; gt++) {
+                group[gt].rawTxt = (rawList[group[gt].idx].el.innerText || "").replace(/\s+/g, " ").trim();
+                group[gt].isAction = /^(resume|play|watch|more info)$/i.test(group[gt].rawTxt);
             }
             if (inPreview) {
                 var hasNamed = false;
@@ -1740,8 +1739,27 @@ object PlatformWebEngine {
 
     var SCAN_CACHE_MAX_AGE_MS = 1500;
     var LAYOUT_ATTRS = ["class", "style", "hidden", "aria-hidden", "aria-expanded", "open", "disabled"];
+    var PRESCAN_WINDOW_MS = 4000;
+    var PRESCAN_DELAY_MS = 40;
+    var PRESCAN_MIN_GAP_MS = 200;
     function markLayoutDirty() {
         state.layoutEpoch = (state.layoutEpoch || 0) + 1;
+        schedulePrescan();
+    }
+    function runPrescan() {
+        state.prescanTimer = null;
+        state.lastPrescanAt = Date.now();
+        if (isWatchRoute() || document.hidden || Date.now() - state.lastMoveAt >= PRESCAN_WINDOW_MS) {
+            return;
+        }
+        scanElements("layout");
+    }
+    function schedulePrescan(afterScroll) {
+        if (state.prescanTimer || !state.lastMoveAt || Date.now() - state.lastMoveAt >= PRESCAN_WINDOW_MS || isWatchRoute()) {
+            return;
+        }
+        var gap = afterScroll ? 0 : PRESCAN_MIN_GAP_MS - (Date.now() - (state.lastPrescanAt || 0));
+        state.prescanTimer = setTimeout(runPrescan, Math.max(PRESCAN_DELAY_MS, gap));
     }
     function withoutFocusClass(value) {
         return (" " + String(value || "") + " ").replace(" " + FOCUS_CLASS + " ", " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
@@ -1784,6 +1802,11 @@ object PlatformWebEngine {
             window.addEventListener("animationend", markLayoutDirty, opts);
             document.addEventListener("visibilitychange", function() {
                 if (document.hidden) {
+                    if (state.prescanTimer) {
+                        clearTimeout(state.prescanTimer);
+                        state.prescanTimer = null;
+                    }
+                    state.lastMoveAt = 0;
                     stopLayoutWatch();
                 }
             });
@@ -1840,17 +1863,18 @@ object PlatformWebEngine {
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var activeOverlay = (typeof knownOverlay !== "undefined") ? knownOverlay : findActiveOverlay(vw, vh);
-        if (useCache === "layout" && state.cacheTime > 0 && canReuseScan(now, activeOverlay || null)) {
+        if (useCache && state.cacheTime > 0 && canReuseScan(now, activeOverlay || null)) {
             return state.spatialMap;
         }
         var scope = activeOverlay || document;
         var inPreview = !!(activeOverlay && activeOverlay.classList && activeOverlay.classList.contains("preview"));
         var nodes = scope.querySelectorAll(SELECTOR);
         var map = [];
+        var onWatchNow = isWatchRoute();
 
         for (var i = 0; i < nodes.length; i++) {
             var el = nodes[i];
-            var rect = getVisibleElementRect(el, vw, vh, !!activeOverlay);
+            var rect = getVisibleElementRect(el, vw, vh, !!activeOverlay, onWatchNow);
             if (!rect) {
                 continue;
             }
@@ -1978,6 +2002,11 @@ object PlatformWebEngine {
         }
         if (didScroll) {
             state.cacheTime = 0;
+            if (state.prescanTimer) {
+                clearTimeout(state.prescanTimer);
+                state.prescanTimer = null;
+            }
+            schedulePrescan(true);
         }
     }
 
@@ -2396,6 +2425,7 @@ object PlatformWebEngine {
     }
 
     function move(direction, isRepeat) {
+        state.lastMoveAt = Date.now();
         reconcileInputFocus(false);
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
@@ -3427,47 +3457,32 @@ object PlatformWebEngine {
             configurable: false
         });
     } catch (eSync) {}
+    var navApi = {
+        initialized: true,
+        refresh: refresh,
+        move: move,
+        activateOrTap: activateOrTap,
+        dismissActiveOverlay: dismissActiveOverlay,
+        toggleVideo: toggleVideo,
+        setVideoPlaying: setVideoPausedState,
+        seekVideo: seekVideo,
+        releaseOverlay: releaseOverlaySafely,
+        reconcileInputFocus: function() { return reconcileInputFocus(true); },
+        blurFocusedInput: blurFocusedInput,
+        exitInputDown: exitInputDown,
+        onUpdateCardMounted: onUpdateCardMounted,
+        jumpToQuickNav: jumpToQuickNav,
+        getCount: function() { return state.spatialMap.length; }
+    };
     try {
         Object.defineProperty(window, "__cinejoySpatialNav", {
-            value: Object.freeze({
-                initialized: true,
-                refresh: refresh,
-                move: move,
-                activateOrTap: activateOrTap,
-                dismissActiveOverlay: dismissActiveOverlay,
-                toggleVideo: toggleVideo,
-                setVideoPlaying: setVideoPausedState,
-                seekVideo: seekVideo,
-                releaseOverlay: releaseOverlaySafely,
-                reconcileInputFocus: function() { return reconcileInputFocus(true); },
-                blurFocusedInput: blurFocusedInput,
-                exitInputDown: exitInputDown,
-                onUpdateCardMounted: onUpdateCardMounted,
-                jumpToQuickNav: jumpToQuickNav,
-                getCount: function() { return state.spatialMap.length; }
-            }),
+            value: Object.freeze(navApi),
             writable: false,
             enumerable: false,
             configurable: false
         });
     } catch (eNav) {
-        window.__cinejoySpatialNav = {
-            initialized: true,
-            refresh: refresh,
-            move: move,
-            activateOrTap: activateOrTap,
-            dismissActiveOverlay: dismissActiveOverlay,
-            toggleVideo: toggleVideo,
-            setVideoPlaying: setVideoPausedState,
-            seekVideo: seekVideo,
-            releaseOverlay: releaseOverlaySafely,
-            reconcileInputFocus: function() { return reconcileInputFocus(true); },
-            blurFocusedInput: blurFocusedInput,
-            exitInputDown: exitInputDown,
-            onUpdateCardMounted: onUpdateCardMounted,
-            jumpToQuickNav: jumpToQuickNav,
-            getCount: function() { return state.spatialMap.length; }
-        };
+        window.__cinejoySpatialNav = navApi;
     }
 
     try {

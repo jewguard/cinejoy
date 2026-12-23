@@ -1,7 +1,7 @@
 import AppKit
 import Darwin
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var mainWindowController: MainWindowController?
     private let updater = GitHubUpdater()
@@ -61,14 +61,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updater.shutdown()
     }
 
+    private func menuItem(_ title: String, _ action: Selector, _ key: String, _ mask: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = mask
+        item.target = self
+        return item
+    }
+
     private func buildMainMenu() {
         let mainMenu = NSMenu()
+        let appName = "CineJoy"
 
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(menuItem("Settings...", #selector(handleOpenSettings), ","))
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Hide \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthers)
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(
-            withTitle: "Quit CineJoy",
+            withTitle: "Quit \(appName)",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -84,30 +102,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(menuItem("Search", #selector(handleOpenSearch), "f"))
         editMenuItem.submenu = editMenu
 
         let viewMenuItem = NSMenuItem()
         mainMenu.addItem(viewMenuItem)
         let viewMenu = NSMenu(title: "View")
-        let reloadItem = NSMenuItem(
-            title: "Reload",
-            action: #selector(handleReload),
-            keyEquivalent: "r"
-        )
-        reloadItem.target = self
-        viewMenu.addItem(reloadItem)
-
-        let fsItem = NSMenuItem(
-            title: "Toggle Full Screen",
-            action: #selector(handleToggleFullScreen),
-            keyEquivalent: "f"
-        )
-        fsItem.keyEquivalentModifierMask = [.command, .control]
-        fsItem.target = self
-        viewMenu.addItem(fsItem)
+        viewMenu.addItem(menuItem("Back", #selector(handleBack), "["))
+        viewMenu.addItem(menuItem("Forward", #selector(handleForward), "]"))
+        viewMenu.addItem(menuItem("Home", #selector(handleHome), "h", [.command, .shift]))
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(menuItem("Reload", #selector(handleReload), "r"))
+        viewMenu.addItem(menuItem("Toggle Full Screen", #selector(handleToggleFullScreen), "f", [.command, .control]))
         viewMenuItem.submenu = viewMenu
 
+        let windowMenuItem = NSMenuItem()
+        mainMenu.addItem(windowMenuItem)
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(NSMenuItem.separator())
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        NSApp.windowsMenu = windowMenu
+
         NSApp.mainMenu = mainMenu
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let main = mainWindowController
+        switch menuItem.action {
+        case #selector(handleOpenSettings), #selector(handleOpenSearch), #selector(handleHome), #selector(handleReload), #selector(handleToggleFullScreen):
+            return main != nil
+        case #selector(handleBack):
+            return main?.canGoBack ?? false
+        case #selector(handleForward):
+            return main?.canGoForward ?? false
+        default:
+            return true
+        }
+    }
+
+    @objc private func handleOpenSettings() {
+        mainWindowController?.openSettings()
+    }
+
+    @objc private func handleOpenSearch() {
+        mainWindowController?.openSearch()
+    }
+
+    @objc private func handleBack() {
+        mainWindowController?.goBack()
+    }
+
+    @objc private func handleForward() {
+        mainWindowController?.goForward()
+    }
+
+    @objc private func handleHome() {
+        mainWindowController?.goHome()
     }
 
     @objc private func handleReload() {

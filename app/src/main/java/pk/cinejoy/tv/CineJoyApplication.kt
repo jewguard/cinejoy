@@ -70,6 +70,11 @@ class CineJoyApplication : Application() {
             }
         }
 
+        fun isRepeatCrash(nowMs: Long, lastCrashMs: Long): Boolean {
+            val sinceLast = nowMs - lastCrashMs
+            return lastCrashMs > 0L && sinceLast in 0L until CRASH_COOLDOWN_MS
+        }
+
         fun consumeRecoveryUrl(context: Context): String {
             return try {
                 val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -86,7 +91,22 @@ class CineJoyApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installUncaughtExceptionHandler()
+        prewarmScriptsAsync()
         prewarmDnsAsync()
+    }
+
+    private fun prewarmScriptsAsync() {
+        try {
+            Thread({
+                try {
+                    SpatialNavigationEngine.prewarmScripts()
+                } catch (_: Throwable) {
+                }
+            }, "CineJoyScriptWarm").apply {
+                isDaemon = true
+            }.start()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun prewarmDnsAsync() {
@@ -162,7 +182,7 @@ class CineJoyApplication : Application() {
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
             val lastCrash = prefs.getLong(KEY_LAST_CRASH_AT, 0L)
-            if (now - lastCrash < CRASH_COOLDOWN_MS) {
+            if (isRepeatCrash(now, lastCrash)) {
                 prefs.edit().remove(KEY_LAST_URL).commit()
                 false
             } else {

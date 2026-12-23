@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import Network
 import WebKit
 
 private final class WeakMacScriptHandler: NSObject, WKScriptMessageHandler {
@@ -250,10 +251,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private static let autoUpdateEnabledKey = "cinejoy_mac_auto_update_enabled"
     private static let maxCrashRecoveries = 3
     private static let crashWindowSeconds: TimeInterval = 30.0
-    private static let splashTimeoutSeconds: TimeInterval = 3.5
     private static let blankWatchdogDelaySeconds: TimeInterval = 12.0
     private static let maxPopups = 3
     private static let blankPageJS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
+
+    static let openSettingsJS = "(function(){try{if(location.pathname===\"/settings\"||location.pathname===\"/settings/\"){window.scrollTo(0,0);return \"here\";}var a=document.querySelector('a[href=\"/settings\"],a[href=\"/settings/\"]');if(a){a.click();return \"clicked\";}location.assign(\"/settings\");return \"assigned\";}catch(e){return \"error\";}})()"
+    static let openSearchJS = "(function(){try{var sel='input[type=\"search\"],input[name=\"q\"],input[placeholder*=\"earch\"]';function grab(){var i=document.querySelector(sel);if(!i&&location.pathname.indexOf(\"/search\")===0){i=document.querySelector('input[type=\"text\"],input:not([type])');}if(i&&!i.disabled){i.focus();if(typeof i.select===\"function\"){i.select();}return true;}return false;}if(grab()){return \"focused\";}var a=document.querySelector('a[href=\"/search\"],a[href^=\"/search?\"],a[href^=\"/search/\"]');if(!a){location.assign(\"/search\");return \"assigned\";}a.click();var n=0;var t=setInterval(function(){n++;if(grab()||n>=30){clearInterval(t);}},100);return \"clicked\";}catch(e){return \"error\";}})()"
 
     private let updater: GitHubUpdater
     private var webView: WKWebView!
@@ -261,6 +264,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var splashOverlay: NSView?
     private var splashTimeoutTimer: Timer?
     private var splashDismissed = false
+    private var splashNoticeLabel: NSTextField?
+    private var splashTimedOut = false
+    private var hasCommittedPage = false
+    private var errorFromNetwork = false
+    private var pathMonitor: NWPathMonitor?
+    private var pathWasLost = false
     private var errorOverlay: NSView?
     private var errorMessageLabel: NSTextField?
     private var errorStatusLabel: NSTextField?
@@ -285,6 +294,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var lastNativeUserInputTime: TimeInterval = 0
     private var inputEventMonitor: Any?
     private var isConfirmationSheetOpen = false
+    private var isFullscreenTransitioning = false
 
     init(updater: GitHubUpdater) {
         self.updater = updater
@@ -329,6 +339,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             NSEvent.removeMonitor(monitor)
             inputEventMonitor = nil
         }
+        pathMonitor?.cancel()
         splashTimeoutTimer?.invalidate()
         errorRetryTimer?.invalidate()
         blankWatchdogTimer?.invalidate()
@@ -362,14 +373,96 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             if (raw as? Bool) == true {
                 return
             }
-            self?.window?.toggleFullScreen(nil)
+            self?.toggleWindowFullscreen()
         }
     }
 
+    private func toggleWindowFullscreen() {
+        guard let win = window, !isFullscreenTransitioning else { return }
+        win.toggleFullScreen(nil)
+    }
+
+    private func exitWindowFullscreenIfNeeded() {
+        guard let win = window, win.styleMask.contains(.fullScreen), !isFullscreenTransitioning else { return }
+        win.toggleFullScreen(nil)
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        isFullscreenTransitioning = true
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        isFullscreenTransitioning = false
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        isFullscreenTransitioning = false
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        isFullscreenTransitioning = true
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        isFullscreenTransitioning = false
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        isFullscreenTransitioning = false
+    }
+
     override func cancelOperation(_ sender: Any?) {
-        if let win = window, win.styleMask.contains(.fullScreen) {
-            win.toggleFullScreen(nil)
+        if errorOverlay != nil || !AdBlockerRules.isCineJoyHttpsURL(webView?.url) {
+            exitWindowFullscreenIfNeeded()
         }
+    }
+
+    var canGoBack: Bool {
+        return errorOverlay == nil && (webView?.canGoBack ?? false)
+    }
+
+    var canGoForward: Bool {
+        return errorOverlay == nil && (webView?.canGoForward ?? false)
+    }
+
+    func goBack() {
+        guard errorOverlay == nil, webView.canGoBack else { return }
+        webView.goBack()
+    }
+
+    func goForward() {
+        guard errorOverlay == nil, webView.canGoForward else { return }
+        webView.goForward()
+    }
+
+    func goHome() {
+        hasStartedInitialLoad = true
+        if errorOverlay != nil {
+            hideErrorOverlay()
+        }
+        webView.load(URLRequest(url: Self.homeURL))
+    }
+
+    func openSettings() {
+        openAppRoute("/settings", script: Self.openSettingsJS)
+    }
+
+    func openSearch() {
+        openAppRoute("/search", script: Self.openSearchJS)
+    }
+
+    private func openAppRoute(_ path: String, script: String) {
+        guard errorOverlay == nil, AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+            if errorOverlay != nil {
+                hideErrorOverlay()
+            }
+            hasStartedInitialLoad = true
+            if let url = URL(string: path, relativeTo: Self.homeURL)?.absoluteURL {
+                webView.load(URLRequest(url: url))
+            }
+            return
+        }
+        webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -377,6 +470,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             NSEvent.removeMonitor(monitor)
             inputEventMonitor = nil
         }
+        pathMonitor?.cancel()
         splashTimeoutTimer?.invalidate()
         splashTimeoutTimer = nil
         errorRetryTimer?.invalidate()
@@ -483,7 +577,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         attachBrandedSplashOverlay(in: rootView)
 
         let initialURL = loadSavedURL()
-        AdBlockerRules.compileContentRuleList { [weak self] ruleList in
+        startPathMonitor()
+        lastFailedURL = initialURL
+        AdBlockerRules.loadContentRuleList { [weak self] ruleList in
             guard let self = self else { return }
             if let list = ruleList {
                 self.compiledContentRuleList = list
@@ -536,20 +632,87 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         stack.addArrangedSubview(logoView)
         stack.addArrangedSubview(accentBar)
         overlay.addSubview(stack)
+
+        let notice = NSTextField(labelWithString: StartupPolicy.slowMessage)
+        notice.translatesAutoresizingMaskIntoConstraints = false
+        notice.textColor = NSColor(white: 0.72, alpha: 1.0)
+        notice.font = NSFont.systemFont(ofSize: 14)
+        notice.alignment = .center
+        notice.isHidden = true
+        overlay.addSubview(notice)
+        splashNoticeLabel = notice
         rootView.addSubview(overlay)
 
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
+            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            notice.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 22),
+            notice.centerXAnchor.constraint(equalTo: overlay.centerXAnchor)
         ])
 
         splashOverlay = overlay
         splashTimeoutTimer?.invalidate()
-        let timer = Timer(timeInterval: Self.splashTimeoutSeconds, repeats: false) { [weak self] _ in
-            self?.dismissSplash()
+        let timer = Timer(timeInterval: StartupPolicy.splashSeconds, repeats: false) { [weak self] _ in
+            self?.handleSplashTimeout()
         }
         RunLoop.main.add(timer, forMode: .common)
         splashTimeoutTimer = timer
+    }
+
+    private func handleSplashTimeout() {
+        splashTimedOut = true
+        guard StartupPolicy.keepSplash(pageCommitted: hasCommittedPage, errorVisible: errorOverlay != nil) else {
+            dismissSplash()
+            return
+        }
+        splashNoticeLabel?.isHidden = false
+        splashTimeoutTimer?.invalidate()
+        let timer = Timer(timeInterval: StartupPolicy.slowLoadSeconds - StartupPolicy.splashSeconds, repeats: false) { [weak self] _ in
+            self?.handleSlowInitialLoad()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        splashTimeoutTimer = timer
+    }
+
+    private func handleSlowInitialLoad() {
+        guard !splashDismissed, !isRestartingForUpdate else { return }
+        dismissSplash()
+        guard StartupPolicy.keepSplash(pageCommitted: hasCommittedPage, errorVisible: errorOverlay != nil) else { return }
+        showErrorOverlay(message: StartupPolicy.slowMessage, allowAutoRetry: false, fromNetwork: true)
+    }
+
+    private func startPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            DispatchQueue.main.async { [weak self] in
+                self?.handlePathChange(online: online)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "pk.cinejoy.path", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func handlePathChange(online: Bool) {
+        guard online else {
+            pathWasLost = true
+            return
+        }
+        guard pathWasLost else { return }
+        pathWasLost = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + StartupPolicy.networkReturnDelaySeconds) { [weak self] in
+            guard let self = self,
+                  StartupPolicy.retryOnNetworkReturn(
+                      wasLost: true,
+                      errorVisible: self.errorOverlay != nil,
+                      errorFromNetwork: self.errorFromNetwork
+                  ) else { return }
+            self.errorRetryTimer?.invalidate()
+            self.errorRetryTimer = nil
+            self.failedAttempts = 0
+            self.errorStatusLabel?.stringValue = "Back online. Reloading..."
+            self.webView.load(URLRequest(url: self.lastFailedURL))
+        }
     }
 
     private func dismissSplash() {
@@ -559,6 +722,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         splashDismissed = true
         guard let overlay = splashOverlay else { return }
         splashOverlay = nil
+        splashNoticeLabel = nil
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.10
             overlay.animator().alphaValue = 0.0
@@ -931,9 +1095,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         case "toggleFullscreen":
             toggleFullscreen()
         case "exitNativeFullscreen":
-            if let win = window, win.styleMask.contains(.fullScreen) {
-                win.toggleFullScreen(nil)
-            }
+            exitWindowFullscreenIfNeeded()
         default:
             break
         }
@@ -1043,7 +1205,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         cancelBlankWatchdog()
+        hasCommittedPage = true
         hideErrorOverlay()
+        if splashTimedOut {
+            dismissSplash()
+        }
         failedAttempts = 0
         rotateBridgeToken(for: webView.url)
         pushBridgeTokenToWeb()
@@ -1179,10 +1345,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         dismissSplash()
         let target = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url ?? Self.homeURL
         lastFailedURL = AdBlockerRules.isCineJoyHttpsURL(target) ? target : Self.homeURL
-        showErrorOverlay(message: error.localizedDescription)
+        showErrorOverlay(message: error.localizedDescription, fromNetwork: true)
     }
 
-    private func showErrorOverlay(message: String, allowAutoRetry: Bool = true) {
+    private func showErrorOverlay(message: String, allowAutoRetry: Bool = true, fromNetwork: Bool = false) {
+        errorFromNetwork = fromNetwork
         guard let rootView = window?.contentView else { return }
         if errorOverlay == nil {
             let overlay = NSView(frame: rootView.bounds)

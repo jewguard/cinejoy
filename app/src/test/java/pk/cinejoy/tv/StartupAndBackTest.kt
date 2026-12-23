@@ -94,4 +94,33 @@ class StartupAndBackTest {
         state.onStarted()
         assertTrue("the retry load is ready again", state.shouldReportReady())
     }
+
+    @Test
+    fun splashStaysUntilThePageOrAnErrorShows() {
+        assertTrue(MainActivity.shouldKeepSplash(pageCommitted = false, errorVisible = false))
+        assertFalse(MainActivity.shouldKeepSplash(pageCommitted = true, errorVisible = false))
+        assertFalse(MainActivity.shouldKeepSplash(pageCommitted = false, errorVisible = true))
+    }
+
+    @Test
+    fun networkReturnRetriesOnlyFromTheErrorScreen() {
+        assertTrue(MainActivity.shouldRetryOnNetworkReturn(errorVisible = true, needsWebViewRecreation = false))
+        assertFalse(MainActivity.shouldRetryOnNetworkReturn(errorVisible = false, needsWebViewRecreation = false))
+        assertFalse(MainActivity.shouldRetryOnNetworkReturn(errorVisible = true, needsWebViewRecreation = true))
+    }
+
+    @Test
+    fun pictureInPictureStartsFromTheVideoArea() {
+        assertEquals(listOf(0, 0, 1920, 1080), MainActivity.centeredVideoBounds(1920, 1080)?.toList())
+        assertEquals(listOf(280, 0, 2200, 1080), MainActivity.centeredVideoBounds(2480, 1080)?.toList())
+        assertEquals(listOf(0, 896, 1080, 1503), MainActivity.centeredVideoBounds(1080, 2400)?.toList())
+        assertEquals(null, MainActivity.centeredVideoBounds(0, 1080))
+    }
+
+    @Test
+    fun scriptsAreBuiltOnceAndReused() {
+        SpatialNavigationEngine.prewarmScripts()
+        assertTrue(SpatialNavigationEngine.buildDocumentStartCoreScript() === SpatialNavigationEngine.buildDocumentStartCoreScript())
+        assertTrue(PlatformWebEngine.buildDocumentStartScript() === PlatformWebEngine.buildDocumentStartScript())
+    }
 }

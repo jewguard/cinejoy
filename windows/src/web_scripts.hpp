@@ -6,7 +6,7 @@
 
 namespace cinejoy::scripts {
 
-inline constexpr std::array<const wchar_t*, 32> kDocumentStartScriptChunks = {
+inline constexpr std::array<const wchar_t*, 33> kDocumentStartScriptChunks = {
 LR"CJJS0(
 (function() {
     if (window !== window.top) {
@@ -447,6 +447,7 @@ LR"CJJS4(                if (src) {
             vid.__cjStallBound = true;
             var stallTimer = null;
             var stallAttempts = 0;
+            var MAX_STALL_ATTEMPTS = 12;
             var lastProgressTime = vid.currentTime || 0;
             var gapTimer = null;
             function clearStallTimer() {
@@ -476,7 +477,7 @@ LR"CJJS4(                if (src) {
                 return false;
             }
             function scheduleStallRecovery() {
-                if (stallTimer || gapTimer || stallAttempts >= 3 || vid.paused || vid.ended) {
+                if (stallTimer || gapTimer || stallAttempts >= MAX_STALL_ATTEMPTS || vid.paused || vid.ended) {
 )CJJS4",
 LR"CJJS5(                    return;
                 }
@@ -520,7 +521,7 @@ LR"CJJS5(                    return;
                         stallAttempts = 0;
                         return;
                     }
-                    if (stallAttempts >= 3) {
+                    if (stallAttempts >= MAX_STALL_ATTEMPTS) {
                         return;
                     }
                     stallAttempts++;
@@ -528,13 +529,14 @@ LR"CJJS5(                    return;
                         var nudged = tryNudgeGap(nowTime);
                         if (!nudged && !vid.seeking && vid.readyState >= 1 && isFinite(nowTime) && nowTime > 0) {
                             vid.currentTime = nowTime + 0.05;
+                            lastProgressTime = vid.currentTime || 0;
                         }
                         var p = vid.play();
                         if (p && typeof p.catch === "function") {
                             p.catch(function() {});
                         }
                     } catch (eRec) {}
-                }, 2500);
+                }, stallAttempts < 3 ? 2500 : 10000);
             }
             vid.addEventListener("stalled", scheduleStallRecovery);
             vid.addEventListener("waiting", scheduleStallRecovery);
@@ -557,6 +559,28 @@ LR"CJJS5(                    return;
                 clearStallTimer();
                 stallAttempts = 0;
             });
+            vid.__cjStallKick = function() {
+                clearStallTimer();
+                stallAttempts = 0;
+                lastProgressTime = vid.currentTime || 0;
+                if (!vid.paused && !vid.ended && vid.readyState < 3) {
+                    scheduleStallRecovery();
+                }
+            };
+)CJJS5",
+LR"CJJS30(            if (!window.__cjStallOnlineBound) {
+                window.__cjStallOnlineBound = true;
+                window.addEventListener("online", function() {
+                    try {
+                        var vids = document.querySelectorAll("video");
+                        for (var vi = 0; vi < vids.length; vi++) {
+                            if (typeof vids[vi].__cjStallKick === "function") {
+                                vids[vi].__cjStallKick();
+                            }
+                        }
+                    } catch (eOnline) {}
+                });
+            }
         } catch (e) {}
     };
 
@@ -585,7 +609,7 @@ LR"CJJS5(                    return;
         }
         var pathAndQuery = "";
         try {
-)CJJS5",
+)CJJS30",
 LR"CJJS6(            var u = new URL(String(url), location.href);
             pathAndQuery = (u.pathname || "") + (u.search || "");
         } catch (eUrl) {
@@ -2442,7 +2466,6 @@ LR"CJJS25(                var dot = document.createElement("span");
                 return;
             }
 
-
             var header = document.createElement("div");
             header.className = "cj-up-head";
             var title = document.createElement("span");
@@ -2802,25 +2825,24 @@ LR"CJJS28(            document.documentElement.classList.remove("cinejoy-watch-a
         };
     }
 
-    if (window.history) {
-        var origPush = window.history.pushState;
-        if (typeof origPush === "function") {
-            window.history.pushState = function() {
-                var r = origPush.apply(this, arguments);
-                scheduleImmediateRefresh();
-                return r;
-            };
-        }
-        var origReplace = window.history.replaceState;
-        if (typeof origReplace === "function") {
-            window.history.replaceState = function() {
-                var r = origReplace.apply(this, arguments);
-                scheduleImmediateRefresh();
-                return r;
-            };
-        }
+    var lastRoutePath = location.pathname;
+    function onHistoryChange() {
+        var samePage = location.pathname === lastRoutePath;
+        lastRoutePath = location.pathname;
+        (samePage ? scheduleRefresh : scheduleImmediateRefresh)();
     }
-    window.addEventListener("popstate", scheduleImmediateRefresh);
+
+    ["pushState", "replaceState"].forEach(function(name) {
+        var original = window.history && window.history[name];
+        if (typeof original === "function") {
+            window.history[name] = function() {
+                var ret = original.apply(this, arguments);
+                onHistoryChange();
+                return ret;
+            };
+        }
+    });
+    window.addEventListener("popstate", onHistoryChange);
 
     try {
         localStorage.setItem("cinejoy_notice_seen", "2026-10-fixed-4k-no-ads");

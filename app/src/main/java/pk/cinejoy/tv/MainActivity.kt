@@ -13,7 +13,12 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.Rect
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -68,6 +73,8 @@ class MainActivity : AppCompatActivity() {
         const val BETA_SITE_URL = "https://beta.jewguard.dev"
         private const val NATIVE_BRIDGE_NAME = "__cinejoyNative"
         private const val SPLASH_FALLBACK_TIMEOUT_MS = 3500L
+        private const val SLOW_LOAD_LIMIT_MS = 20_000L
+        private const val NETWORK_RETURN_DELAY_MS = 600L
         private const val MAX_WEBVIEW_CRASH_RECOVERIES = 3
         private const val CRASH_WINDOW_MS = 30_000L
         private const val BLANK_WATCHDOG_DELAY_MS = 12_000L
@@ -95,6 +102,28 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
             return isExoPlaying || (isOnWatchRoute && isWebVideoPlaying)
+        }
+
+        fun shouldKeepSplash(pageCommitted: Boolean, errorVisible: Boolean): Boolean {
+            return !pageCommitted && !errorVisible
+        }
+
+        fun shouldRetryOnNetworkReturn(errorVisible: Boolean, needsWebViewRecreation: Boolean): Boolean {
+            return errorVisible && !needsWebViewRecreation
+        }
+
+        fun centeredVideoBounds(width: Int, height: Int): IntArray? {
+            if (width <= 0 || height <= 0) {
+                return null
+            }
+            val fitHeight = width * 9 / 16
+            if (fitHeight <= height) {
+                val top = (height - fitHeight) / 2
+                return intArrayOf(0, top, width, top + fitHeight)
+            }
+            val fitWidth = height * 16 / 9
+            val left = (width - fitWidth) / 2
+            return intArrayOf(left, 0, left + fitWidth, height)
         }
         private const val BLANK_PAGE_JS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
 
@@ -174,7 +203,11 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isWebViewDestroyed = false
     private var isWebViewPaused = false
-    private var isWatchSurfaceTransparent = false
+    private var isWatchSurfaceActive = false
+    private var isMainFrameCommitted = false
+    private var isSystemSplashReleased = false
+    private var splashNoticeView: TextView? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var isInitialContentReady = false
     private var isForegroundPausedForBackground = false
     private var isWebVideoPlaying = false
@@ -203,7 +236,9 @@ class MainActivity : AppCompatActivity() {
             isDaemon = true
         }
     }
-    private val splashFallbackRunnable = Runnable { markInitialContentReady() }
+    private val splashFallbackRunnable = Runnable { onSplashFallback() }
+    private val slowLoadRunnable = Runnable { onSlowInitialLoad() }
+    private val networkReturnRunnable = Runnable { retryAfterNetworkReturn() }
 
     private fun runIfTrustedOrigin(token: String?, action: () -> Unit) {
         runOnUiThread {
@@ -286,15 +321,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleBridgeAction(type: String, obj: JSONObject?) {
         when (type) {
-            "releaseVideoOverlay" -> {
-                isWebVideoPlaying = false
-                updatePictureInPictureParamsIfActive()
-            }
-            "setWatchSurfaceTransparent" -> setWatchSurfaceTransparent(obj?.optBoolean("transparent", false) ?: false)
-            "setWebVideoPlaying" -> {
-                isWebVideoPlaying = obj?.optBoolean("playing", false) ?: false
-                updatePictureInPictureParamsIfActive()
-            }
+            "releaseVideoOverlay" -> updateWebVideoPlaying(false)
+            "setWatchSurfaceTransparent" -> setWatchSurfaceActive(obj?.optBoolean("transparent", false) ?: false)
+            "setWebVideoPlaying" -> updateWebVideoPlaying(obj?.optBoolean("playing", false) ?: false)
             "enterPictureInPicture" -> {
                 if (!BuildConfig.IS_TV_PLATFORM && hasRecentNativeUserGesture()) {
                     tryEnterPictureInPicture()
@@ -535,21 +564,21 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun releaseVideoOverlay(token: String?) {
             runIfTrustedOrigin(token) {
-                isWebVideoPlaying = false
+                updateWebVideoPlaying(false)
             }
         }
 
         @JavascriptInterface
         fun setWatchSurfaceTransparent(token: String?, transparent: Boolean) {
             runIfTrustedOrigin(token) {
-                this@MainActivity.setWatchSurfaceTransparent(transparent)
+                setWatchSurfaceActive(transparent)
             }
         }
 
         @JavascriptInterface
         fun setWebVideoPlaying(token: String?, playing: Boolean) {
             runIfTrustedOrigin(token) {
-                isWebVideoPlaying = playing
+                updateWebVideoPlaying(playing)
             }
         }
 
@@ -665,7 +694,7 @@ class MainActivity : AppCompatActivity() {
         configureDisplayCutoutMode()
 
         splashScreen.setKeepOnScreenCondition {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isInitialContentReady
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isInitialContentReady && !isSystemSplashReleased
         }
         splashScreen.setOnExitAnimationListener { splashViewProvider ->
             if (BuildConfig.IS_TV_PLATFORM) {
@@ -717,9 +746,7 @@ class MainActivity : AppCompatActivity() {
                 pipReceiverRegistered = true
             }
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            attachBrandedSplashOverlay(opaqueDark)
-        }
+        attachBrandedSplashOverlay(opaqueDark)
 
         val appCtx = applicationContext
         val uaPrefs = getSharedPreferences("cinejoy_ua_cache", Context.MODE_PRIVATE)
@@ -798,6 +825,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val initialUrl = CineJoyApplication.consumeRecoveryUrl(this)
+        lastFailedUrl = initialUrl
         syncOrientationForRoute(initialUrl.contains("/watch/"))
         enterFullscreenImmersiveMode()
         cinejoyWebView.loadUrl(initialUrl)
@@ -832,7 +860,7 @@ class MainActivity : AppCompatActivity() {
                 reportNativePlayerPositionToWeb(positionMs)
             },
             onIsPlayingChangedCallback = {
-                updatePictureInPictureParamsIfActive()
+                syncPictureInPictureParams()
             }
         )
         controller.applyFitMode(pendingVideoFitMode)
@@ -870,7 +898,7 @@ class MainActivity : AppCompatActivity() {
         updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = object : Runnable {
             override fun run() {
-                if (isWebViewDestroyed) {
+                if (isWebViewDestroyed || isFinishing) {
                     return
                 }
                 runUpdateCheck()
@@ -878,7 +906,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         updatePeriodicRunnable = runnable
-        mainHandler.postDelayed(runnable, GitHubUpdater.UPDATE_INITIAL_CHECK_DELAY_MS)
+        mainHandler.postDelayed(runnable, GitHubUpdater.firstCheckDelayMs(System.currentTimeMillis(), updater.getLastCheckedAtMs()))
     }
 
     private fun configureDisplayCutoutMode() {
@@ -919,7 +947,7 @@ class MainActivity : AppCompatActivity() {
                 hideErrorOverlay()
                 isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
-                setWatchSurfaceTransparent(onWatch)
+                setWatchSurfaceActive(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
                 val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                     bridgeTokenManager.rotateToken(url)
@@ -944,11 +972,12 @@ class MainActivity : AppCompatActivity() {
                 showNativeErrorOverlay(message, failedUrl)
             },
             onPageReady = { webView, url ->
+                isMainFrameCommitted = true
                 hideErrorOverlay()
                 failedNavAttempts = 0
                 isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
-                setWatchSurfaceTransparent(onWatch)
+                setWatchSurfaceActive(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
                 val isCineJoy = AdBlockerFilter.isCineJoyHttpsUrl(url)
                 val token = if (isCineJoy) {
@@ -983,11 +1012,12 @@ class MainActivity : AppCompatActivity() {
             onRouteChanged = { webView, url, samePathOnly ->
                 cancelBlankWatchdog()
                 val onWatch = url.contains("/watch/")
-                setWatchSurfaceTransparent(onWatch)
+                setWatchSurfaceActive(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
                 if (!onWatch) {
                     isWebVideoPlaying = false
                 }
+                syncPictureInPictureParams()
                 val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                     bridgeTokenManager.ensureToken(url)
                 } else {
@@ -1007,6 +1037,11 @@ class MainActivity : AppCompatActivity() {
                 recoverFromWebViewCrash(crashedView, didCrash)
             },
             onPageVisible = { webView, url ->
+                isMainFrameCommitted = true
+                hideErrorOverlay()
+                if (isSystemSplashReleased) {
+                    dismissSplashAfterRender(webView)
+                }
                 if (supportsModernWebViewBridge && AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                     val token = bridgeTokenManager.ensureToken(url)
                     SpatialNavigationEngine.syncBridgeTokens(webView, token)
@@ -1338,7 +1373,7 @@ class MainActivity : AppCompatActivity() {
             isFocusableInTouchMode = true
         }
         rootContainer.addView(freshWebView, 0)
-        isWatchSurfaceTransparent = false
+        isWatchSurfaceActive = false
         isWebVideoPlaying = false
         isWebInputFocused = false
         attachWebViewComponents(freshWebView)
@@ -1379,6 +1414,24 @@ class MainActivity : AppCompatActivity() {
         }
         stack.addView(accentBar, barLp)
 
+        val notice = TextView(this).apply {
+            text = "Still connecting. Your connection looks slow."
+            setTextColor(Color.rgb(180, 190, 200))
+            textSize = 15f
+            gravity = Gravity.CENTER
+            visibility = View.INVISIBLE
+        }
+        stack.addView(
+            notice,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (22f * density).toInt()
+            }
+        )
+        splashNoticeView = notice
+
         overlay.addView(
             stack,
             FrameLayout.LayoutParams(
@@ -1413,22 +1466,50 @@ class MainActivity : AppCompatActivity() {
         markInitialContentReady()
     }
 
+    private fun onSplashFallback() {
+        isSystemSplashReleased = true
+        if (!shouldKeepSplash(isMainFrameCommitted, isErrorOverlayVisibleForWatchdog())) {
+            markInitialContentReady()
+            return
+        }
+        splashNoticeView?.visibility = View.VISIBLE
+        if (::rootContainer.isInitialized) {
+            rootContainer.invalidate()
+        }
+        mainHandler.postDelayed(slowLoadRunnable, SLOW_LOAD_LIMIT_MS - SPLASH_FALLBACK_TIMEOUT_MS)
+    }
+
+    private fun onSlowInitialLoad() {
+        if (isInitialContentReady || isFinishing || isDestroyed) {
+            return
+        }
+        markInitialContentReady()
+        if (!isMainFrameCommitted) {
+            showNativeErrorOverlay("Still connecting. Your connection looks slow.", lastFailedUrl, autoRetry = false)
+        }
+    }
+
     private fun markInitialContentReady() {
         val complete = {
             if (!isInitialContentReady) {
                 isInitialContentReady = true
                 mainHandler.removeCallbacks(splashFallbackRunnable)
+                mainHandler.removeCallbacks(slowLoadRunnable)
+                splashNoticeView = null
+                try {
+                    reportFullyDrawn()
+                } catch (_: Throwable) {
+                }
                 if (!updaterScheduled && ::updater.isInitialized && !isWebViewDestroyed) {
                     updaterScheduled = true
                     schedulePeriodicUpdateChecks()
                 }
-                if (!isWatchSurfaceTransparent) {
-                    window.setBackgroundDrawable(ColorDrawable(Color.rgb(5, 5, 5)))
-                }
+                window.setBackgroundDrawable(ColorDrawable(Color.rgb(5, 5, 5)))
                 val overlay = splashOverlayView
                 if (overlay != null) {
                     splashOverlayView = null
-                    if (BuildConfig.IS_TV_PLATFORM) {
+                    val underSystemSplash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isSystemSplashReleased
+                    if (BuildConfig.IS_TV_PLATFORM || underSystemSplash) {
                         if (::rootContainer.isInitialized) {
                             rootContainer.removeView(overlay)
                         }
@@ -1453,21 +1534,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setWatchSurfaceTransparent(transparent: Boolean) {
+    private fun setWatchSurfaceActive(active: Boolean) {
         val applyBlock = {
             if (!isWebViewDestroyed && ::rootContainer.isInitialized && ::cinejoyWebView.isInitialized) {
-                if (isWatchSurfaceTransparent != transparent) {
-                    isWatchSurfaceTransparent = transparent
-                    if (transparent) {
-                        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                        rootContainer.setBackgroundColor(Color.TRANSPARENT)
-                        cinejoyWebView.setBackgroundColor(Color.TRANSPARENT)
-                    } else {
-                        val opaqueDark = Color.rgb(5, 5, 5)
-                        window.setBackgroundDrawable(ColorDrawable(opaqueDark))
-                        rootContainer.setBackgroundColor(opaqueDark)
-                        cinejoyWebView.setBackgroundColor(opaqueDark)
-                    }
+                if (isWatchSurfaceActive != active) {
+                    isWatchSurfaceActive = active
+                    val surface = if (active) Color.BLACK else Color.rgb(5, 5, 5)
+                    rootContainer.setBackgroundColor(surface)
+                    cinejoyWebView.setBackgroundColor(surface)
                     enterFullscreenImmersiveMode()
                 }
             }
@@ -1484,6 +1558,54 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus) {
             enterFullscreenImmersiveMode()
         }
+    }
+
+    private fun startNetworkReturnWatch() {
+        if (networkCallback != null) {
+            return
+        }
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.removeCallbacks(networkReturnRunnable)
+                mainHandler.postDelayed(networkReturnRunnable, NETWORK_RETURN_DELAY_MS)
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                manager.registerDefaultNetworkCallback(callback)
+            } else {
+                manager.registerNetworkCallback(
+                    NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+                    callback
+                )
+            }
+            networkCallback = callback
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun stopNetworkReturnWatch() {
+        mainHandler.removeCallbacks(networkReturnRunnable)
+        val callback = networkCallback ?: return
+        networkCallback = null
+        try {
+            (getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager)?.unregisterNetworkCallback(callback)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun retryAfterNetworkReturn() {
+        if (isFinishing || isDestroyed || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
+        }
+        if (!shouldRetryOnNetworkReturn(isErrorOverlayVisibleForWatchdog(), needsWebViewRecreation)) {
+            return
+        }
+        cancelErrorRetryTimer()
+        failedNavAttempts = 0
+        errorRetryStatusText.text = "Back online. Reloading..."
+        cinejoyWebView.loadUrl(lastFailedUrl)
     }
 
     private fun apply4kDisplayMode(enable4k: Boolean) {
@@ -1680,17 +1802,44 @@ class MainActivity : AppCompatActivity() {
             createPipRemoteAction(PIP_REQ_TOGGLE_PLAY, PIP_CMD_TOGGLE_PLAY, playPauseIcon, playPauseTitle),
             createPipRemoteAction(PIP_REQ_FORWARD, PIP_CMD_FORWARD, android.R.drawable.ic_media_ff, "Forward 10s")
         )
-        return PictureInPictureParams.Builder()
+        val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(16, 9))
             .setActions(actions)
-            .build()
+        if (::rootContainer.isInitialized && !isInPictureInPictureModeCompat()) {
+            centeredVideoBounds(rootContainer.width, rootContainer.height)?.let {
+                builder.setSourceRectHint(Rect(it[0], it[1], it[2], it[3]))
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(canEnterPictureInPicture())
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
     }
 
-    private fun updatePictureInPictureParamsIfActive() {
+    private fun canEnterPictureInPicture(): Boolean {
+        return shouldEnterPictureInPicture(
+            isTvPlatform = BuildConfig.IS_TV_PLATFORM,
+            sdkInt = Build.VERSION.SDK_INT,
+            isExoPlaying = exoPlayerController?.isPlaying() == true,
+            isOnWatchRoute = isOnWatchRoute(),
+            isWebVideoPlaying = isWebVideoPlaying
+        )
+    }
+
+    private fun updateWebVideoPlaying(playing: Boolean) {
+        if (isWebVideoPlaying == playing) {
+            return
+        }
+        isWebVideoPlaying = playing
+        syncPictureInPictureParams()
+    }
+
+    private fun syncPictureInPictureParams() {
         if (BuildConfig.IS_TV_PLATFORM || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isDestroyed) {
             return
         }
-        if (isInPictureInPictureModeCompat()) {
+        if (isInPictureInPictureModeCompat() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 setPictureInPictureParams(buildPictureInPictureParams())
             } catch (_: Throwable) {
@@ -1706,7 +1855,7 @@ class MainActivity : AppCompatActivity() {
                 PIP_CMD_TOGGLE_PLAY -> player.togglePlayPause()
                 PIP_CMD_FORWARD -> player.seekByMs(PIP_SEEK_DELTA_MS)
             }
-            updatePictureInPictureParamsIfActive()
+            syncPictureInPictureParams()
             return
         }
         if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
@@ -1737,14 +1886,7 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) {
             return false
         }
-        val shouldPip = shouldEnterPictureInPicture(
-            isTvPlatform = BuildConfig.IS_TV_PLATFORM,
-            sdkInt = Build.VERSION.SDK_INT,
-            isExoPlaying = exoPlayerController?.isPlaying() == true,
-            isOnWatchRoute = isOnWatchRoute(),
-            isWebVideoPlaying = isWebVideoPlaying
-        )
-        if (!shouldPip || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        if (!canEnterPictureInPicture() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return false
         }
         return try {
@@ -1756,7 +1898,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        tryEnterPictureInPicture()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            tryEnterPictureInPicture()
+        }
     }
 
     override fun onPictureInPictureModeChanged(
@@ -1767,9 +1911,19 @@ class MainActivity : AppCompatActivity() {
         exoPlayerController?.setPipSubtitleScale(isInPictureInPictureMode)
         applyWebPipSubtitleStyle(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
-            updatePictureInPictureParamsIfActive()
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            syncPictureInPictureParams()
+        } else if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            releaseMediaAfterPipClosed()
         } else if (!isWebViewDestroyed) {
             enterFullscreenImmersiveMode()
+        }
+    }
+
+    private fun releaseMediaAfterPipClosed() {
+        exoPlayerController?.releaseForBackground(evenInPip = true)
+        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized) {
+            SpatialNavigationEngine.releaseMediaForBackground(cinejoyWebView, hardClear = false)
         }
     }
 
@@ -1991,7 +2145,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enterFullscreenImmersiveMode() {
-        val keepScreenOn = isWatchSurfaceTransparent || isOnWatchRoute() || BuildConfig.IS_TV_PLATFORM ||
+        val keepScreenOn = isWatchSurfaceActive || isOnWatchRoute() || BuildConfig.IS_TV_PLATFORM ||
             (::chromeClient.isInitialized && chromeClient.isCustomViewActive()) || exoPlayerController?.isVisible() == true
         if (keepScreenOn) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2031,6 +2185,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        startNetworkReturnWatch()
         cancelPendingBackgroundPause()
         if (needsWebViewRecreation && crashRecoveryCount <= MAX_WEBVIEW_CRASH_RECOVERIES) {
             needsWebViewRecreation = false
@@ -2086,6 +2241,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        stopNetworkReturnWatch()
         isWebInputFocused = false
         flushCookiesAsync()
         updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -2157,6 +2313,7 @@ class MainActivity : AppCompatActivity() {
         cancelBlankWatchdog()
         cancelPendingBackgroundPause()
         mainHandler.removeCallbacks(splashFallbackRunnable)
+        mainHandler.removeCallbacks(slowLoadRunnable)
         updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
         updatePeriodicRunnable = null
         updaterScheduled = false

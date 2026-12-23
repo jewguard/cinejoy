@@ -3,6 +3,7 @@
 #include "../src/updater_core.hpp"
 #include "../src/web_scripts.hpp"
 #include "../src/window_modes.hpp"
+#include "../src/startup_policy.hpp"
 
 #include <cstdlib>
 #include <cwchar>
@@ -713,6 +714,60 @@ int main() {
         expect((pip & (WS_MAXIMIZEBOX | WS_MINIMIZEBOX)) == 0, "small window has no min or max buttons");
         expect((pip & WS_THICKFRAME) != 0 && (pip & WS_CAPTION) != 0, "small window can still be moved and resized");
         expect((pipWindowStyle(WS_OVERLAPPEDWINDOW | WS_MINIMIZE) & WS_MINIMIZE) == 0, "minimized flag is dropped too");
+    }
+
+    {
+        using cinejoy::window_modes::windowedStyle;
+        DWORD full = WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN;
+        DWORD windowed = windowedStyle(full);
+        expect((windowed & WS_POPUP) == 0, "leaving full screen drops the popup style");
+        expect((windowed & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW, "leaving full screen brings the frame back");
+        expect((windowed & WS_CLIPCHILDREN) != 0, "the page is still not painted over");
+    }
+
+    {
+        using namespace cinejoy::startup;
+        expect(timerIdsAreUnique(), "every window timer has its own id");
+        expect(keepSplash(false, false), "the splash stays while the page has not arrived");
+        expect(!keepSplash(true, false), "the splash leaves once the page arrives");
+        expect(!keepSplash(false, true), "the splash leaves for an error");
+        expect(retryOnNetworkReturn(true, true, false), "the page reloads when the network is back");
+        expect(!retryOnNetworkReturn(false, true, false), "a working page is never reloaded");
+        expect(!retryOnNetworkReturn(true, false, false), "a crashed page is not reloaded by the network");
+        expect(!retryOnNetworkReturn(true, true, true), "a minimized window waits");
+    }
+
+    {
+        auto matchesAny = [](const std::string& url) {
+            for (const std::string& pattern : resourceFilterPatterns()) {
+                if (url.find(pattern.substr(1, pattern.size() - 2)) != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (std::string_view host : kBlockedHosts) {
+            std::string direct = "https://" + std::string(host) + "/x";
+            std::string sub = "https://cdn." + std::string(host) + "./x";
+            expect(isBlockedUrl(direct) && matchesAny(direct), "blocked host reaches the blocker");
+            expect(isBlockedUrl(sub) && matchesAny(sub), "blocked subdomain reaches the blocker");
+        }
+        for (std::string_view frag : kBlockedPathFragments) {
+            std::string url = "https://cdn.example.com/x/" + std::string(frag) + "?a=1";
+            expect(isBlockedUrl(url) && matchesAny(url), "blocked path reaches the blocker");
+        }
+        expect(!matchesAny("https://cinejoy.pk/_next/static/chunks/main.js"), "page files skip the blocker");
+        expect(!matchesAny("https://image.tmdb.org/t/p/w500/poster.jpg"), "posters skip the blocker");
+        expect(!matchesAny("https://server2.wing.st/hls/seg1.ts"), "video pieces skip the blocker");
+    }
+
+    {
+        const uint64_t now = 1800000000000ULL;
+        expect(updateCheckDelayAfterRestoreMs(now - kUpdateCheckIntervalMs * 5ULL, now) == kUpdateInitialCheckDelayMs, "overdue check runs soon after restore");
+        expect(updateCheckDelayAfterRestoreMs(now - 60000ULL, now) == kUpdateCheckIntervalMs - 60000u, "recent check keeps its schedule");
+        expect(updateCheckDelayAfterRestoreMs(now - (kUpdateCheckIntervalMs - 1000ULL), now) == kUpdateInitialCheckDelayMs, "nearly due check waits the short delay");
+        expect(updateCheckDelayAfterRestoreMs(0, now) == kUpdateInitialCheckDelayMs, "never checked runs soon");
+        expect(updateCheckDelayAfterRestoreMs(now + 60000ULL, now) == kUpdateInitialCheckDelayMs, "clock moved back runs soon");
     }
 
     std::cout << "ALL WINDOWS C++20 TESTS PASSED\n";

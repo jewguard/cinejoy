@@ -15,6 +15,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -51,9 +52,16 @@ class CineJoyExoPlayerController(
 
     companion object {
         private const val CONTROLLER_TIMEOUT_MS = 3000
-        private const val MAX_PLAYBACK_RETRIES = 2
         private const val SEEK_INCREMENT_MS = 10_000L
         const val MAX_MEDIA_REDIRECTS = 5
+
+        fun isNetworkError(errorCode: Int): Boolean = when (errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_TIMEOUT -> true
+            else -> false
+        }
 
         fun createValidatingDns(baseDns: Dns = Dns.SYSTEM): Dns {
             return object : Dns {
@@ -171,6 +179,7 @@ class CineJoyExoPlayerController(
     private var activeHeaders: Map<String, String> = emptyMap()
     private var savedPositionMs: Long = 0L
     private var resumeAfterForeground = false
+    private var resumePlayWhenReady = true
     private var retryCount = 0
     private var currentFitMode: String = "contain"
     private var forceDisableTunneling = false
@@ -181,6 +190,7 @@ class CineJoyExoPlayerController(
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRetryRunnable: Runnable? = null
+    private var savedTrackParameters: TrackSelectionParameters? = null
 
     init {
         playerView.controllerShowTimeoutMs = CONTROLLER_TIMEOUT_MS
@@ -273,6 +283,7 @@ class CineJoyExoPlayerController(
                     if (hasReachedReady) {
                         savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
                     }
+                    resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                     return
                 }
@@ -294,7 +305,8 @@ class CineJoyExoPlayerController(
                 closePlayer()
                 return
             }
-            if (retryCount >= MAX_PLAYBACK_RETRIES) {
+            val delayMs = PlaybackRetryPolicy.delayMs(isNetworkError(error.errorCode), retryCount)
+            if (delayMs < 0L) {
                 notifyFatalPlaybackError()
                 closePlayer()
                 return
@@ -302,11 +314,11 @@ class CineJoyExoPlayerController(
             if (hasReachedReady) {
                 savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
             }
-            val delayMs = 500L shl min(retryCount, 3)
             retryCount++
             cancelPendingRetry()
             val retryTask = Runnable {
                 if (activeUrl == url && !activity.isDestroyed && !activity.isFinishing) {
+                    resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                 }
             }
@@ -350,6 +362,8 @@ class CineJoyExoPlayerController(
         }
         val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(headers)
         cancelPendingRetry()
+        releasePlayerInstance()
+        savedTrackParameters = null
         activeUrl = url
         activeHeaders = safeHeaders
         savedPositionMs = startPositionMs.coerceAtLeast(0L)
@@ -357,6 +371,7 @@ class CineJoyExoPlayerController(
         forceDisableTunneling = false
         hasReachedReady = false
         resumeAfterForeground = true
+        resumePlayWhenReady = true
         applyFitMode(currentFitMode)
         hideExoFullscreenButton()
         playerView.visibility = View.VISIBLE
@@ -379,7 +394,9 @@ class CineJoyExoPlayerController(
         forceDisableTunneling = false
         hasReachedReady = false
         resumeAfterForeground = false
+        resumePlayWhenReady = true
         releasePlayerInstance()
+        savedTrackParameters = null
         playerView.visibility = View.GONE
         fitToggleButton?.visibility = View.GONE
         if (isPlaying4k) {
@@ -402,8 +419,8 @@ class CineJoyExoPlayerController(
         }
     }
 
-    fun releaseForBackground() {
-        if (isInPipProvider()) {
+    fun releaseForBackground(evenInPip: Boolean = false) {
+        if (!evenInPip && isInPipProvider()) {
             return
         }
         cancelPendingRetry()
@@ -413,6 +430,7 @@ class CineJoyExoPlayerController(
                 savedPositionMs = player.currentPosition.coerceAtLeast(0L)
             }
             resumeAfterForeground = activeUrl != null
+            resumePlayWhenReady = player.playWhenReady
             releasePlayerInstance()
         }
     }
@@ -559,6 +577,15 @@ class CineJoyExoPlayerController(
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        val savedTracks = savedTrackParameters
+        if (savedTracks is DefaultTrackSelector.Parameters) {
+            trackSelector.setParameters(
+                savedTracks.buildUpon().setTunnelingEnabled(isTv && !forceDisableTunneling && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+            )
+        } else if (savedTracks != null) {
+            player.trackSelectionParameters = savedTracks
+        }
+
         exoPlayer = player
         player.addListener(playerListener)
         playerView.player = player
@@ -570,12 +597,20 @@ class CineJoyExoPlayerController(
         val mediaItem = MediaItem.fromUri(url)
         player.setMediaItem(mediaItem, positionMs.coerceAtLeast(0L))
         player.prepare()
-        player.playWhenReady = true
+        player.playWhenReady = resumePlayWhenReady
+        resumePlayWhenReady = true
     }
 
     private fun releasePlayerInstance() {
         val player = exoPlayer ?: return
         exoPlayer = null
+        if (activeUrl != null) {
+            savedTrackParameters = try {
+                player.trackSelectionParameters
+            } catch (_: Throwable) {
+                savedTrackParameters
+            }
+        }
         player.removeListener(playerListener)
         try {
             player.playWhenReady = false

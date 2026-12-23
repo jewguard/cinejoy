@@ -1,6 +1,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
 #endif
@@ -18,6 +20,7 @@
 #include "updater.hpp"
 #include "web_scripts.hpp"
 #include "window_modes.hpp"
+#include "startup_policy.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -41,12 +44,13 @@ constexpr UINT WM_APP_MANUAL_CHECK_DONE = WM_APP + 3;
 constexpr UINT WM_APP_RECREATE_WEBVIEW = WM_APP + 4;
 constexpr UINT WM_APP_CONFIRM_APPLY_UPDATE = WM_APP + 5;
 constexpr UINT WM_APP_CONFIRM_AUTO_UPDATE = WM_APP + 6;
-constexpr UINT_PTR kErrorRetryTimerId = 101;
-constexpr UINT_PTR kUpdateInitialTimerId = 102;
-constexpr UINT_PTR kUpdatePeriodicTimerId = 103;
-constexpr UINT_PTR kSplashTimeoutTimerId = 104;
-constexpr UINT_PTR kBlankWatchdogTimerId = 105;
-constexpr UINT kSplashTimeoutMs = 3500u;
+constexpr UINT WM_APP_ADDRESS_CHANGED = WM_APP + 7;
+using cinejoy::startup::kErrorRetryTimerId;
+using cinejoy::startup::kUpdateInitialTimerId;
+using cinejoy::startup::kUpdatePeriodicTimerId;
+using cinejoy::startup::kSplashTimeoutTimerId;
+using cinejoy::startup::kBlankWatchdogTimerId;
+using cinejoy::startup::kNetworkReturnTimerId;
 constexpr UINT kBlankWatchdogDelayMs = 12000u;
 constexpr uint64_t kCrashWindowMs = 30000ULL;
 constexpr int kMaxWebViewCrashRecoveries = 3;
@@ -233,6 +237,11 @@ struct AppState {
     int splashImgW = 0;
     int splashImgH = 0;
     bool splashDismissed = false;
+    bool splashTimedOut = false;
+    bool pageCommitted = false;
+    bool errorFromNetwork = false;
+    bool slowNoticeShown = false;
+    HANDLE addressChangeHandle = nullptr;
     bool initFailureHandled = false;
     bool isBorderlessFullscreen = false;
     bool pendingExitFullscreen = false;
@@ -263,6 +272,7 @@ struct AppState {
     EventRegistrationToken processFailedToken{};
     EventRegistrationToken accelKeyToken{};
     EventRegistrationToken sourceChangedToken{};
+    EventRegistrationToken contentLoadingToken{};
     EventRegistrationToken domContentLoadedToken{};
     std::string currentBridgeToken;
     std::string currentMainFrameSource;
@@ -480,17 +490,36 @@ void hideErrorOverlay() {
     gState->errorRetryArmed = false;
     gState->failedNavAttempts = 0;
     gState->pendingNavRetryOnRestore = false;
+    gState->errorFromNetwork = false;
+    gState->slowNoticeShown = false;
+    bool retryHadFocus = gState->errorRetryBtnHwnd && GetFocus() == gState->errorRetryBtnHwnd;
     if (gState->errorOverlayHwnd) {
         ShowWindow(gState->errorOverlayHwnd, SW_HIDE);
     }
     if (gState->controller && !gState->isWindowMinimized) {
         gState->controller->put_IsVisible(TRUE);
+        if (retryHadFocus) {
+            gState->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
     }
 }
 
-void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message = L"", bool allowAutoRetry = true) {
+void focusMainContent() {
+    if (!gState || !gState->hwnd) return;
+    if (gState->errorOverlayHwnd && IsWindowVisible(gState->errorOverlayHwnd) && gState->errorRetryBtnHwnd) {
+        SetFocus(gState->errorRetryBtnHwnd);
+        return;
+    }
+    if (gState->controller && !gState->isWindowMinimized) {
+        gState->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+}
+
+void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message = L"", bool allowAutoRetry = true, bool fromNetwork = false) {
     if (!gState || !gState->hwnd) return;
     dismissSplash();
+    gState->errorFromNetwork = fromNetwork;
+    gState->slowNoticeShown = false;
     std::string failedUtf8 = cinejoy::win_updater::wideToUtf8(failedUrl);
     gState->lastFailedUrl = cinejoy::adblock::isCineJoyHttpsUrl(failedUtf8) ? failedUrl : kHomeUrl;
 
@@ -557,7 +586,7 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
             0,
             L"BUTTON",
             L"Retry Now",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
             0,
             0,
             140,
@@ -609,10 +638,80 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
         }
         layoutErrorOverlay(gState->hwnd);
         ShowWindow(gState->errorOverlayHwnd, SW_SHOW);
+        if (GetActiveWindow() == gState->hwnd) {
+            SetFocus(gState->errorRetryBtnHwnd);
+        }
     }
 }
 
 void setPictureInPictureMode(HWND hwnd, bool enable);
+
+void leavePageFullscreen() {
+    if (!gState || !gState->webview) return;
+    BOOL containsFs = FALSE;
+    if (SUCCEEDED(gState->webview->get_ContainsFullScreenElement(&containsFs)) && containsFs) {
+        gState->webview->ExecuteScript(
+            L"if (document.fullscreenElement && typeof document.exitFullscreen === 'function') { try { document.exitFullscreen(); } catch (e) {} }",
+            nullptr
+        );
+    }
+}
+
+void handleSplashTimeout() {
+    if (!gState || !gState->hwnd || gState->splashDismissed) return;
+    bool errorVisible = gState->errorOverlayHwnd && IsWindowVisible(gState->errorOverlayHwnd);
+    if (!cinejoy::startup::keepSplash(gState->pageCommitted, errorVisible)) {
+        dismissSplash();
+        return;
+    }
+    if (!gState->splashTimedOut) {
+        gState->splashTimedOut = true;
+        SetTimer(
+            gState->hwnd,
+            kSplashTimeoutTimerId,
+            cinejoy::startup::kSlowLoadMs - cinejoy::startup::kSplashTimeoutMs,
+            nullptr
+        );
+        if (gState->splashHwnd) {
+            InvalidateRect(gState->splashHwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    std::wstring target = gState->lastFailedUrl;
+    showErrorOverlay(target, cinejoy::startup::kSlowMessage, false, true);
+    gState->slowNoticeShown = true;
+}
+
+void handlePageCommitted() {
+    if (!gState) return;
+    gState->pageCommitted = true;
+    if (gState->splashTimedOut) {
+        dismissSplash();
+    }
+    if (gState->slowNoticeShown) {
+        hideErrorOverlay();
+    }
+}
+
+VOID NETIOAPI_API_ onAddressChanged(PVOID context, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE type) {
+    if (type == MibAddInstance || type == MibParameterNotification) {
+        PostMessageW(static_cast<HWND>(context), WM_APP_ADDRESS_CHANGED, 0, 0);
+    }
+}
+
+void startAddressWatch(HWND hwnd) {
+    if (!gState || gState->addressChangeHandle) return;
+    HANDLE handle = nullptr;
+    if (NotifyUnicastIpAddressChange(AF_UNSPEC, onAddressChanged, hwnd, FALSE, &handle) == NO_ERROR) {
+        gState->addressChangeHandle = handle;
+    }
+}
+
+void stopAddressWatch() {
+    if (!gState || !gState->addressChangeHandle) return;
+    CancelMibChangeNotify2(gState->addressChangeHandle);
+    gState->addressChangeHandle = nullptr;
+}
 
 void setBorderlessFullscreen(HWND hwnd, bool enable) {
     if (!gState) return;
@@ -646,7 +745,7 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
         gState->isBorderlessFullscreen = true;
         gState->pendingExitFullscreen = false;
     } else {
-        SetWindowLongW(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        SetWindowLongW(hwnd, GWL_STYLE, cinejoy::window_modes::windowedStyle(style));
         SetWindowPlacement(hwnd, &gState->savedPlacement);
         SetWindowPos(
             hwnd,
@@ -659,15 +758,7 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
         );
         gState->isBorderlessFullscreen = false;
         gState->pendingExitFullscreen = false;
-        if (gState->webview) {
-            BOOL containsFs = FALSE;
-            if (SUCCEEDED(gState->webview->get_ContainsFullScreenElement(&containsFs)) && containsFs) {
-                gState->webview->ExecuteScript(
-                    L"if (document.fullscreenElement && typeof document.exitFullscreen === 'function') { try { document.exitFullscreen(); } catch (e) {} }",
-                    nullptr
-                );
-            }
-        }
+        leavePageFullscreen();
     }
     resizeWebView();
 }
@@ -676,12 +767,17 @@ void setPictureInPictureMode(HWND hwnd, bool enable) {
     if (!gState || !hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) return;
     if (gState->isPipMode == enable) return;
     if (enable) {
-        if (gState->isBorderlessFullscreen) {
-            setBorderlessFullscreen(hwnd, false);
-        }
+        bool fromFullscreen = gState->isBorderlessFullscreen;
         gState->prePipPlacement.length = sizeof(WINDOWPLACEMENT);
-        GetWindowPlacement(hwnd, &gState->prePipPlacement);
         gState->prePipStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
+        if (fromFullscreen) {
+            gState->prePipPlacement = gState->savedPlacement;
+            gState->prePipStyle = cinejoy::window_modes::windowedStyle(gState->prePipStyle);
+            gState->isBorderlessFullscreen = false;
+            gState->pendingExitFullscreen = false;
+        } else {
+            GetWindowPlacement(hwnd, &gState->prePipPlacement);
+        }
         gState->prePipExStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_EXSTYLE));
         gState->isPipMode = true;
         DWORD pipStyle = cinejoy::window_modes::pipWindowStyle(gState->prePipStyle);
@@ -700,6 +796,9 @@ void setPictureInPictureMode(HWND hwnd, bool enable) {
         int pipX = std::max(workArea.left, workArea.right - pipW - margin);
         int pipY = std::max(workArea.top, workArea.bottom - pipH - margin);
         SetWindowPos(hwnd, HWND_TOPMOST, pipX, pipY, pipW, pipH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        if (fromFullscreen) {
+            leavePageFullscreen();
+        }
         if (gState->webview) {
             gState->webview->ExecuteScript(
                 L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(true); }",
@@ -1144,6 +1243,7 @@ void teardownMainWebView() {
         gState->webview->remove_WebMessageReceived(gState->webMessageToken);
         gState->webview->remove_ProcessFailed(gState->processFailedToken);
         gState->webview->remove_SourceChanged(gState->sourceChangedToken);
+        gState->webview->remove_ContentLoading(gState->contentLoadingToken);
 #ifdef __ICoreWebView2_2_INTERFACE_DEFINED__
         ComPtr<ICoreWebView2_2> webview2;
         if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&webview2))) && webview2) {
@@ -1297,6 +1397,17 @@ LRESULT CALLBACK splashWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                     logoTop + targetLogoH + gap + barH
                 };
                 FillRect(hdc, &barRc, gState->accentBrush);
+            }
+            if (gState && gState->splashTimedOut) {
+                int noticeTop = logoTop + targetLogoH + gap + barH + gap;
+                RECT noticeRc{0, noticeTop, w, h};
+                HGDIOBJ prevFont = gState->bodyFont ? SelectObject(hdc, gState->bodyFont) : nullptr;
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB(184, 184, 184));
+                DrawTextW(hdc, cinejoy::startup::kSlowMessage, -1, &noticeRc, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+                if (prevFont) {
+                    SelectObject(hdc, prevFont);
+                }
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -1475,7 +1586,11 @@ bool showHostPromptDialog(
             continue;
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
-            SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(kPromptOkId, BN_CLICKED), 0);
+            int pressed = GetFocus() == cancelBtn ? kPromptCancelId : kPromptOkId;
+            SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(pressed, BN_CLICKED), 0);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB && (msg.hwnd == dlg || IsChild(dlg, msg.hwnd)) && IsDialogMessageW(dlg, &msg)) {
             continue;
         }
         TranslateMessage(&msg);
@@ -1566,7 +1681,13 @@ void attachAdblockAndNavPolicies(
     }
 #endif
 
-    wv->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    wv->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+    for (const std::string& pattern : cinejoy::adblock::resourceFilterPatterns()) {
+        wv->AddWebResourceRequestedFilter(
+            cinejoy::win_updater::utf8ToWide(pattern).c_str(),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL
+        );
+    }
     ComPtr<ICoreWebView2Environment> envRef(env);
     wv->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>(
@@ -1798,7 +1919,7 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
         0,
         kPopupClassName,
         initialTitle.c_str(),
-        WS_OVERLAPPEDWINDOW,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         popW,
@@ -2119,7 +2240,7 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                             if (errStatus == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
                                 return S_OK;
                             }
-                            showErrorOverlay(navUrl, L"Unable to reach CineJoy. Check your connection.");
+                            showErrorOverlay(navUrl, L"Unable to reach CineJoy. Check your connection.", true, true);
                             return S_OK;
                         }
                     ).Get(),
@@ -2140,6 +2261,19 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                         }
                     ).Get(),
                     &gState->sourceChangedToken
+                );
+
+                gState->webview->add_ContentLoading(
+                    Callback<ICoreWebView2ContentLoadingEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs* args) -> HRESULT {
+                            BOOL isErrorPage = TRUE;
+                            if (args && SUCCEEDED(args->get_IsErrorPage(&isErrorPage)) && !isErrorPage) {
+                                handlePageCommitted();
+                            }
+                            return S_OK;
+                        }
+                    ).Get(),
+                    &gState->contentLoadingToken
                 );
 
 #ifdef __ICoreWebView2_2_INTERFACE_DEFINED__
@@ -2687,6 +2821,11 @@ void handleRestoreFromMinimize() {
             gState->updateTimersPaused = false;
             if (!gState->initialUpdateCheckTriggered) {
                 SetTimer(gState->hwnd, kUpdateInitialTimerId, cinejoy::updater::kUpdateInitialCheckDelayMs, nullptr);
+            } else {
+                uint32_t dueMs = cinejoy::updater::updateCheckDelayAfterRestoreMs(gState->lastUpdateCheckedAtMs, cinejoy::win_updater::currentEpochMs());
+                if (dueMs < cinejoy::updater::kUpdateCheckIntervalMs) {
+                    SetTimer(gState->hwnd, kUpdateInitialTimerId, dueMs, nullptr);
+                }
             }
             SetTimer(gState->hwnd, kUpdatePeriodicTimerId, cinejoy::updater::kUpdateCheckIntervalMs, nullptr);
         }
@@ -2745,6 +2884,11 @@ void retryNavigationNow(HWND hwnd) {
 
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_SETFOCUS:
+            if (gState && hwnd == gState->hwnd) {
+                focusMainContent();
+            }
+            return 0;
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             if (mmi != nullptr) {
@@ -2807,7 +2951,17 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             if (wParam == kSplashTimeoutTimerId) {
-                dismissSplash();
+                handleSplashTimeout();
+                return 0;
+            }
+            if (wParam == kNetworkReturnTimerId) {
+                KillTimer(hwnd, kNetworkReturnTimerId);
+                bool errorVisible = gState && gState->errorOverlayHwnd && IsWindowVisible(gState->errorOverlayHwnd);
+                if (gState && !gState->needsWebViewRecreation &&
+                    cinejoy::startup::retryOnNetworkReturn(errorVisible, gState->errorFromNetwork, gState->isWindowMinimized)) {
+                    gState->failedNavAttempts = 0;
+                    retryNavigationNow(hwnd);
+                }
                 return 0;
             }
             if (wParam == kBlankWatchdogTimerId) {
@@ -2851,6 +3005,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             break;
+        case WM_APP_ADDRESS_CHANGED:
+            if (gState && gState->errorFromNetwork) {
+                SetTimer(hwnd, kNetworkReturnTimerId, cinejoy::startup::kNetworkReturnDelayMs, nullptr);
+            }
+            return 0;
         case WM_APP_RECREATE_WEBVIEW:
             if (gState && !gState->updateCancel.shuttingDown.load() && IsWindow(hwnd)) {
                 if (wParam == 1 && gState->webview) {
@@ -3028,6 +3187,8 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             KillTimer(hwnd, kSplashTimeoutTimerId);
             KillTimer(hwnd, kUpdateInitialTimerId);
             KillTimer(hwnd, kUpdatePeriodicTimerId);
+            KillTimer(hwnd, kNetworkReturnTimerId);
+            stopAddressWatch();
             stopUpdateThreadSafely();
             triggerDeferredUpdateIfArmed();
             closeAllOpenPopups();
@@ -3179,7 +3340,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         0,
         kWindowClassName,
         L"CineJoy",
-        WS_OVERLAPPEDWINDOW,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         x,
         y,
         w,
@@ -3240,7 +3401,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         UpdateWindow(gState->splashHwnd);
     }
 
-    SetTimer(hwnd, kSplashTimeoutTimerId, kSplashTimeoutMs, nullptr);
+    startAddressWatch(hwnd);
+    SetTimer(hwnd, kSplashTimeoutTimerId, cinejoy::startup::kSplashTimeoutMs, nullptr);
     SetTimer(hwnd, kUpdateInitialTimerId, cinejoy::updater::kUpdateInitialCheckDelayMs, nullptr);
     SetTimer(hwnd, kUpdatePeriodicTimerId, cinejoy::updater::kUpdateCheckIntervalMs, nullptr);
 

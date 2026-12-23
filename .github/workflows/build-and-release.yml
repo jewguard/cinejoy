@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "release/**"
+      - "audit/**"
     paths-ignore:
       - "README.md"
       - "LICENSE"
@@ -185,6 +186,7 @@ jobs:
             ios/CineJoy/CrashGuard.swift \
             ios/CineJoy/CineJoyWebScripts.swift \
             ios/CineJoy/AdBlockerRules.swift \
+            ios/CineJoy/StartupPolicy.swift \
             -o "${RUNNER_TEMP}/cinejoy-ios-tests"
           "${RUNNER_TEMP}/cinejoy-ios-tests"
 
@@ -289,6 +291,7 @@ jobs:
             macos/CineJoy/GitHubUpdater.swift \
             macos/CineJoy/DesktopWebScripts.swift \
             ios/CineJoy/AdBlockerRules.swift \
+            ios/CineJoy/StartupPolicy.swift \
             -o "${RUNNER_TEMP}/cinejoy-macos-tests"
           "${RUNNER_TEMP}/cinejoy-macos-tests"
 

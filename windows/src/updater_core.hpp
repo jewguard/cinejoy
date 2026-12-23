@@ -24,6 +24,14 @@ inline constexpr uint32_t kUpdateCheckIntervalSeconds = 20u * 60u;
 inline constexpr uint32_t kUpdateCheckIntervalMs = kUpdateCheckIntervalSeconds * 1000u;
 inline constexpr uint32_t kManualUpdateCheckCooldownMs = 12000u;
 
+inline uint32_t updateCheckDelayAfterRestoreMs(uint64_t lastCheckedAtMs, uint64_t nowMs) {
+    if (lastCheckedAtMs == 0 || nowMs < lastCheckedAtMs || nowMs - lastCheckedAtMs >= kUpdateCheckIntervalMs) {
+        return kUpdateInitialCheckDelayMs;
+    }
+    uint64_t left = kUpdateCheckIntervalMs - (nowMs - lastCheckedAtMs);
+    return left < kUpdateInitialCheckDelayMs ? kUpdateInitialCheckDelayMs : static_cast<uint32_t>(left);
+}
+
 enum class UpdateCheckStatus {
     Available,
     Downloading,
