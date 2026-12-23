@@ -1974,7 +1974,7 @@ class MainActivity : AppCompatActivity() {
                 return super.dispatchKeyEvent(event)
             }
             if (isHandledRemoteKey(keyCode)) {
-                if (action == KeyEvent.ACTION_DOWN) {
+                if (action == KeyEvent.ACTION_DOWN && RemoteKeys.acts(keyCode, event.repeatCount)) {
                     player.handleKeyEvent(keyCode)
                 }
                 return true
@@ -2051,8 +2051,7 @@ class MainActivity : AppCompatActivity() {
 
         if (isHandledRemoteKey(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN) {
-                val shouldDispatch = isRepeatableRemoteKey(keyCode) || event.repeatCount == 0
-                if (shouldDispatch) {
+                if (RemoteKeys.acts(keyCode, event.repeatCount)) {
                     handleRemoteKeyDown(keyCode, event.repeatCount > 0)
                 }
             }
@@ -2060,18 +2059,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         return super.dispatchKeyEvent(event)
-    }
-
-    private fun isRepeatableRemoteKey(keyCode: Int): Boolean {
-        return when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-            KeyEvent.KEYCODE_MEDIA_REWIND -> true
-            else -> false
-        }
     }
 
     private fun isHandledRemoteKey(keyCode: Int): Boolean {
