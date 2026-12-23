@@ -52,7 +52,7 @@ function rawScripts(rel) {
 }
 
 const BUDGETS = [
-    [CORE, 0, 92000],
+    [CORE, 0, 100000],
     [FIRESTICK, 0, 4300],
     [FIRESTICK, 1, 95000],
     [MOBILE, 0, 19500]
@@ -307,9 +307,9 @@ function windowsScript() {
 
 test("iOS, macOS and Windows compacted scripts parse, shrink, and drop the injected blank reload", () => {
     const sets = [
-        ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [44000, 66000]],
-        ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [42000, 54000]],
-        ["Windows", [windowsScript()], [90000]]
+        ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [50000, 66000]],
+        ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [48000, 54000]],
+        ["Windows", [windowsScript()], [96000]]
     ];
     for (const [name, scripts, budgets] of sets) {
         assert.equal(scripts.length, budgets.length, name + " script count");

@@ -47,6 +47,7 @@ function makeWorld(rel) {
         }
     };
     const window = {
+        sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
         addEventListener(type, fn) {
             (winListeners[type] = winListeners[type] || []).push(fn);
         }
@@ -55,8 +56,16 @@ function makeWorld(rel) {
         window,
         document: {
             body: { contains: () => true },
-            querySelectorAll: () => [video]
+            querySelectorAll: () => [video],
+            querySelector: () => null,
+            getElementById: () => null
         },
+        location: { pathname: "/", origin: "https://cinejoy.pk" },
+        navigator: { onLine: true },
+        setInterval: () => 1,
+        clearInterval() {},
+        Date,
+        JSON,
         setTimeout(fn, ms) {
             const id = nextId++;
             timers.push({ id, fn, ms });
