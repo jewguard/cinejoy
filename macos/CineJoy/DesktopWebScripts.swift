@@ -337,7 +337,7 @@ enum DesktopWebScripts {
             if (tracks.length <= 1) {
                 return;
             }
-            var seen = {};
+            var seenKeys = {};
             function trackKey(t) {
                 var src = String(t.src || (t.getAttribute && t.getAttribute("src")) || "").trim();
                 if (src && src.indexOf("data:") !== 0) {
@@ -353,7 +353,7 @@ enum DesktopWebScripts {
             var i;
             for (i = 0; i < tracks.length; i++) {
                 if (isLoaded(tracks[i])) {
-                    seen[trackKey(tracks[i])] = true;
+                    seenKeys[trackKey(tracks[i])] = true;
                 }
             }
             for (i = 0; i < tracks.length; i++) {
@@ -362,8 +362,8 @@ enum DesktopWebScripts {
                     continue;
                 }
                 var key = trackKey(t);
-                if (!seen[key]) {
-                    seen[key] = true;
+                if (!seenKeys[key]) {
+                    seenKeys[key] = true;
                     continue;
                 }
                 try {
