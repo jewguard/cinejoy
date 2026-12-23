@@ -138,6 +138,8 @@ jobs:
       - name: Build iOS and macOS Swift targets
         if: matrix.language == 'swift'
         shell: bash
+        env:
+          PLAIN: SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_COMPILATION_MODE=wholemodule SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO
         run: |
           xcodebuild clean build \
             -project ios/CineJoy.xcodeproj \
@@ -151,7 +153,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=NO
+            ONLY_ACTIVE_ARCH=NO ${PLAIN}
           xcodebuild clean build \
             -project macos/CineJoy.xcodeproj \
             -scheme CineJoy \
@@ -165,7 +167,7 @@ jobs:
             CURRENT_PROJECT_VERSION="1" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO ${PLAIN}
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3
         with:
