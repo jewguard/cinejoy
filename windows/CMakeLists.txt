@@ -117,6 +117,7 @@ target_link_libraries(cinejoy-win-tests PRIVATE
     bcrypt
     ole32
     shell32
+    version
 )
 if(MSVC)
     target_compile_options(cinejoy-win-tests PRIVATE /W4 /WX /SDL /guard:cf /utf-8 /permissive- /EHsc)

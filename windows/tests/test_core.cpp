@@ -568,6 +568,14 @@ int main() {
         namespace wu = cinejoy::win_updater;
         expect(std::string(kSumsPublicKeyBase64) == "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0qnnxw5BjhhHWoI4cPifM263s4VB90dzl+vx8mPC84igyhXqxt6mdsMmOyrTMW9aJbl94kwhZo2PE2bHusyLRw==", "Windows pins the owner key");
         expect(wu::verifySumsSignature(vectorSums, vectorSig, vectorPub), "Windows verifies fixed signature vector");
+        wchar_t systemDir[MAX_PATH] = {};
+        GetSystemDirectoryW(systemDir, MAX_PATH);
+        const std::string kernelVersion = wu::fileVersionOf(std::wstring(systemDir) + L"\\kernel32.dll");
+        expect(kernelVersion.rfind("10.0.", 0) == 0 && parseSemVer(kernelVersion, false).has_value(), "Windows reads the version inside a file");
+        wchar_t testExe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, testExe, MAX_PATH);
+        expect(wu::fileVersionOf(testExe).empty(), "Windows finds no version in a file without one");
+        expect(wu::fileVersionOf(L"C:\\no\\such\\file.exe").empty(), "Windows finds no version in a missing file");
         expect(wu::verifySumsSignature(vectorSums, vectorSig + "\n", vectorPub), "Windows allows trailing newline on signature");
         expect(!wu::verifySumsSignature(tamperedSums, vectorSig, vectorPub), "Windows refuses tampered sums");
         expect(!wu::verifySumsSignature(vectorSums, vectorSig), "Windows refuses a signature from another key");

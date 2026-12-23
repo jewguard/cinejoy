@@ -759,6 +759,15 @@ final class GitHubUpdater {
         return bundleId == expectedBundleIdentifier
     }
 
+    static func bundleVersionMatches(_ bundleURL: URL, version: String) -> Bool {
+        let infoPlistURL = bundleURL.appendingPathComponent("Contents", isDirectory: true).appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: infoPlistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return false
+        }
+        return plist["CFBundleShortVersionString"] as? String == version
+    }
+
     static func validateApplyUpdatePaths(sourceURL: URL, targetURL: URL, updatesRootURL: URL) -> Bool {
         if isSymbolicLink(at: sourceURL) || isSymbolicLink(at: targetURL) || isSymbolicLink(at: updatesRootURL) {
             return false
@@ -1822,6 +1831,7 @@ final class GitHubUpdater {
               !Self.isSymbolicLink(at: tempApp),
               !Self.isSymbolicLink(at: tempBinary),
               Self.validateBundleInfoPlist(tempApp),
+              Self.bundleVersionMatches(tempApp, version: cleanVersion),
               fm.isExecutableFile(atPath: tempBinary.path) else {
             try? fm.removeItem(at: tempExtractDir)
             clearSessionEtag()

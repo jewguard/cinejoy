@@ -16,11 +16,11 @@ func assertEqual<T: Equatable>(_ a: T, _ b: T, _ msg: String) {
     }
 }
 
-func createMockAppBundle(at appURL: URL, bundleId: String, includeExecutable: Bool = false) throws {
+func createMockAppBundle(at appURL: URL, bundleId: String, includeExecutable: Bool = false, version: String = "1.0.8") throws {
     let fm = FileManager.default
     let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
     try fm.createDirectory(at: contentsURL, withIntermediateDirectories: true)
-    let plist: [String: Any] = ["CFBundleIdentifier": bundleId]
+    let plist: [String: Any] = ["CFBundleIdentifier": bundleId, "CFBundleShortVersionString": version]
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
     if includeExecutable {
@@ -583,6 +583,40 @@ enum MacTestRunner {
         assertEqual(offlineRes.status, .offline, "macOS both sources down returns offline")
         assertEqual(offlineRes.source, .offline, "macOS offline source preserved")
         offlineUpdater.shutdown()
+
+        var replayFetched = false
+        let replayUpdater = GitHubUpdater(
+            currentVersion: "1.0.7",
+            updatesRootOverride: updatesRoot.appendingPathComponent("case-replay", isDirectory: true),
+            targetBundleOverride: targetApp,
+            mockTransport: { req in
+                let abs = (req.url?.absoluteString ?? "").replacingOccurrences(of: "v1.0.9", with: "v1.0.8")
+                if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                    return MacFetchResult(statusCode: 404)
+                }
+                if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                    let renamed = String(data: validGiteaPayload, encoding: .utf8)!.replacingOccurrences(of: "v1.0.8", with: "v1.0.9")
+                    return MacFetchResult(statusCode: 200, data: renamed.data(using: .utf8)!)
+                }
+                if abs == mirrorSumsURL {
+                    return MacFetchResult(statusCode: 200, data: validSumsData)
+                }
+                if abs == mirrorSigURL {
+                    return MacFetchResult(statusCode: 200, data: validSigData)
+                }
+                if abs == mirrorAssetURL {
+                    replayFetched = true
+                    return MacFetchResult(statusCode: 200, data: archiveData)
+                }
+                return nil
+            }
+        )
+        replayUpdater.sumsPublicKeyOverride = testPublicKey
+        let replayRes = runMacCheck(replayUpdater)
+        assertTrue(replayFetched, "macOS replay case reaches the signed file")
+        assertEqual(replayRes.status, .error, "macOS refuses an old signed build under a new version")
+        assertTrue(replayRes.staged == nil && replayUpdater.stagedUpdate == nil, "macOS replay case stages nothing")
+        replayUpdater.shutdown()
 
         let badSums = "\(String(repeating: "0", count: 64))  cinejoy-macos-arm64.zip\n".data(using: .utf8)!
         let signedCases: [(String, Data, Data, Data, String?)] = [

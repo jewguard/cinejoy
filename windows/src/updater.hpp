@@ -5,6 +5,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shlobj.h>
+#include <winver.h>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -438,6 +439,25 @@ inline bool computeFileSha256Hex(const std::wstring& filePath, std::string& hexO
 }
 
 
+
+inline std::string fileVersionOf(const std::wstring& path) {
+    DWORD ignored = 0;
+    DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (size == 0 || size > 1024u * 1024u) {
+        return {};
+    }
+    std::vector<BYTE> block(size);
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT infoLen = 0;
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, block.data()) ||
+        !VerQueryValueW(block.data(), L"\\", reinterpret_cast<LPVOID*>(&info), &infoLen) ||
+        info == nullptr || infoLen < sizeof(VS_FIXEDFILEINFO)) {
+        return {};
+    }
+    return std::to_string(HIWORD(info->dwFileVersionMS)) + "." +
+        std::to_string(LOWORD(info->dwFileVersionMS)) + "." +
+        std::to_string(HIWORD(info->dwFileVersionLS));
+}
 
 inline std::optional<uint64_t> parseUnsignedDecimalWide(const wchar_t* s) {
     if (!s || *s == L'\0') {
@@ -1304,6 +1324,20 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
                 currentEpochMs()
             };
         }
+    }
+
+    if (fileVersionOf(destPath.wstring()) != cleanVersion) {
+        std::error_code rmEc;
+        std::filesystem::remove(destPath, rmEc);
+        if (cancelCtx) cancelCtx->clearSessionEtag();
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::Error,
+            std::nullopt,
+            "Update version check failed.",
+            source,
+            cleanVersion,
+            currentEpochMs()
+        };
     }
 
     std::error_code iterEc;
