@@ -1,11 +1,14 @@
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from release_notes import build_notes
+from release_notes import MAX_ITEM_LEN, MAX_ITEMS, build_notes, main, plain, written_sections
 
+NEXT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "NEXT_RELEASE.md")
 FOOTER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "RELEASE_NOTES.md")
 
 
@@ -39,6 +42,54 @@ class ReleaseNotesTest(unittest.TestCase):
 
     def test_bare_fixed_bugs_subject_uses_the_plain_line(self):
         self.assertEqual(build_notes(["Fixed bugs"]), "### Fixed\n- Stability and playback improvements\n")
+
+    def test_a_drop_in_the_middle_is_not_something_removed(self):
+        notes = build_notes(["Keep the player alive through network drops", "Removed the old button"])
+        self.assertIn("### Fixed\n- Keep the player alive through network drops\n", notes)
+        self.assertIn("### Removed\n- The old button\n", notes)
+
+    def test_written_notes_are_used_once_for_the_next_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            here = os.getcwd()
+            os.chdir(tmp)
+            try:
+                def git(*args):
+                    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args], check=True, capture_output=True)
+
+                def notes():
+                    main(["", "missing.md", "out.md"])
+                    with open("out.md", encoding="utf-8") as fh:
+                        return fh.read()
+
+                def commit(subject):
+                    git("add", "-A")
+                    git("commit", "-q", "--allow-empty", "-m", subject)
+
+                git("init", "-q")
+                os.mkdir(".github")
+                commit("First")
+                git("tag", "v1.0.1")
+                with open(".github/NEXT_RELEASE.md", "w", encoding="utf-8") as fh:
+                    fh.write("### Fixed\n- Faster remote\n")
+                commit("Fix something hard to read")
+                self.assertEqual(notes(), "### Fixed\n- Faster remote\n")
+                git("tag", "v1.0.2")
+                commit("Fix the next thing")
+                self.assertEqual(notes(), "### Fixed\n- The next thing\n")
+            finally:
+                os.chdir(here)
+
+    def test_written_notes_fit_in_the_apps(self):
+        with open(NEXT_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        sections = written_sections(text)
+        items = [line[2:] for line in text.splitlines() if line.startswith("- ")]
+        self.assertEqual(sum(len(found) for found in sections.values()), len(items))
+        for item in items:
+            self.assertLessEqual(len(plain(item)), MAX_ITEM_LEN, item)
+            self.assertNotIn(";", item)
+        for found in sections.values():
+            self.assertLessEqual(len(found), MAX_ITEMS)
 
     def test_repo_footer_is_short_with_no_semicolons(self):
         with open(FOOTER_PATH, encoding="utf-8") as fh:

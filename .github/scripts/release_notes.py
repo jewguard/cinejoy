@@ -1,4 +1,5 @@
 
+import os
 import re
 import subprocess
 import sys
@@ -8,7 +9,9 @@ MAX_ITEM_LEN = 60
 FALLBACK = "Stability and playback improvements"
 
 FIX_RE = re.compile(r"\b(fix(?:ed|es|ing)?|bug|patch|resolve[ds]?|correct(?:s|ed)?|prevent(?:s|ed)?|harden(?:s|ed)?)\b")
-REMOVE_RE = re.compile(r"\b(remove[ds]?|removing|drop(?:s|ped)?|strip(?:s|ped)?|deprecate[ds]?)\b")
+REMOVE_RE = re.compile(r"^(remove[ds]?|removing|drop(?:s|ped)?|strip(?:s|ped)?|deprecate[ds]?)\b")
+HEADING_RE = re.compile(r"^#{2,3}\s+(Added|Fixed|Removed)\s*$")
+WRITTEN = ".github/NEXT_RELEASE.md"
 ADD_RE = re.compile(r"\b(add(?:s|ed|ing)?|introduce[ds]?|support(?:s|ed|ing)?|enable[ds]?|new)\b")
 GENERIC_RE = re.compile(r"^(fix(?:ed|es)?\s+bugs?|bug\s*fix(?:es)?)$", re.IGNORECASE)
 LEAD_WORD_RE = re.compile(r"^(fix(?:ed|es)?|add(?:s|ed)?|remove[ds]?)\s+", re.IGNORECASE)
@@ -32,8 +35,22 @@ def short_item(text):
     return clean
 
 
-def build_notes(subjects, footer=""):
+def written_sections(text):
     sections = {"Added": [], "Fixed": [], "Removed": []}
+    name = ""
+    for line in text.splitlines():
+        found = HEADING_RE.match(line.strip())
+        if found:
+            name = found.group(1)
+        elif name and line.startswith("- ") and plain(line[2:]):
+            sections[name].append(short_item(line[2:]))
+    return {name: items[:MAX_ITEMS] for name, items in sections.items()} if any(sections.values()) else None
+
+
+def build_notes(subjects, footer="", written=None):
+    sections = written or {"Added": [], "Fixed": [], "Removed": []}
+    if written:
+        subjects = []
 
     def push(name, part):
         item = short_item(part)
@@ -75,16 +92,28 @@ def build_notes(subjects, footer=""):
     return "\n".join(lines).strip() + "\n"
 
 
-def commit_subjects():
-    prev_tag = ""
+def previous_tag():
     try:
-        prev_tag = subprocess.check_output(
+        return subprocess.check_output(
             ["git", "describe", "--tags", "--abbrev=0", "HEAD~1"],
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
     except Exception:
-        prev_tag = ""
+        return ""
+
+
+def written_notes(prev_tag):
+    if not prev_tag or not os.path.isfile(WRITTEN):
+        return None
+    same = subprocess.run(["git", "diff", "--quiet", prev_tag, "HEAD", "--", WRITTEN], stderr=subprocess.DEVNULL).returncode
+    if same != 1:
+        return None
+    with open(WRITTEN, "r", encoding="utf-8") as fh:
+        return written_sections(fh.read())
+
+
+def commit_subjects(prev_tag):
     cmd = ["git", "log", "--no-merges", "--pretty=format:%s"]
     if prev_tag:
         cmd.append(f"{prev_tag}..HEAD")
@@ -102,7 +131,8 @@ def main(argv):
     except FileNotFoundError:
         footer = ""
     with open(out_path, "w", encoding="utf-8") as fh:
-        fh.write(build_notes(commit_subjects(), footer))
+        prev_tag = previous_tag()
+        fh.write(build_notes(commit_subjects(prev_tag), footer, written_notes(prev_tag)))
 
 
 if __name__ == "__main__":
