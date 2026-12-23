@@ -35,9 +35,7 @@ for runtime, devices in sorted(data.items(), reverse=True):
 fi
 test -n "${UDID}"
 
-(xcrun simctl boot "${UDID}" || true; xcrun simctl bootstatus "${UDID}" -b) &
-BOOT="$!"
-
+SECONDS=0
 xcodebuild build \
   -project ios/CineJoy.xcodeproj \
   -scheme CineJoy \
@@ -52,8 +50,11 @@ xcodebuild build \
 APP_PATH="${DERIVED}/Build/Products/Release-iphonesimulator/CineJoy.app"
 test -d "${APP_PATH}"
 codesign --force --sign - "${APP_PATH}"
+echo "app built after ${SECONDS} s"
 
-wait "${BOOT}"
+xcrun simctl boot "${UDID}" || true
+xcrun simctl bootstatus "${UDID}" -b
+echo "simulator ready after ${SECONDS} s"
 xcrun simctl status_bar "${UDID}" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
 xcrun simctl install "${UDID}" "${APP_PATH}"
 xcrun simctl launch "${UDID}" "${BUNDLE_ID}"
@@ -66,6 +67,7 @@ while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
   xcrun simctl io "${UDID}" screenshot --type=png "${SHOT}" >/dev/null 2>&1 || true
   if [ -s "${SHOT}" ] && python3 "${SCRIPT_DIR}/altstore_source.py" check-screenshot "${SHOT}"; then
     GOOD=1
+    echo "good picture after ${SECONDS} s"
     break
   fi
   sleep 10
