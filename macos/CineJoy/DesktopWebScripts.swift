@@ -1661,6 +1661,64 @@ enum DesktopWebScripts {
         function canUseWebKitPip(v) {
             return !!(v && typeof v.webkitSetPresentationMode === "function" && (!v.webkitSupportsPresentationMode || v.webkitSupportsPresentationMode("picture-in-picture")));
         }
+        function mayTogglePip(v) {
+            return v.webkitPresentationMode === "picture-in-picture" || (!v.error && v.readyState >= 2 && !v.paused && !v.ended);
+        }
+        var pipSub = null;
+        function overlaySubtitleText() {
+            var lines = [];
+            document.querySelectorAll(".lp-subtitle").forEach(function(node) {
+                var style = window.getComputedStyle(node);
+                var text = node.parentElement.closest(".lp-subtitle") || style.display === "none" || style.visibility === "hidden" ? "" : node.innerText.trim();
+                if (text) {
+                    lines.push(text.replace(/&/g, "&amp;").replace(/</g, "&lt;"));
+                }
+            });
+            return lines.join(String.fromCharCode(10));
+        }
+        function showPipSubtitle(text) {
+            if (pipSub.text === text) {
+                return;
+            }
+            pipSub.text = text;
+            var vid = pipSub.video;
+            var track = vid.__cjPipTrack = vid.__cjPipTrack || vid.addTextTrack("captions", "Picture in picture");
+            track.mode = "showing";
+            if (pipSub.cue) {
+                track.removeCue(pipSub.cue);
+                pipSub.cue = null;
+            }
+            if (text) {
+                pipSub.cue = new VTTCue(0, 1000000, text);
+                track.addCue(pipSub.cue);
+            }
+        }
+        function syncPipSubtitle() {
+            try {
+                var own = false;
+                for (var i = 0; i < pipSub.video.textTracks.length; i++) {
+                    var track = pipSub.video.textTracks[i];
+                    own = own || (track !== pipSub.video.__cjPipTrack && track.mode === "showing");
+                }
+                showPipSubtitle(own ? "" : overlaySubtitleText());
+            } catch (ePipSub) {}
+        }
+        document.addEventListener("webkitpresentationmodechanged", function(ev) {
+            var vid = ev.target;
+            var active = vid.webkitPresentationMode === "picture-in-picture";
+            if (active && !pipSub) {
+                pipSub = { video: vid, text: "", cue: null, watcher: new MutationObserver(syncPipSubtitle) };
+                pipSub.watcher.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+                syncPipSubtitle();
+            } else if (!active && pipSub && pipSub.video === vid) {
+                pipSub.watcher.disconnect();
+                showPipSubtitle("");
+                if (vid.__cjPipTrack) {
+                    vid.__cjPipTrack.mode = "disabled";
+                }
+                pipSub = null;
+            }
+        }, true);
         function toggleWebKitPip(v) {
             if (!canUseWebKitPip(v)) {
                 return false;
@@ -1721,6 +1779,9 @@ enum DesktopWebScripts {
                 HTMLVideoElement.prototype.__cjPipPolyfilled = true;
                 var origReqPip = HTMLVideoElement.prototype.requestPictureInPicture;
                 HTMLVideoElement.prototype.requestPictureInPicture = function() {
+                    if (!mayTogglePip(this)) {
+                        return Promise.reject(new Error("No video is playing"));
+                    }
                     if (toggleWebKitPip(this)) {
                         return Promise.resolve({ width: 320, height: 180, addEventListener: function(){}, removeEventListener: function(){} });
                     }
@@ -1744,7 +1805,7 @@ enum DesktopWebScripts {
                     return;
                 }
                 var vid = document.querySelector("video");
-                if (vid) {
+                if (vid && mayTogglePip(vid)) {
                     toggleWebKitPip(vid);
                 }
             } catch (ePipClick) {}

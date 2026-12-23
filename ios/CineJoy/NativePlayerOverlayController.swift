@@ -234,7 +234,8 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         guard let hostVC = hostViewController else {
             return
         }
-        tearDownPlayerResources()
+        let pipPlayer = isPictureInPictureActive && playerViewController != nil ? player : nil
+        tearDownPlayerResources(keepingView: pipPlayer != nil)
 
         let loader = ResilientMediaLoader(customHeaders: headers)
         mediaLoader = loader
@@ -247,12 +248,20 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         playerItem.preferredForwardBufferDuration = 2.0
         playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
 
-        let avPlayer = AVPlayer(playerItem: playerItem)
-        avPlayer.automaticallyWaitsToMinimizeStalling = true
-        avPlayer.allowsExternalPlayback = true
-        avPlayer.usesExternalPlaybackWhileExternalScreenIsActive = true
-        player = avPlayer
+        let avPlayer = pipPlayer ?? AVPlayer(playerItem: playerItem)
+        if pipPlayer != nil {
+            avPlayer.replaceCurrentItem(with: playerItem)
+        } else {
+            avPlayer.automaticallyWaitsToMinimizeStalling = true
+            avPlayer.allowsExternalPlayback = true
+            avPlayer.usesExternalPlaybackWhileExternalScreenIsActive = true
+            player = avPlayer
+            presentPlayerView(for: avPlayer, in: hostVC)
+        }
+        observePlayback(of: playerItem, on: avPlayer, seekSeconds: seekSeconds)
+    }
 
+    private func presentPlayerView(for avPlayer: AVPlayer, in hostVC: UIViewController) {
         let container: UIView
         if let existing = overlayContainerView {
             container = existing
@@ -303,7 +312,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             container.bringSubviewToFront(label)
         }
         scheduleControlsAutoHide()
+    }
 
+    private func observePlayback(of playerItem: AVPlayerItem, on avPlayer: AVPlayer, seekSeconds: Double) {
         statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self, weak avPlayer] item, _ in
             DispatchQueue.main.async {
                 guard let self = self,
@@ -688,7 +699,11 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    private func tearDownPlayerResources() {
+    private func tearDownPlayerResources(keepingView: Bool = false) {
+        defer {
+            mediaLoader?.invalidate()
+            mediaLoader = nil
+        }
         cancelStallItems()
         playObserver?.invalidate()
         playObserver = nil
@@ -707,6 +722,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             NotificationCenter.default.removeObserver(obs)
             routeChangeObserver = nil
         }
+        if keepingView {
+            return
+        }
+        isPictureInPictureActive = false
         if let avPlayer = player {
             avPlayer.pause()
             avPlayer.replaceCurrentItem(with: nil)
@@ -722,8 +741,6 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             pvc.removeFromParent()
             playerViewController = nil
         }
-        mediaLoader?.invalidate()
-        mediaLoader = nil
     }
 
     func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {

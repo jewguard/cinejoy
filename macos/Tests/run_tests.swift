@@ -301,7 +301,7 @@ enum MacTestRunner {
 
         assertTrue(InjectedScriptCompactor.compact("  a();\n\n  // note\n    b();\n") == "a();\nb();\n", "macOS compactor drops indentation, blank and comment lines")
         assertTrue(InjectedScriptCompactor.compact("var s = `x`;\n  y();\n") == "var s = `x`;\n  y();\n", "macOS compactor leaves template-literal scripts unchanged")
-        assertTrue(DesktopWebScripts.documentStartSource.utf8.count < 48000, "macOS document-start script stays under 48000 bytes")
+        assertTrue(DesktopWebScripts.documentStartSource.utf8.count < 50000, "macOS document-start script stays under 50000 bytes")
         assertTrue(DesktopWebScripts.documentEndSource.utf8.count < 54000, "macOS document-end script stays under 54000 bytes")
         assertTrue(!DesktopWebScripts.documentStartSource.contains("\n    "), "macOS document-start script is compacted")
         let docStart = DesktopWebScripts.documentStartSource
@@ -698,6 +698,8 @@ enum MacTestRunner {
         assertTrue(DesktopWebScripts.documentStartSource.contains("exitPictureInPicture"), "macOS documentStartSource polyfills exitPictureInPicture")
         assertTrue(DesktopWebScripts.documentStartSource.contains("webkitSetPresentationMode"), "macOS documentStartSource bridges requestPictureInPicture to webkitSetPresentationMode")
         assertTrue(DesktopWebScripts.documentStartSource.contains("_cjPipHandled"), "macOS documentStartSource guards PiP click fallback against double-toggle")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("mayTogglePip"), "macOS PiP needs a playing video")
+        assertTrue(DesktopWebScripts.documentStartSource.contains("addTextTrack"), "macOS PiP window gets the page subtitles")
 
         if let macRuleJSON = AdBlockerRules.buildContentRuleListJSON(),
            let macRuleData = macRuleJSON.data(using: .utf8),

@@ -740,6 +740,8 @@ enum IOSTestRunner {
         assertTrue(CineJoyWebScripts.documentStartSource.contains("exitPictureInPicture"), "iOS documentStartSource polyfills exitPictureInPicture")
         assertTrue(CineJoyWebScripts.documentStartSource.contains("webkitSetPresentationMode"), "iOS documentStartSource bridges requestPictureInPicture to webkitSetPresentationMode")
         assertTrue(CineJoyWebScripts.documentStartSource.contains("_cjPipHandled"), "iOS documentStartSource guards PiP click fallback against double-toggle")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("mayTogglePip"), "iOS PiP needs a playing video")
+        assertTrue(CineJoyWebScripts.documentStartSource.contains("addTextTrack"), "iOS PiP window gets the page subtitles")
 
         assertTrue(StartupPolicy.keepSplash(pageCommitted: false, errorVisible: false), "the splash stays while the page has not arrived")
         assertTrue(!StartupPolicy.keepSplash(pageCommitted: true, errorVisible: false), "the splash leaves once the page arrives")
