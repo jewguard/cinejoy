@@ -83,7 +83,7 @@ if [ "${GOOD}" = "1" ]; then
   rm -f "${LATER}"
 fi
 
-xcrun simctl shutdown "${UDID}" || true
+[ -n "${GITHUB_ACTIONS:-}" ] || xcrun simctl shutdown "${UDID}" || true
 
 if [ "${GOOD}" != "1" ]; then
   rm -f "${SHOT}"

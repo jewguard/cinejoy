@@ -138,36 +138,42 @@ jobs:
       - name: Build iOS and macOS Swift targets
         if: matrix.language == 'swift'
         shell: bash
-        env:
-          PLAIN: SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_COMPILATION_MODE=wholemodule SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO
         run: |
-          xcodebuild clean build \
-            -project ios/CineJoy.xcodeproj \
-            -scheme CineJoy \
-            -sdk iphoneos \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath "${RUNNER_TEMP}/ios-derived-data" \
-            MARKETING_VERSION="1.0.0" \
-            CURRENT_PROJECT_VERSION="1" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=NO ${PLAIN}
-          xcodebuild clean build \
-            -project macos/CineJoy.xcodeproj \
-            -scheme CineJoy \
-            -configuration Release \
-            -destination "generic/platform=macOS" \
-            -derivedDataPath "${RUNNER_TEMP}/macos-derived-data" \
-            ARCHS=arm64 \
-            EXCLUDED_ARCHS=x86_64 \
-            ONLY_ACTIVE_ARCH=NO \
-            MARKETING_VERSION="1.0.0" \
-            CURRENT_PROJECT_VERSION="1" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO ${PLAIN}
+          . .github/scripts/together.sh
+          ios() {
+            xcodebuild clean build \
+              -project ios/CineJoy.xcodeproj \
+              -scheme CineJoy \
+              -sdk iphoneos \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath "${RUNNER_TEMP}/ios-derived-data" \
+              MARKETING_VERSION="1.0.0" \
+              CURRENT_PROJECT_VERSION="1" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              ONLY_ACTIVE_ARCH=NO
+          }
+          mac() {
+            xcodebuild clean build \
+              -project macos/CineJoy.xcodeproj \
+              -scheme CineJoy \
+              -configuration Release \
+              -destination "generic/platform=macOS" \
+              -derivedDataPath "${RUNNER_TEMP}/macos-derived-data" \
+              ARCHS=arm64 \
+              EXCLUDED_ARCHS=x86_64 \
+              ONLY_ACTIVE_ARCH=NO \
+              MARKETING_VERSION="1.0.0" \
+              CURRENT_PROJECT_VERSION="1" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO
+          }
+          start ios ios
+          start mac mac
+          finish
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3
         with:
