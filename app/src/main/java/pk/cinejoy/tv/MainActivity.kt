@@ -1599,6 +1599,7 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
             return
         }
+        exoPlayerController?.onNetworkReturned()
         if (!shouldRetryOnNetworkReturn(isErrorOverlayVisibleForWatchdog(), needsWebViewRecreation)) {
             return
         }

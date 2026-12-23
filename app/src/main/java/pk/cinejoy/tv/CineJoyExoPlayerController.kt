@@ -18,6 +18,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -37,6 +38,10 @@ import java.net.URI
 import java.net.UnknownHostException
 import kotlin.math.min
 
+class BlockedMediaException(message: String) : IOException(message)
+
+class BlockedMediaHostException(message: String) : UnknownHostException(message)
+
 @OptIn(UnstableApi::class)
 class CineJoyExoPlayerController(
     private val activity: AppCompatActivity,
@@ -53,6 +58,8 @@ class CineJoyExoPlayerController(
     companion object {
         private const val CONTROLLER_TIMEOUT_MS = 3000
         private const val SEEK_INCREMENT_MS = 10_000L
+        private const val SLOW_BUFFER_NOTICE_MS = 4_000L
+        private const val RECONNECTING_TEXT = "Reconnecting..."
         const val MAX_MEDIA_REDIRECTS = 5
 
         fun isNetworkError(errorCode: Int): Boolean = when (errorCode) {
@@ -63,12 +70,41 @@ class CineJoyExoPlayerController(
             else -> false
         }
 
+        fun httpStatusOf(error: Throwable?): Int {
+            var cause = error
+            var depth = 0
+            while (cause != null && depth < 8) {
+                if (cause is HttpDataSource.InvalidResponseCodeException) return cause.responseCode
+                cause = cause.cause
+                depth++
+            }
+            return 0
+        }
+
+        fun isBlockedAddress(error: Throwable?): Boolean {
+            var cause = error
+            var depth = 0
+            while (cause != null && depth < 8) {
+                if (cause is BlockedMediaException || cause is BlockedMediaHostException) return true
+                cause = cause.cause
+                depth++
+            }
+            return false
+        }
+
+        fun isTemporaryFailure(errorCode: Int, cause: Throwable?): Boolean = when {
+            isBlockedAddress(cause) -> false
+            errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                PlaybackRetryPolicy.isTemporaryHttpStatus(httpStatusOf(cause))
+            else -> isNetworkError(errorCode)
+        }
+
         fun createValidatingDns(baseDns: Dns = Dns.SYSTEM): Dns {
             return object : Dns {
                 override fun lookup(hostname: String): List<java.net.InetAddress> {
                     val addresses = baseDns.lookup(hostname)
                     if (!AdBlockerFilter.isAllowedResolvedAddresses(addresses)) {
-                        throw UnknownHostException("Blocked disallowed media address for $hostname")
+                        throw BlockedMediaHostException("Blocked disallowed media address for $hostname")
                     }
                     return addresses
                 }
@@ -118,7 +154,7 @@ class CineJoyExoPlayerController(
                 .addInterceptor { chain ->
                     var currentReq = chain.request()
                     if (!AdBlockerFilter.isAllowedMediaUrl(currentReq.url.toString())) {
-                        throw IOException("Blocked media URL")
+                        throw BlockedMediaException("Blocked media URL")
                     }
                     currentReq = stripCrossOriginHeaders(currentReq, currentReq.url)
                     var response = chain.proceed(currentReq)
@@ -131,12 +167,12 @@ class CineJoyExoPlayerController(
                         redirectCount += 1
                         if (redirectCount > MAX_MEDIA_REDIRECTS) {
                             response.close()
-                            throw IOException("Too many media redirects")
+                            throw BlockedMediaException("Too many media redirects")
                         }
                         val nextHttpUrl = currentReq.url.resolve(location)
                         if (nextHttpUrl == null || !AdBlockerFilter.isAllowedMediaUrl(nextHttpUrl.toString())) {
                             response.close()
-                            throw IOException("Blocked media redirect target")
+                            throw BlockedMediaException("Blocked media redirect target")
                         }
                         val prevOriginSame = currentReq.url.scheme.equals(nextHttpUrl.scheme, ignoreCase = true) &&
                             currentReq.url.host.equals(nextHttpUrl.host, ignoreCase = true) &&
@@ -166,7 +202,7 @@ class CineJoyExoPlayerController(
                 .addNetworkInterceptor { chain ->
                     val req = chain.request()
                     if (!AdBlockerFilter.isAllowedMediaUrl(req.url.toString())) {
-                        throw IOException("Blocked media URL")
+                        throw BlockedMediaException("Blocked media URL")
                     }
                     chain.proceed(stripCrossOriginHeaders(req, req.url))
                 }
@@ -191,6 +227,12 @@ class CineJoyExoPlayerController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRetryRunnable: Runnable? = null
     private var savedTrackParameters: TrackSelectionParameters? = null
+    private var waitingForNetwork = false
+    private val slowBufferNotice = Runnable {
+        if (exoPlayer?.playbackState == Player.STATE_BUFFERING && hasReachedReady) {
+            showReconnecting()
+        }
+    }
 
     init {
         playerView.controllerShowTimeoutMs = CONTROLLER_TIMEOUT_MS
@@ -254,6 +296,10 @@ class CineJoyExoPlayerController(
             if (playbackState == Player.STATE_READY) {
                 hasReachedReady = true
                 retryCount = 0
+                clearReconnecting()
+            } else if (playbackState == Player.STATE_BUFFERING) {
+                mainHandler.removeCallbacks(slowBufferNotice)
+                mainHandler.postDelayed(slowBufferNotice, SLOW_BUFFER_NOTICE_MS)
             } else if (playbackState == Player.STATE_ENDED) {
                 closePlayer()
             }
@@ -288,8 +334,18 @@ class CineJoyExoPlayerController(
                     return
                 }
             }
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && exoPlayer != null) {
+                exoPlayer?.seekToDefaultPosition()
+                exoPlayer?.prepare()
+                return
+            }
+            val temporary = isTemporaryFailure(error.errorCode, error.cause)
+            if (!temporary && (isBlockedAddress(error.cause) || error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)) {
+                notifyFatalPlaybackError()
+                closePlayer()
+                return
+            }
             when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
                 PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
@@ -305,7 +361,7 @@ class CineJoyExoPlayerController(
                 closePlayer()
                 return
             }
-            val delayMs = PlaybackRetryPolicy.delayMs(isNetworkError(error.errorCode), retryCount)
+            val delayMs = PlaybackRetryPolicy.delayMs(temporary, retryCount)
             if (delayMs < 0L) {
                 notifyFatalPlaybackError()
                 closePlayer()
@@ -316,8 +372,22 @@ class CineJoyExoPlayerController(
             }
             retryCount++
             cancelPendingRetry()
+            if (temporary) {
+                waitingForNetwork = true
+                showReconnecting()
+            }
             val retryTask = Runnable {
-                if (activeUrl == url && !activity.isDestroyed && !activity.isFinishing) {
+                pendingRetryRunnable = null
+                val current = exoPlayer
+                if (activeUrl != url || activity.isDestroyed || activity.isFinishing) {
+                    return@Runnable
+                }
+                if (temporary && current != null) {
+                    current.prepare()
+                } else {
+                    if (hasReachedReady && current != null) {
+                        savedPositionMs = current.currentPosition.coerceAtLeast(0L)
+                    }
                     resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                 }
@@ -335,11 +405,38 @@ class CineJoyExoPlayerController(
 
     fun togglePlayPause() {
         val player = exoPlayer ?: return
-        if (player.isPlaying) {
+        if (PlaybackRetryPolicy.shouldPause(player.playWhenReady, player.playbackState == Player.STATE_ENDED)) {
             player.pause()
         } else {
             player.play()
+            retryNow()
         }
+    }
+
+    fun onNetworkReturned() {
+        if (waitingForNetwork) {
+            retryNow()
+        }
+    }
+
+    private fun retryNow() {
+        val task = pendingRetryRunnable ?: return
+        mainHandler.removeCallbacks(task)
+        task.run()
+    }
+
+    private fun showReconnecting() {
+        if (isVisible()) {
+            playerView.setKeepContentOnPlayerReset(true)
+            playerView.setCustomErrorMessage(RECONNECTING_TEXT)
+        }
+    }
+
+    private fun clearReconnecting() {
+        waitingForNetwork = false
+        mainHandler.removeCallbacks(slowBufferNotice)
+        playerView.setCustomErrorMessage(null)
+        playerView.setKeepContentOnPlayerReset(false)
     }
 
     fun seekByMs(deltaMs: Long) {
@@ -362,6 +459,7 @@ class CineJoyExoPlayerController(
         }
         val safeHeaders = AdBlockerFilter.sanitizeMediaHeaders(headers)
         cancelPendingRetry()
+        clearReconnecting()
         releasePlayerInstance()
         savedTrackParameters = null
         activeUrl = url
@@ -384,6 +482,7 @@ class CineJoyExoPlayerController(
 
     fun closePlayer() {
         cancelPendingRetry()
+        clearReconnecting()
         val finalPosMs = (if (hasReachedReady) exoPlayer?.currentPosition else savedPositionMs)
             ?.coerceAtLeast(0L) ?: savedPositionMs
         val wasActive = activeUrl != null || isVisible()
@@ -424,6 +523,7 @@ class CineJoyExoPlayerController(
             return
         }
         cancelPendingRetry()
+        clearReconnecting()
         val player = exoPlayer
         if (player != null) {
             if (hasReachedReady) {
@@ -470,13 +570,7 @@ class CineJoyExoPlayerController(
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                if (player != null) {
-                    if (player.isPlaying) {
-                        player.pause()
-                    } else {
-                        player.play()
-                    }
-                }
+                togglePlayPause()
                 playerView.showController()
                 return true
             }
