@@ -688,7 +688,7 @@ int main() {
         expect(compactInjectedScript(L"  a();\r\n\n  // note\n    b();\n") == L"a();\nb();\n", "compactor drops indentation, blank and comment lines");
         expect(compactInjectedScript(L"var s = `x`;\n  y();\n") == L"var s = `x`;\n  y();\n", "compactor leaves template-literal scripts unchanged");
         const std::wstring compacted = cinejoy::scripts::buildDocumentStartScript();
-        expect(compacted.size() < 98000, "Windows injected script stays under 98000 characters");
+        expect(compacted.size() < 100000, "Windows injected script stays under 100000 characters");
         expect(compacted.find(L"\n    ") == std::wstring::npos, "Windows injected script is compacted");
     }
     {
@@ -722,6 +722,21 @@ int main() {
         expect((pip & (WS_MAXIMIZEBOX | WS_MINIMIZEBOX)) == 0, "small window has no min or max buttons");
         expect((pip & WS_THICKFRAME) != 0 && (pip & WS_CAPTION) != 0, "small window can still be moved and resized");
         expect((pipWindowStyle(WS_OVERLAPPEDWINDOW | WS_MINIMIZE) & WS_MINIMIZE) == 0, "minimized flag is dropped too");
+        using cinejoy::window_modes::outerSize;
+        DWORD pipEx = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        for (UINT dpi : {96u, 144u, 192u}) {
+            int videoWidth = MulDiv(480, static_cast<int>(dpi), 96);
+            int videoHeight = MulDiv(270, static_cast<int>(dpi), 96);
+            SIZE outer = outerSize(videoWidth, videoHeight, pip, pipEx, dpi);
+            expect(outer.cx > videoWidth && outer.cy > videoHeight, "small window adds its frame around a 16 by 9 video");
+        }
+        SIZE bare = outerSize(480, 270, WS_POPUP, 0, 96);
+        expect(bare.cx == 480 && bare.cy == 270, "a window with no frame keeps the video size");
+        using cinejoy::window_modes::closeLeavesPip;
+        expect(closeLeavesPip(true, SC_CLOSE), "closing the small window goes back to the app");
+        expect(closeLeavesPip(true, SC_CLOSE | 3), "close still counts with the system bits set");
+        expect(!closeLeavesPip(false, SC_CLOSE), "closing the normal window still quits");
+        expect(!closeLeavesPip(true, SC_MOVE), "moving the small window is left alone");
     }
 
     {

@@ -646,6 +646,7 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
 }
 
 void setPictureInPictureMode(HWND hwnd, bool enable);
+void updateWindowTitle();
 
 void leavePageFullscreen() {
     if (!gState || !gState->webview) return;
@@ -791,8 +792,15 @@ void setPictureInPictureMode(HWND hwnd, bool enable) {
             workArea = mi.rcWork;
         }
         UINT dpi = getWindowDpiSafe(hwnd);
-        int pipW = MulDiv(480, static_cast<int>(dpi), 96);
-        int pipH = MulDiv(270, static_cast<int>(dpi), 96);
+        SIZE pipSize = cinejoy::window_modes::outerSize(
+            MulDiv(480, static_cast<int>(dpi), 96),
+            MulDiv(270, static_cast<int>(dpi), 96),
+            pipStyle,
+            pipExStyle,
+            dpi
+        );
+        int pipW = static_cast<int>(pipSize.cx);
+        int pipH = static_cast<int>(pipSize.cy);
         int margin = MulDiv(24, static_cast<int>(dpi), 96);
         int pipX = std::max(workArea.left, workArea.right - pipW - margin);
         int pipY = std::max(workArea.top, workArea.bottom - pipH - margin);
@@ -828,6 +836,7 @@ void setPictureInPictureMode(HWND hwnd, bool enable) {
         }
     }
     resizeWebView();
+    updateWindowTitle();
 }
 
 void updateWindowTitle() {
@@ -856,6 +865,8 @@ void updateWindowTitle() {
     }
     if (restarting) {
         SetWindowTextW(gState->hwnd, L"CineJoy - Updating...");
+    } else if (gState->isPipMode) {
+        SetWindowTextW(gState->hwnd, L"CineJoy - Esc to go back");
     } else if (!readyVer.empty()) {
         std::wstring title = L"CineJoy - Update v" + cinejoy::win_updater::utf8ToWide(readyVer) + L" Ready";
         SetWindowTextW(gState->hwnd, title.c_str());
@@ -2223,9 +2234,11 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                                 hideErrorOverlay();
                                 pushBridgeTokenToWeb();
                                 syncNativeAutoUpdateStateToWeb();
-                                if (gState && gState->isPipMode && gState->webview) {
+                                if (gState && gState->webview) {
                                     gState->webview->ExecuteScript(
-                                        L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(true); }",
+                                        gState->isPipMode
+                                            ? L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(true); }"
+                                            : L"if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(false); }",
                                         nullptr
                                     );
                                 }
@@ -3181,6 +3194,12 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        case WM_SYSCOMMAND:
+            if (gState && hwnd == gState->hwnd && cinejoy::window_modes::closeLeavesPip(gState->isPipMode, wParam)) {
+                setPictureInPictureMode(hwnd, false);
+                return 0;
+            }
+            break;
         case WM_CLOSE:
             if (gState && gState->isPipMode) {
                 setPictureInPictureMode(hwnd, false);

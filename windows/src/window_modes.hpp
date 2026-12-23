@@ -13,4 +13,23 @@ inline DWORD pipWindowStyle(DWORD before) {
            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE;
 }
 
+inline SIZE outerSize(int clientWidth, int clientHeight, DWORD style, DWORD exStyle, UINT dpi) {
+    using AdjustForDpi = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static auto adjustForDpi = reinterpret_cast<AdjustForDpi>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi")
+    );
+    RECT rect{0, 0, clientWidth, clientHeight};
+    BOOL ok = adjustForDpi
+        ? adjustForDpi(&rect, style, FALSE, exStyle, dpi)
+        : AdjustWindowRectEx(&rect, style, FALSE, exStyle);
+    if (!ok) {
+        return SIZE{clientWidth, clientHeight};
+    }
+    return SIZE{rect.right - rect.left, rect.bottom - rect.top};
+}
+
+inline bool closeLeavesPip(bool pipActive, WPARAM command) {
+    return pipActive && (command & 0xFFF0) == SC_CLOSE;
+}
+
 }
