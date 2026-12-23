@@ -1783,6 +1783,7 @@ enum CineJoyWebScripts {
     var STYLE_ATTR = "data-cinejoy-ios-style";
     var HUD_AUTO_HIDE_MS = 3000;
     var hudTimer = null;
+    var fingerDown = false;
     var refreshTimer = null;
     var boundVid = null;
     var boundClassMo = null;
@@ -3289,7 +3290,7 @@ enum CineJoyWebScripts {
 
     function scheduleHide() {
         clearTimer();
-        if (!isWatchRoute() || hasActiveDialog()) {
+        if (fingerDown || !isWatchRoute() || hasActiveDialog()) {
             return;
         }
         var vid = document.querySelector("video");
@@ -3297,6 +3298,15 @@ enum CineJoyWebScripts {
             return;
         }
         hudTimer = setTimeout(hideHud, HUD_AUTO_HIDE_MS);
+    }
+
+    function setFingerDown(down) {
+        fingerDown = down;
+        if (down) {
+            clearTimer();
+        } else if (!document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
+            scheduleHide();
+        }
     }
 
     function detachVideoObserver() {
@@ -3520,6 +3530,10 @@ enum CineJoyWebScripts {
             setTimeout(run, 0);
         }
     }
+
+    document.addEventListener("touchstart", function() { setFingerDown(true); }, { capture: true, passive: true });
+    document.addEventListener("touchend", function(e) { setFingerDown(!!(e.touches && e.touches.length)); }, { capture: true, passive: true });
+    document.addEventListener("touchcancel", function() { setFingerDown(false); }, { capture: true, passive: true });
 
     document.addEventListener("click", function(e) {
         if (!isWatchRoute()) {
