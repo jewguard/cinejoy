@@ -40,7 +40,9 @@ object PlatformWebEngine {
             HTMLVideoElement.prototype.__cjPipHooked = true;
             HTMLVideoElement.prototype.requestPictureInPicture = function() {
                 if (typeof window.__cinejoyRequestMobilePip === "function") {
-                    window.__cinejoyRequestMobilePip();
+                    if (!window.__cinejoyRequestMobilePip()) {
+                        return Promise.reject(new Error("No video is playing"));
+                    }
                 } else {
                     try {
                         if (typeof CustomEvent === "function") {
@@ -164,12 +166,20 @@ object PlatformWebEngine {
         } catch (e) {}
     }
 
-    function reportVideoPlaying(playing) {
+    function reportVideoPlaying(playing, vid) {
         try {
-            if (!postNativeAction("setWebVideoPlaying", { playing: !!playing }) && window.__cinejoyNative && window.__cinejoyNative.setWebVideoPlaying) {
+            var info = { playing: !!playing, width: vid ? vid.videoWidth : 0, height: vid ? vid.videoHeight : 0 };
+            if (!postNativeAction("setWebVideoPlaying", info) && window.__cinejoyNative && window.__cinejoyNative.setWebVideoPlaying) {
                 window.__cinejoyNative.setWebVideoPlaying(_tk, !!playing);
             }
         } catch (e) {}
+    }
+
+    function reportVideoState() {
+        var vid = document.querySelector("video");
+        var playing = isVideoActivelyPlayable(vid) && !vid.paused && !vid.ended;
+        reportVideoPlaying(playing, vid);
+        return playing;
     }
 
     function emitContentReadyOnce() {
@@ -451,6 +461,12 @@ object PlatformWebEngine {
         }
     }
 
+    function showControls() {
+        fingerDown = false;
+        document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
+        scheduleHide();
+    }
+
     function syncBodyObserver(onWatch) {
         var isSettings = location.pathname === "/settings" || location.pathname === "/settings/";
         var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
@@ -475,6 +491,9 @@ object PlatformWebEngine {
             detachVideoObserver();
         }
         var onWatch = isWatchRoute();
+        if (window.__cinejoySyncPip) {
+            window.__cinejoySyncPip();
+        }
         if (window.__cinejoyRenderUpdateBanner) {
             window.__cinejoyRenderUpdateBanner();
         }
@@ -501,43 +520,24 @@ object PlatformWebEngine {
                 if (boundVid !== vid) {
                     detachVideoObserver();
                     boundVid = vid;
-                    var onLoadedData = function() { refresh(); };
-                    var onErr = function() {
-                        reportVideoPlaying(false);
-                        refresh();
+                    var videoEvents = ["loadeddata", "error", "play", "playing", "pause", "ended", "resize"];
+                    var onVideoEvent = function(ev) {
+                        reportVideoState();
+                        if (ev.type === "pause") {
+                            clearTimer();
+                            document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
+                        } else if (ev.type !== "ended" && ev.type !== "resize") {
+                            refresh();
+                            if (ev.type.indexOf("play") === 0) {
+                                scheduleHide();
+                            }
+                        }
                     };
-                    var onPlay = function() {
-                        reportVideoPlaying(true);
-                        refresh();
-                        scheduleHide();
-                    };
-                    var onPlaying = function() {
-                        reportVideoPlaying(true);
-                        refresh();
-                        scheduleHide();
-                    };
-                    var onPause = function() {
-                        reportVideoPlaying(false);
-                        clearTimer();
-                        document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
-                    };
-                    var onEnded = function() {
-                        reportVideoPlaying(false);
-                    };
-                    vid.addEventListener("loadeddata", onLoadedData);
-                    vid.addEventListener("error", onErr);
-                    vid.addEventListener("play", onPlay);
-                    vid.addEventListener("playing", onPlaying);
-                    vid.addEventListener("pause", onPause);
-                    vid.addEventListener("ended", onEnded);
+                    videoEvents.forEach(function(type) { vid.addEventListener(type, onVideoEvent); });
                     boundVidCleanup = function() {
-                        try { vid.removeEventListener("loadeddata", onLoadedData); } catch (e1) {}
-                        try { vid.removeEventListener("error", onErr); } catch (e2) {}
-                        try { vid.removeEventListener("play", onPlay); } catch (e3) {}
-                        try { vid.removeEventListener("playing", onPlaying); } catch (e4) {}
-                        try { vid.removeEventListener("pause", onPause); } catch (e5) {}
-                        try { vid.removeEventListener("ended", onEnded); } catch (e6) {}
+                        videoEvents.forEach(function(type) { vid.removeEventListener(type, onVideoEvent); });
                     };
+                    reportVideoState();
                     if (typeof MutationObserver !== "undefined") {
                         boundTrackMo = new MutationObserver(function() {
                             if (window.__cinejoyPruneSubtitleTracks) {
@@ -561,6 +561,8 @@ object PlatformWebEngine {
                 if (isVideoActivelyPlayable(vid) && !vid.paused && !hudTimer && !document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
                     scheduleHide();
                 }
+            } else {
+                reportVideoState();
             }
         } else {
             detachVideoObserver();
@@ -659,12 +661,9 @@ object PlatformWebEngine {
     window.addEventListener("popstate", onHistoryChange);
 
     function requestNativePip() {
-        try {
-            var pv = document.querySelector("video");
-            if (pv && !pv.paused && !pv.ended) {
-                reportVideoPlaying(true);
-            }
-        } catch (eSyncPlay) {}
+        if (!isWatchRoute() || !reportVideoState()) {
+            return false;
+        }
         if (!postNativeAction("enterPictureInPicture", {}) && window.__cinejoyNative && typeof window.__cinejoyNative.enterPictureInPicture === "function") {
             try {
                 if (isValidBridgeToken(_tk)) {
@@ -672,6 +671,7 @@ object PlatformWebEngine {
                 }
             } catch (ePipNative) {}
         }
+        return true;
     }
     window.__cinejoyRequestMobilePip = requestNativePip;
     document.addEventListener("__cj_request_pip", function() {
@@ -691,7 +691,9 @@ object PlatformWebEngine {
         if (typeof HTMLVideoElement !== "undefined" && HTMLVideoElement.prototype && !HTMLVideoElement.prototype.__cjPipHooked) {
             HTMLVideoElement.prototype.__cjPipHooked = true;
             HTMLVideoElement.prototype.requestPictureInPicture = function() {
-                requestNativePip();
+                if (!requestNativePip()) {
+                    return Promise.reject(new Error("No video is playing"));
+                }
                 return Promise.resolve({ width: 320, height: 180, addEventListener: function(){}, removeEventListener: function(){} });
             };
         }
@@ -736,6 +738,7 @@ object PlatformWebEngine {
             value: Object.freeze({
                 initialized: true,
                 refresh: refresh,
+                showControls: showControls,
                 dismissActiveOverlay: dismissActiveOverlay
             }),
             writable: false,
@@ -746,6 +749,7 @@ object PlatformWebEngine {
         window.__cinejoyMobileHud = {
             initialized: true,
             refresh: refresh,
+            showControls: showControls,
             dismissActiveOverlay: dismissActiveOverlay
         };
     }
@@ -762,6 +766,157 @@ object PlatformWebEngine {
 
     refresh();
 })("__CJ_BRIDGE_TOKEN__");
+"""
+    }
+
+    private val pictureInPictureTemplate: String by lazy {
+        InjectedScriptCompactor.compact(buildPictureInPictureScript())
+    }
+
+    fun pictureInPictureScript(active: Boolean): String {
+        return if (active) {
+            pictureInPictureTemplate
+        } else {
+            "if (window.__cinejoySetPipActive) { window.__cinejoySetPipActive(false); }"
+        }
+    }
+
+    private fun buildPictureInPictureScript(): String {
+        return """
+(function() {
+    if (window.__cinejoySetPipActive) {
+        window.__cinejoySetPipActive(true);
+        return;
+    }
+    if (window !== window.top || location.protocol !== "https:" || !/^(www\.)?cinejoy\.pk$/i.test(location.hostname)) {
+        return;
+    }
+
+    function isWatchRoute() {
+        return location.pathname.indexOf("/watch/") !== -1;
+    }
+
+    var PIP_CLASS = "cinejoy-pip-active";
+    var pipOn = false;
+    var pipMo = null;
+    var pipX = 0;
+    var pipY = 0;
+
+    function injectPipStyles() {
+        if (document.getElementById("cinejoy-pip-style")) {
+            return;
+        }
+        var on = "html" + ("." + PIP_CLASS).repeat(3);
+        var body = on + " body ";
+        var sub = body + ".lp-subtitle";
+        var text = "font-size:11px;font-size:max(8px,min(5.6vh,22px));line-height:1.2}";
+        var st = document.createElement("style");
+        st.id = "cinejoy-pip-style";
+        st.textContent = [
+            on + "," + on + " body{background:#000;overflow:hidden}",
+            body + "*{visibility:hidden;transition:none}",
+            body + "video{visibility:visible;opacity:1;object-fit:contain;transform:none}",
+            body + "video[data-cj-pip]{position:fixed;top:0;left:0;width:100%;height:100%;max-width:none;max-height:none;margin:0}",
+            sub + "," + sub + " *{visibility:visible;padding:1px 3px;" + text,
+            sub + "{width:max-content;max-width:96vw;text-align:center;text-wrap:balance;translate:var(--cj-pip-x,0px) var(--cj-pip-y,0px)}",
+            sub + " .lp-subtitle{translate:none}",
+            sub + ":empty{visibility:hidden}",
+            sub + "[data-cj-pip]{display:inline-block}",
+            on + " video::cue{" + text
+        ].join("").replace(/[;}]/g, " !important$&");
+        (document.head || document.documentElement).appendChild(st);
+    }
+
+    function pipSubtitleBox() {
+        var box = null;
+        var range = document.createRange();
+        document.querySelectorAll(".lp-subtitle").forEach(function(node) {
+            if (!node.parentElement.closest(".lp-subtitle") && getComputedStyle(node).display === "inline") {
+                node.setAttribute("data-cj-pip", "1");
+            }
+            var walker = document.createTreeWalker(node, 4);
+            while (walker.nextNode()) {
+                range.selectNodeContents(walker.currentNode);
+                var r = range.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && walker.currentNode.nodeValue.trim()) {
+                    box = box || { left: r.left, right: r.right, bottom: r.bottom };
+                    box.left = Math.min(box.left, r.left);
+                    box.right = Math.max(box.right, r.right);
+                    box.bottom = Math.max(box.bottom, r.bottom);
+                }
+            }
+        });
+        return box;
+    }
+
+    function layoutPip() {
+        var docEl = document.documentElement;
+        if (!docEl || !docEl.classList.contains(PIP_CLASS)) {
+            return;
+        }
+        try {
+            var w = window.innerWidth;
+            var h = window.innerHeight;
+            var vid = document.querySelector("video:not([data-cj-pip])");
+            var v = vid && vid.getBoundingClientRect();
+            if (v && Math.abs(v.left) + Math.abs(v.top) + Math.abs(v.width - w) + Math.abs(v.height - h) > 2) {
+                vid.setAttribute("data-cj-pip", "1");
+            }
+            var box = pipSubtitleBox();
+            if (!box) {
+                return;
+            }
+            var x = pipX + (w - box.left - box.right) / 2;
+            var y = pipY + h - Math.max(3, h * 0.04) - box.bottom;
+            if (Math.abs(x - pipX) + Math.abs(y - pipY) > 0.5) {
+                pipX = x;
+                pipY = y;
+                docEl.style.setProperty("--cj-pip-x", x + "px");
+                docEl.style.setProperty("--cj-pip-y", y + "px");
+            }
+        } catch (ePipLayout) {}
+    }
+
+    function syncPip() {
+        var docEl = document.documentElement;
+        if (!docEl) {
+            return;
+        }
+        if (pipOn && isWatchRoute()) {
+            injectPipStyles();
+            docEl.classList.add(PIP_CLASS);
+            if (!pipMo) {
+                pipMo = new MutationObserver(layoutPip);
+                pipMo.observe(docEl, { childList: true, subtree: true, characterData: true });
+            }
+            layoutPip();
+        } else if (pipMo) {
+            pipMo.disconnect();
+            pipMo = null;
+            pipX = pipY = 0;
+            docEl.classList.remove(PIP_CLASS);
+            docEl.style.removeProperty("--cj-pip-x");
+            docEl.style.removeProperty("--cj-pip-y");
+            document.querySelectorAll("[data-cj-pip]").forEach(function(el) {
+                el.removeAttribute("data-cj-pip");
+            });
+        }
+    }
+
+    window.addEventListener("resize", layoutPip);
+    window.__cinejoySyncPip = syncPip;
+    window.__cinejoySetPipActive = function(active) {
+        if (pipOn === !!active) {
+            return;
+        }
+        pipOn = !!active;
+        syncPip();
+        if (window.__cinejoyMobileHud) {
+            window.__cinejoyMobileHud.showControls();
+        }
+    };
+    window.__cinejoySetPipActive(true);
+})();
 """
     }
 

@@ -3500,6 +3500,8 @@ object PlatformWebEngine {
 """
     }
 
+    fun pictureInPictureScript(active: Boolean): String = ""
+
     fun refreshMapScript(): String = "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.refresh(); }"
 
     fun routeTransitionScript(): String = "if (window.__cinejoySpatialNav) { window.__cinejoySpatialNav.releaseOverlay(false); window.__cinejoySpatialNav.refresh(); }"

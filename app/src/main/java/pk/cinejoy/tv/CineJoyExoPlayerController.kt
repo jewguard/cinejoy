@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import okhttp3.Dns
@@ -60,6 +61,7 @@ class CineJoyExoPlayerController(
         private const val SEEK_INCREMENT_MS = 10_000L
         private const val SLOW_BUFFER_NOTICE_MS = 4_000L
         private const val RECONNECTING_TEXT = "Reconnecting..."
+        private const val PIP_TEXT_SIZE_FRACTION = 0.075f
         const val MAX_MEDIA_REDIRECTS = 5
 
         fun isNetworkError(errorCode: Int): Boolean = when (errorCode) {
@@ -228,6 +230,8 @@ class CineJoyExoPlayerController(
     private var pendingRetryRunnable: Runnable? = null
     private var savedTrackParameters: TrackSelectionParameters? = null
     private var waitingForNetwork = false
+    private var reconnectNoteWanted = false
+    private var inPip = false
     private val slowBufferNotice = Runnable {
         if (exoPlayer?.playbackState == Player.STATE_BUFFERING && hasReachedReady) {
             showReconnecting()
@@ -241,7 +245,7 @@ class CineJoyExoPlayerController(
         hideExoFullscreenButton()
         playerView.setControllerVisibilityListener(
             PlayerView.ControllerVisibilityListener { visibility ->
-                if (isVisible()) {
+                if (isVisible() && !inPip) {
                     fitToggleButton?.visibility = visibility
                 } else {
                     fitToggleButton?.visibility = View.GONE
@@ -270,9 +274,10 @@ class CineJoyExoPlayerController(
             else -> "contain"
         }
         currentFitMode = normalized
-        playerView.resizeMode = when (normalized) {
-            "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        playerView.resizeMode = when {
+            inPip -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            normalized == "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            normalized == "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
         fitToggleButton?.text = when (normalized) {
@@ -309,7 +314,12 @@ class CineJoyExoPlayerController(
             onIsPlayingChangedCallback(isPlaying)
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            onIsPlayingChangedCallback(isPlaying())
+        }
+
         override fun onVideoSizeChanged(videoSize: VideoSize) {
+            onIsPlayingChangedCallback(isPlaying())
             val now4k = videoSize.width >= 3840 || videoSize.height >= 2160
             if (now4k != isPlaying4k) {
                 isPlaying4k = now4k
@@ -401,7 +411,16 @@ class CineJoyExoPlayerController(
 
     fun isControllerVisible(): Boolean = playerView.isControllerFullyVisible
 
-    fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
+    fun isPlaying(): Boolean {
+        val player = exoPlayer ?: return false
+        return player.isPlaying ||
+            (hasReachedReady && player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+    }
+
+    fun videoSize(): IntArray {
+        val size = exoPlayer?.videoSize ?: return intArrayOf(0, 0)
+        return intArrayOf((size.width * size.pixelWidthHeightRatio).toInt(), size.height)
+    }
 
     fun togglePlayPause() {
         val player = exoPlayer ?: return
@@ -426,14 +445,16 @@ class CineJoyExoPlayerController(
     }
 
     private fun showReconnecting() {
+        reconnectNoteWanted = true
         if (isVisible()) {
             playerView.setKeepContentOnPlayerReset(true)
-            playerView.setCustomErrorMessage(RECONNECTING_TEXT)
+            playerView.setCustomErrorMessage(if (inPip) null else RECONNECTING_TEXT)
         }
     }
 
     private fun clearReconnecting() {
         waitingForNetwork = false
+        reconnectNoteWanted = false
         mainHandler.removeCallbacks(slowBufferNotice)
         playerView.setCustomErrorMessage(null)
         playerView.setKeepContentOnPlayerReset(false)
@@ -447,10 +468,26 @@ class CineJoyExoPlayerController(
         player.seekTo(target)
     }
 
-    fun setPipSubtitleScale(inPip: Boolean) {
+    fun setPictureInPicture(active: Boolean) {
+        if (inPip == active) {
+            return
+        }
+        inPip = active
+        if (active) {
+            playerView.findViewById<PlayerControlView?>(androidx.media3.ui.R.id.exo_controller)?.hideImmediately()
+        }
+        playerView.useController = !active
+        fitToggleButton?.visibility = View.GONE
+        applyFitMode(currentFitMode)
         playerView.subtitleView?.setFractionalTextSize(
-            if (inPip) 0.032f else SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+            if (active) PIP_TEXT_SIZE_FRACTION else SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
         )
+        if (reconnectNoteWanted) {
+            showReconnecting()
+        }
+        if (!active && isVisible()) {
+            playerView.showController()
+        }
     }
 
     fun openStream(url: String, headers: Map<String, String>, startPositionMs: Long = 0L) {
@@ -473,7 +510,7 @@ class CineJoyExoPlayerController(
         applyFitMode(currentFitMode)
         hideExoFullscreenButton()
         playerView.visibility = View.VISIBLE
-        fitToggleButton?.visibility = View.VISIBLE
+        fitToggleButton?.visibility = if (inPip) View.GONE else View.VISIBLE
         playerView.requestFocus()
         playerView.showController()
         prepareAndPlay(url, safeHeaders, savedPositionMs)

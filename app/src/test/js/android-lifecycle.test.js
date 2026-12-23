@@ -33,7 +33,9 @@ test("closing the picture in picture window stops the native and web video", () 
     assert.ok(changed.indexOf("releaseMediaAfterPipClosed()", closedBranch) > closedBranch);
     const release = kotlinFunction(main, "private fun releaseMediaAfterPipClosed()");
     assert.ok(release.indexOf("releaseForBackground(evenInPip = true)") >= 0);
-    assert.ok(release.indexOf("SpatialNavigationEngine.releaseMediaForBackground(") >= 0);
+    assert.ok(release.indexOf("pauseWebViewForBackground()") >= 0);
+    const webPause = kotlinFunction(main, "private fun pauseWebViewForBackground()");
+    assert.ok(webPause.indexOf("SpatialNavigationEngine.releaseMediaForBackground(") >= 0);
 
     const player = read("app/src/main/java/pk/cinejoy/tv/CineJoyExoPlayerController.kt");
     const background = kotlinFunction(player, "fun releaseForBackground(evenInPip: Boolean = false)");

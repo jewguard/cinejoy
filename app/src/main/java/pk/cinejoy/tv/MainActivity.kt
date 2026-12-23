@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         private const val PIP_REQ_FORWARD = 1003
         private const val PIP_SEEK_DELTA_MS = 10_000L
         private const val PIP_SEEK_DELTA_SECONDS = 10
+        private const val PIP_OFF_WATCH_CLOSE_MS = 1200L
 
         fun shouldEnterPictureInPicture(
             isTvPlatform: Boolean,
@@ -112,16 +113,28 @@ class MainActivity : AppCompatActivity() {
             return errorVisible && !needsWebViewRecreation
         }
 
-        fun centeredVideoBounds(width: Int, height: Int): IntArray? {
+        fun pictureInPictureRatio(videoWidth: Int, videoHeight: Int): IntArray {
+            if (videoWidth <= 0 || videoHeight <= 0) {
+                return intArrayOf(16, 9)
+            }
+            val ratio = videoWidth.toDouble() / videoHeight
+            return when {
+                ratio > 2.35 -> intArrayOf(235, 100)
+                ratio < 0.43 -> intArrayOf(43, 100)
+                else -> intArrayOf(videoWidth, videoHeight)
+            }
+        }
+
+        fun centeredVideoBounds(width: Int, height: Int, ratioWidth: Int = 16, ratioHeight: Int = 9): IntArray? {
             if (width <= 0 || height <= 0) {
                 return null
             }
-            val fitHeight = width * 9 / 16
+            val fitHeight = (width.toLong() * ratioHeight / ratioWidth).toInt()
             if (fitHeight <= height) {
                 val top = (height - fitHeight) / 2
                 return intArrayOf(0, top, width, top + fitHeight)
             }
-            val fitWidth = height * 16 / 9
+            val fitWidth = (height.toLong() * ratioWidth / ratioHeight).toInt()
             val left = (width - fitWidth) / 2
             return intArrayOf(left, 0, left + fitWidth, height)
         }
@@ -211,6 +224,9 @@ class MainActivity : AppCompatActivity() {
     private var isInitialContentReady = false
     private var isForegroundPausedForBackground = false
     private var isWebVideoPlaying = false
+    private var webVideoWidth = 0
+    private var webVideoHeight = 0
+    private var isWebPipApplied = false
     private var isWebInputFocused = false
     private var isSoftKeyboardRequested = false
     private var hoverStep = 0
@@ -239,6 +255,7 @@ class MainActivity : AppCompatActivity() {
     private val splashFallbackRunnable = Runnable { onSplashFallback() }
     private val slowLoadRunnable = Runnable { onSlowInitialLoad() }
     private val networkReturnRunnable = Runnable { retryAfterNetworkReturn() }
+    private val closePipRunnable = Runnable { closePictureInPictureWithoutVideo() }
 
     private fun runIfTrustedOrigin(token: String?, action: () -> Unit) {
         runOnUiThread {
@@ -323,7 +340,11 @@ class MainActivity : AppCompatActivity() {
         when (type) {
             "releaseVideoOverlay" -> updateWebVideoPlaying(false)
             "setWatchSurfaceTransparent" -> setWatchSurfaceActive(obj?.optBoolean("transparent", false) ?: false)
-            "setWebVideoPlaying" -> updateWebVideoPlaying(obj?.optBoolean("playing", false) ?: false)
+            "setWebVideoPlaying" -> updateWebVideoPlaying(
+                obj?.optBoolean("playing", false) ?: false,
+                obj?.optInt("width", 0) ?: 0,
+                obj?.optInt("height", 0) ?: 0
+            )
             "enterPictureInPicture" -> {
                 if (!BuildConfig.IS_TV_PLATFORM && hasRecentNativeUserGesture()) {
                     tryEnterPictureInPicture()
@@ -850,6 +871,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 syncOrientationForRoute(nativeActive || isOnWatchRoute())
                 enterFullscreenImmersiveMode()
+                syncPictureInPictureParams()
             },
             on4kPlaybackChanged = { is4k ->
                 if (BuildConfig.IS_TV_PLATFORM) {
@@ -948,6 +970,8 @@ class MainActivity : AppCompatActivity() {
                 isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
                 setWatchSurfaceActive(onWatch)
+                updateWebVideoPlaying(false)
+                closePictureInPictureOffWatch(onWatch)
                 syncOrientationForRoute(onWatch || exoPlayerController?.isVisible() == true)
                 val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                     bridgeTokenManager.rotateToken(url)
@@ -991,6 +1015,7 @@ class MainActivity : AppCompatActivity() {
                         SpatialNavigationEngine.syncBridgeTokens(webView, token)
                         SpatialNavigationEngine.injectPlatformScript(webView) {
                             SpatialNavigationEngine.syncBridgeTokens(webView, token)
+                            restoreWebPictureInPicture()
                             syncNativeAutoUpdateStateToWeb()
                             pushUpdateBannerIfReady()
                         }
@@ -999,6 +1024,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else {
                     SpatialNavigationEngine.injectIntoWebView(webView, token) {
+                        restoreWebPictureInPicture()
                         syncNativeAutoUpdateStateToWeb()
                         pushUpdateBannerIfReady()
                     }
@@ -1018,6 +1044,7 @@ class MainActivity : AppCompatActivity() {
                     isWebVideoPlaying = false
                 }
                 syncPictureInPictureParams()
+                closePictureInPictureOffWatch(onWatch)
                 val token = if (AdBlockerFilter.isCineJoyHttpsUrl(url)) {
                     bridgeTokenManager.ensureToken(url)
                 } else {
@@ -1047,6 +1074,7 @@ class MainActivity : AppCompatActivity() {
                     SpatialNavigationEngine.syncBridgeTokens(webView, token)
                     SpatialNavigationEngine.injectPlatformScript(webView) {
                         SpatialNavigationEngine.syncBridgeTokens(webView, token)
+                        restoreWebPictureInPicture()
                     }
                 }
             }
@@ -1209,7 +1237,20 @@ class MainActivity : AppCompatActivity() {
                 errorRetryRunnable = retryTask
                 mainHandler.postDelayed(retryTask, delaySec * 1000L)
             }
+            syncErrorOverlayLayout(isInPictureInPictureModeCompat())
         }
+    }
+
+    private fun syncErrorOverlayLayout(inPip: Boolean) {
+        if (BuildConfig.IS_TV_PLATFORM || !::errorOverlay.isInitialized) {
+            return
+        }
+        for (index in 0 until errorOverlay.childCount) {
+            val child = errorOverlay.getChildAt(index)
+            child.visibility = if (inPip && child !== errorMessageText) View.GONE else View.VISIBLE
+        }
+        val padding = ((if (inPip) 8 else 32) * resources.displayMetrics.density).toInt()
+        errorOverlay.setPadding(padding, padding, padding, padding)
     }
 
     private fun retryFailedNavigationNow() {
@@ -1786,12 +1827,10 @@ class MainActivity : AppCompatActivity() {
 
     @RequiresApi(Build.VERSION_CODES.O)
     private fun buildPictureInPictureParams(): PictureInPictureParams {
-        val player = exoPlayerController
-        val isPlayingNow = if (player != null && player.isVisible()) {
-            player.isPlaying()
-        } else {
-            isWebVideoPlaying
-        }
+        val player = exoPlayerController?.takeIf { it.isVisible() }
+        val isPlayingNow = player?.isPlaying() ?: isWebVideoPlaying
+        val videoSize = player?.videoSize() ?: intArrayOf(webVideoWidth, webVideoHeight)
+        val ratio = pictureInPictureRatio(videoSize[0], videoSize[1])
         val playPauseIcon = if (isPlayingNow) {
             android.R.drawable.ic_media_pause
         } else {
@@ -1804,10 +1843,10 @@ class MainActivity : AppCompatActivity() {
             createPipRemoteAction(PIP_REQ_FORWARD, PIP_CMD_FORWARD, android.R.drawable.ic_media_ff, "Forward 10s")
         )
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
+            .setAspectRatio(Rational(ratio[0], ratio[1]))
             .setActions(actions)
         if (::rootContainer.isInitialized && !isInPictureInPictureModeCompat()) {
-            centeredVideoBounds(rootContainer.width, rootContainer.height)?.let {
+            centeredVideoBounds(rootContainer.width, rootContainer.height, ratio[0], ratio[1])?.let {
                 builder.setSourceRectHint(Rect(it[0], it[1], it[2], it[3]))
             }
         }
@@ -1828,11 +1867,16 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun updateWebVideoPlaying(playing: Boolean) {
-        if (isWebVideoPlaying == playing) {
+    private fun updateWebVideoPlaying(playing: Boolean, width: Int = 0, height: Int = 0) {
+        val hasSize = width > 0 && height > 0
+        if (isWebVideoPlaying == playing && (!hasSize || (webVideoWidth == width && webVideoHeight == height))) {
             return
         }
         isWebVideoPlaying = playing
+        if (hasSize) {
+            webVideoWidth = width
+            webVideoHeight = height
+        }
         syncPictureInPictureParams()
     }
 
@@ -1871,36 +1915,63 @@ class MainActivity : AppCompatActivity() {
         cinejoyWebView.evaluateJavascript(js, null)
     }
 
-    private fun applyWebPipSubtitleStyle(inPip: Boolean) {
-        if (isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+    private fun applyWebPictureInPicture(active: Boolean) {
+        if (BuildConfig.IS_TV_PLATFORM || isWebPipApplied == active || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
             return
         }
-        val js = if (inPip) {
-            "(function(){try{var s=document.getElementById('cinejoy-pip-subtitle-style');if(!s){s=document.createElement('style');s.id='cinejoy-pip-subtitle-style';s.textContent='.lp-subtitle,.lp-subtitle *{font-size:11px !important;line-height:1.15 !important;padding:1px 3px !important;}video::cue{font-size:11px !important;line-height:1.15 !important;}';(document.head||document.documentElement).appendChild(s);}document.documentElement.classList.add('cinejoy-pip-active');}catch(e){}})();"
-        } else {
-            "(function(){try{var s=document.getElementById('cinejoy-pip-subtitle-style');if(s&&s.parentNode){s.parentNode.removeChild(s);}document.documentElement.classList.remove('cinejoy-pip-active');}catch(e){}})();"
+        isWebPipApplied = active
+        SpatialNavigationEngine.setPictureInPicture(cinejoyWebView, active)
+    }
+
+    private fun restoreWebPictureInPicture() {
+        if (!isWebPipApplied || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
+            return
         }
-        cinejoyWebView.evaluateJavascript(js, null)
+        SpatialNavigationEngine.setPictureInPicture(cinejoyWebView, true)
+    }
+
+    private fun closePictureInPictureOffWatch(onWatch: Boolean) {
+        mainHandler.removeCallbacks(closePipRunnable)
+        if (!onWatch && isInPictureInPictureModeCompat()) {
+            mainHandler.postDelayed(closePipRunnable, PIP_OFF_WATCH_CLOSE_MS)
+        }
+    }
+
+    private fun closePictureInPictureWithoutVideo() {
+        if (isOnWatchRoute() || !isInPictureInPictureModeCompat() || exoPlayerController?.isVisible() == true) {
+            return
+        }
+        try {
+            moveTaskToBack(false)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun tryEnterPictureInPicture(): Boolean {
-        if (isFinishing || isDestroyed) {
+        if (isFinishing || isDestroyed || isInPictureInPictureModeCompat()) {
             return false
         }
         if (!canEnterPictureInPicture() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return false
         }
-        return try {
+        applyWebPictureInPicture(true)
+        val entered = try {
             enterPictureInPictureMode(buildPictureInPictureParams())
         } catch (_: Throwable) {
             false
         }
+        if (!entered) {
+            applyWebPictureInPicture(false)
+        }
+        return entered
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             tryEnterPictureInPicture()
+        } else if (canEnterPictureInPicture()) {
+            applyWebPictureInPicture(true)
         }
     }
 
@@ -1909,22 +1980,32 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        exoPlayerController?.setPipSubtitleScale(isInPictureInPictureMode)
-        applyWebPipSubtitleStyle(isInPictureInPictureMode)
+        exoPlayerController?.setPictureInPicture(isInPictureInPictureMode)
+        applyWebPictureInPicture(isInPictureInPictureMode)
+        syncErrorOverlayLayout(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
+            try {
+                activeConfirmDialog?.cancel()
+            } catch (_: Throwable) {
+            }
+            if (::chromeClient.isInitialized) {
+                chromeClient.dismissPopup()
+            }
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             syncPictureInPictureParams()
         } else if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             releaseMediaAfterPipClosed()
         } else if (!isWebViewDestroyed) {
             enterFullscreenImmersiveMode()
+            syncPictureInPictureParams()
         }
     }
 
     private fun releaseMediaAfterPipClosed() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         exoPlayerController?.releaseForBackground(evenInPip = true)
         if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized) {
-            SpatialNavigationEngine.releaseMediaForBackground(cinejoyWebView, hardClear = false)
+            pauseWebViewForBackground()
         }
     }
 
@@ -2206,6 +2287,9 @@ class MainActivity : AppCompatActivity() {
                 cinejoyWebView.onResume()
             }
             enterFullscreenImmersiveMode()
+            if (!isInPictureInPictureModeCompat()) {
+                applyWebPictureInPicture(false)
+            }
             if (BuildConfig.IS_TV_PLATFORM && ::cinejoyWebView.isInitialized) {
                 SpatialNavigationEngine.reconcileInputFocus(cinejoyWebView)
             }
@@ -2236,33 +2320,38 @@ class MainActivity : AppCompatActivity() {
         updatePeriodicRunnable = null
         updaterScheduled = false
         if (!isInPictureInPictureModeCompat() && !isWebViewDestroyed && ::cinejoyWebView.isInitialized) {
-            isForegroundPausedForBackground = true
-            cancelPendingBackgroundPause()
-            val pauseAction = Runnable {
-                pendingPauseRunnable = null
-                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                    !isInPictureInPictureModeCompat() &&
-                    !isWebViewDestroyed &&
-                    ::cinejoyWebView.isInitialized
-                ) {
-                    isWebViewPaused = true
-                    cinejoyWebView.onPause()
-                    cinejoyWebView.pauseTimers()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        cinejoyWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, false)
-                    }
-                }
-            }
-            pendingPauseRunnable = pauseAction
-            mainHandler.postDelayed(pauseAction, 150L)
-            SpatialNavigationEngine.releaseMediaForBackground(cinejoyWebView, hardClear = false) {
-                if (pendingPauseRunnable === pauseAction) {
-                    mainHandler.removeCallbacks(pauseAction)
-                    pauseAction.run()
+            applyWebPictureInPicture(false)
+            pauseWebViewForBackground()
+        }
+        super.onStop()
+    }
+
+    private fun pauseWebViewForBackground() {
+        isForegroundPausedForBackground = true
+        cancelPendingBackgroundPause()
+        val pauseAction = Runnable {
+            pendingPauseRunnable = null
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                !isInPictureInPictureModeCompat() &&
+                !isWebViewDestroyed &&
+                ::cinejoyWebView.isInitialized
+            ) {
+                isWebViewPaused = true
+                cinejoyWebView.onPause()
+                cinejoyWebView.pauseTimers()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    cinejoyWebView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, false)
                 }
             }
         }
-        super.onStop()
+        pendingPauseRunnable = pauseAction
+        mainHandler.postDelayed(pauseAction, 150L)
+        SpatialNavigationEngine.releaseMediaForBackground(cinejoyWebView, hardClear = false) {
+            if (pendingPauseRunnable === pauseAction) {
+                mainHandler.removeCallbacks(pauseAction)
+                pauseAction.run()
+            }
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -2302,6 +2391,7 @@ class MainActivity : AppCompatActivity() {
         cancelPendingBackgroundPause()
         mainHandler.removeCallbacks(splashFallbackRunnable)
         mainHandler.removeCallbacks(slowLoadRunnable)
+        mainHandler.removeCallbacks(closePipRunnable)
         updatePeriodicRunnable?.let { mainHandler.removeCallbacks(it) }
         updatePeriodicRunnable = null
         updaterScheduled = false

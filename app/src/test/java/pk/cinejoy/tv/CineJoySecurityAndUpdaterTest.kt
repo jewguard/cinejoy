@@ -943,6 +943,35 @@ class CineJoySecurityAndUpdaterTest {
     }
 
     @Test
+    fun pictureInPictureWindowTakesTheShapeOfTheVideo() {
+        assertEquals(listOf(16, 9), MainActivity.pictureInPictureRatio(0, 0).toList())
+        assertEquals(listOf(16, 9), MainActivity.pictureInPictureRatio(1920, 0).toList())
+        assertEquals(listOf(1920, 1080), MainActivity.pictureInPictureRatio(1920, 1080).toList())
+        assertEquals(listOf(640, 480), MainActivity.pictureInPictureRatio(640, 480).toList())
+        assertEquals(listOf(235, 100), MainActivity.pictureInPictureRatio(1920, 800).toList())
+        assertEquals(listOf(43, 100), MainActivity.pictureInPictureRatio(400, 1200).toList())
+        for ((width, height) in listOf(1920 to 800, 2560 to 1080, 1080 to 1920, 300 to 900, 1 to 5000)) {
+            val shape = MainActivity.pictureInPictureRatio(width, height)
+            val ratio = shape[0].toDouble() / shape[1]
+            assertTrue(ratio in 0.4185..2.39)
+        }
+    }
+
+    @Test
+    fun pictureInPicturePageScriptIsOnlyOnPhones() {
+        val on = PlatformWebEngine.pictureInPictureScript(true)
+        val off = PlatformWebEngine.pictureInPictureScript(false)
+        if (PlatformWebEngine.IS_TV_ENGINE) {
+            assertTrue(on.isEmpty())
+            assertTrue(off.isEmpty())
+        } else {
+            assertTrue(on.contains("visibility:hidden"))
+            assertTrue(on.contains("__cinejoySetPipActive(true)"))
+            assertTrue(off.contains("__cinejoySetPipActive(false)"))
+        }
+    }
+
+    @Test
     fun platformEngineConfiguresPictureInPicturePerFlavor() {
         val mainScript = PlatformWebEngine.buildDocumentStartScript()
         if (PlatformWebEngine.IS_TV_ENGINE) {
@@ -958,7 +987,7 @@ class CineJoySecurityAndUpdaterTest {
             assertTrue(earlyMobile.contains("pictureInPictureEnabled"))
             assertTrue(earlyMobile.contains("__cinejoyRequestMobilePip"))
             assertTrue(mainScript.contains("width: 320, height: 180"))
-            assertTrue(mainScript.contains("reportVideoPlaying(true)"))
+            assertTrue(mainScript.contains("reportVideoState()"))
         }
     }
 

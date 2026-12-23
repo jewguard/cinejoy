@@ -3340,6 +3340,16 @@ object SpatialNavigationEngine {
         }
     }
 
+    fun setPictureInPicture(webView: WebView, active: Boolean) {
+        val script = PlatformWebEngine.pictureInPictureScript(active)
+        if (script.isEmpty()) {
+            return
+        }
+        runOnUiImmediate(webView) {
+            safeEvaluateJs(webView, script)
+        }
+    }
+
     const val BACK_RESPONSE_TIMEOUT_MS = 1200L
 
     fun buildBackKeyScript(): String {

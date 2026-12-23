@@ -115,6 +115,8 @@ class StartupAndBackTest {
         assertEquals(listOf(280, 0, 2200, 1080), MainActivity.centeredVideoBounds(2480, 1080)?.toList())
         assertEquals(listOf(0, 896, 1080, 1503), MainActivity.centeredVideoBounds(1080, 2400)?.toList())
         assertEquals(null, MainActivity.centeredVideoBounds(0, 1080))
+        assertEquals(listOf(0, 140, 1920, 940), MainActivity.centeredVideoBounds(1920, 1080, 1920, 800)?.toList())
+        assertEquals(listOf(240, 0, 1680, 1080), MainActivity.centeredVideoBounds(1920, 1080, 4, 3)?.toList())
     }
 
     @Test

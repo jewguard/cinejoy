@@ -125,7 +125,8 @@ test("Windows fixes for fullscreen, the small window, the prompt box and retry a
     assert.match(trim, /if \(gState->errorRetryArmed\) \{[\s\S]*?gState->pendingNavRetryOnRestore = true;/);
     assert.ok(src.includes("SetTimer(gState->hwnd, kErrorRetryTimerId, static_cast<UINT>(delaySec * 1000), nullptr);\n            gState->errorRetryArmed = true;"));
 
-    const done = src.slice(src.indexOf("syncNativeAutoUpdateStateToWeb();\n                                if (gState && gState->isPipMode"));
-    assert.ok(done.length > 0, "page reload turns the small window layout back on");
-    assert.ok(done.slice(0, 600).includes("__cinejoySetPipActive(true)"));
+    const done = src.slice(src.indexOf("syncNativeAutoUpdateStateToWeb();\n                                if (gState && gState->webview"));
+    assert.ok(done.length > 1, "page reload turns the small window layout back on");
+    assert.ok(done.slice(0, 700).includes("__cinejoySetPipActive(true)"));
+    assert.ok(done.slice(0, 700).includes("__cinejoySetPipActive(false)"));
 });

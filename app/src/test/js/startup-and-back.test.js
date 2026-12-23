@@ -296,7 +296,7 @@ function swiftScripts(rel) {
 }
 
 function windowsScript() {
-    const re = /LR"(CJJS\d+)\(([\s\S]*?)\)\1"/g;
+    const re = /LR"(CJJS\w+)\(([\s\S]*?)\)\1"/g;
     let m;
     let out = "";
     while ((m = re.exec(read("windows/src/web_scripts.hpp")))) {
@@ -308,8 +308,8 @@ function windowsScript() {
 test("iOS, macOS and Windows compacted scripts parse, shrink, and drop the injected blank reload", () => {
     const sets = [
         ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [50000, 66000]],
-        ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [48000, 54000]],
-        ["Windows", [windowsScript()], [98000]]
+        ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [50000, 54000]],
+        ["Windows", [windowsScript()], [100000]]
     ];
     for (const [name, scripts, budgets] of sets) {
         assert.equal(scripts.length, budgets.length, name + " script count");
