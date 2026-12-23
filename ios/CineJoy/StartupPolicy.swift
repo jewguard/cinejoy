@@ -17,6 +17,57 @@ enum StartupPolicy {
 
 enum PlaybackRetryRule {
     static let progressSeconds = 20.0
+    static let maxQuickRetries = 3
+    static let maxNetworkRetries = 40
+    static let stallNoticeSeconds = 4.0
+    static let stallRebuildSeconds = 25.0
+    private static let networkCodes: Set<Int> = [
+        NSURLErrorTimedOut,
+        NSURLErrorCannotFindHost,
+        NSURLErrorCannotConnectToHost,
+        NSURLErrorNetworkConnectionLost,
+        NSURLErrorDNSLookupFailed,
+        NSURLErrorResourceUnavailable,
+        NSURLErrorNotConnectedToInternet,
+        -1018,
+        -1019,
+        -1020,
+        NSURLErrorSecureConnectionFailed
+    ]
+    private static let refusedCodes: Set<Int> = [
+        NSURLErrorFileDoesNotExist,
+        NSURLErrorNoPermissionsToReadFile,
+        NSURLErrorBadServerResponse
+    ]
+
+    private static func webCodes(_ error: Error?) -> [Int] {
+        var codes: [Int] = []
+        var current = error as NSError?
+        var depth = 0
+        while let item = current, depth < 6 {
+            if item.domain == NSURLErrorDomain { codes.append(item.code) }
+            current = item.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return codes
+    }
+
+    static func isNetworkError(_ error: Error?) -> Bool {
+        return webCodes(error).contains { networkCodes.contains($0) }
+    }
+
+    static func isRefused(_ error: Error?) -> Bool {
+        return webCodes(error).contains { refusedCodes.contains($0) }
+    }
+
+    static func isTemporaryStatus(_ status: Int) -> Bool {
+        return status == 408 || status == 425 || status == 429 || (500...599).contains(status)
+    }
+
+    static func delaySeconds(attempt: Int, network: Bool) -> Double? {
+        guard attempt >= 0, attempt < (network ? maxNetworkRetries : maxQuickRetries) else { return nil }
+        return min((network ? 1.0 : 0.5) * pow(2.0, Double(min(attempt, 3))), 8.0)
+    }
 
     static func madeProgress(position: Double, from base: Double) -> Bool {
         guard position.isFinite, base.isFinite else { return false }

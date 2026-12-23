@@ -391,6 +391,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         guard pathWasLost else { return }
         pathWasLost = false
         DispatchQueue.main.asyncAfter(deadline: .now() + StartupPolicy.networkReturnDelaySeconds) { [weak self] in
+            self?.nativePlayerController?.networkReturned()
             guard let self = self,
                   StartupPolicy.retryOnNetworkReturn(
                       wasLost: true,

@@ -30,7 +30,14 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
     private var retryBaseSeconds = 0.0
-    private let maxRetries = 3
+    private var waitingForNetwork = false
+    private var reconnectLabel: UILabel?
+    private var playObserver: NSKeyValueObservation?
+    private var stallNoticeItem: DispatchWorkItem?
+    private var stallRebuildItem: DispatchWorkItem?
+    private var hasPlayed = false
+    private var trackGroups: [AVMediaCharacteristic: AVMediaSelectionGroup] = [:]
+    private var savedTracks: [AVMediaCharacteristic: Any] = [:]
     private var activeURLString: String?
     private var activeHeaders: [String: String] = [:]
     private var savedPositionSeconds: Double = 0
@@ -54,6 +61,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     deinit {
         retryWorkItem?.cancel()
         controlsHideTimer?.invalidate()
+        stallNoticeItem?.cancel()
+        stallRebuildItem?.cancel()
+        playObserver?.invalidate()
         statusObserver?.invalidate()
         if let obs = failObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -157,6 +167,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         activeURLString = nil
         activeHeaders = [:]
         savedPositionSeconds = 0
+        savedTracks = [:]
+        setReconnecting(false)
+        reconnectLabel = nil
         retryAttempt = 0
         shouldRestoreOnForeground = false
         keepPausedAfterRestore = false
@@ -197,6 +210,8 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         }
         shouldRestoreOnForeground = true
         keepPausedAfterRestore = true
+        rememberTracks()
+        setReconnecting(false)
         tearDownPlayerResources()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -282,6 +297,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
 
         installTopChromeOverlay(in: container)
         applyFitMode(currentFitMode)
+        if let label = reconnectLabel {
+            container.bringSubviewToFront(label)
+        }
         scheduleControlsAutoHide()
 
         statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self, weak avPlayer] item, _ in
@@ -293,6 +311,8 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 }
                 switch item.status {
                 case .readyToPlay:
+                    self.setReconnecting(false)
+                    self.loadTrackGroups(for: item)
                     self.retryBaseSeconds = seekSeconds.isFinite ? max(0, seekSeconds) : 0
                     item.preferredForwardBufferDuration = 10.0
                     let stayPaused = self.keepPausedAfterRestore
@@ -308,12 +328,12 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                         avPlayer.play()
                     }
                 case .failed:
-                    if let nsErr = item.error as NSError?,
-                       (nsErr.code == NSURLErrorFileDoesNotExist || nsErr.code == NSURLErrorNoPermissionsToReadFile || nsErr.code == NSURLErrorBadServerResponse) {
+                    let isNetwork = PlaybackRetryRule.isNetworkError(item.error)
+                    if !isNetwork && PlaybackRetryRule.isRefused(item.error) {
                         self.close()
                         self.presentPlaybackErrorAlert()
                     } else {
-                        self.schedulePlaybackRetry()
+                        self.schedulePlaybackRetry(network: isNetwork)
                     }
                 default:
                     break
@@ -325,8 +345,17 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: playerItem,
             queue: .main
-        ) { [weak self] _ in
-            self?.schedulePlaybackRetry()
+        ) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            self?.schedulePlaybackRetry(network: PlaybackRetryRule.isNetworkError(error))
+        }
+
+        hasPlayed = false
+        playObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.player === observed else { return }
+                self.handlePlayState(observed.timeControlStatus)
+            }
         }
 
         interruptionObserver = NotificationCenter.default.addObserver(
@@ -514,14 +543,110 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         controlsHideTimer = nil
     }
 
-    private func schedulePlaybackRetry() {
+    func networkReturned() {
+        guard waitingForNetwork, let item = retryWorkItem else { return }
+        item.perform()
+        item.cancel()
+    }
+
+    private func handlePlayState(_ state: AVPlayer.TimeControlStatus) {
+        cancelStallItems()
+        if state == .playing {
+            hasPlayed = true
+            setReconnecting(false)
+            return
+        }
+        guard state == .waitingToPlayAtSpecifiedRate, hasPlayed else { return }
+        let notice = DispatchWorkItem { [weak self] in
+            self?.setReconnecting(true)
+        }
+        let rebuild = DispatchWorkItem { [weak self] in
+            self?.schedulePlaybackRetry(network: true)
+        }
+        stallNoticeItem = notice
+        stallRebuildItem = rebuild
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlaybackRetryRule.stallNoticeSeconds, execute: notice)
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlaybackRetryRule.stallRebuildSeconds, execute: rebuild)
+    }
+
+    private func cancelStallItems() {
+        stallNoticeItem?.cancel()
+        stallNoticeItem = nil
+        stallRebuildItem?.cancel()
+        stallRebuildItem = nil
+    }
+
+    private func setReconnecting(_ visible: Bool) {
+        waitingForNetwork = visible
+        guard visible else {
+            reconnectLabel?.removeFromSuperview()
+            reconnectLabel = nil
+            return
+        }
+        guard let container = overlayContainerView else { return }
+        if let label = reconnectLabel {
+            container.bringSubviewToFront(label)
+            return
+        }
+        let label = UILabel()
+        label.text = "Reconnecting..."
+        label.textColor = .white
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.backgroundColor = UIColor(white: 0.08, alpha: 0.88)
+        label.layer.cornerRadius = 18
+        label.clipsToBounds = true
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            label.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 64),
+            label.widthAnchor.constraint(greaterThanOrEqualToConstant: 190),
+            label.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+        ])
+        reconnectLabel = label
+        UIAccessibility.post(notification: .announcement, argument: "Reconnecting")
+    }
+
+    private func rememberTracks() {
+        guard let item = player?.currentItem else { return }
+        for (kind, group) in trackGroups {
+            if let option = item.currentMediaSelection.selectedMediaOption(in: group) {
+                savedTracks[kind] = option.propertyList()
+            } else {
+                savedTracks[kind] = NSNull()
+            }
+        }
+    }
+
+    private func loadTrackGroups(for item: AVPlayerItem) {
+        for kind in [AVMediaCharacteristic.audible, AVMediaCharacteristic.legible] {
+            item.asset.loadMediaSelectionGroup(for: kind) { [weak self, weak item] group, _ in
+                DispatchQueue.main.async {
+                    guard let self = self, let item = item, let group = group, self.player?.currentItem === item else { return }
+                    self.trackGroups[kind] = group
+                    guard let saved = self.savedTracks.removeValue(forKey: kind) else { return }
+                    if saved is NSNull {
+                        if group.allowsEmptySelection { item.select(nil, in: group) }
+                    } else if let option = group.mediaSelectionOption(withPropertyList: saved) {
+                        item.select(option, in: group)
+                    }
+                }
+            }
+        }
+    }
+
+    private func schedulePlaybackRetry(network: Bool) {
         if retryWorkItem != nil {
             return
         }
+        cancelStallItems()
         if let player = player, PlaybackRetryRule.madeProgress(position: CMTimeGetSeconds(player.currentTime()), from: retryBaseSeconds) {
             retryAttempt = 0
         }
-        guard retryAttempt < maxRetries,
+        guard let delay = PlaybackRetryRule.delaySeconds(attempt: retryAttempt, network: network),
               let urlString = activeURLString,
               let originalURL = URL(string: urlString) else {
             close()
@@ -534,7 +659,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 savedPositionSeconds = secs
             }
         }
-        let delay = 0.5 * pow(2.0, Double(min(retryAttempt, 3)))
+        rememberTracks()
+        if network {
+            setReconnecting(true)
+        }
         retryAttempt += 1
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
@@ -551,6 +679,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     private func tearDownPlayerResources() {
+        cancelStallItems()
+        playObserver?.invalidate()
+        playObserver = nil
+        trackGroups = [:]
         statusObserver?.invalidate()
         statusObserver = nil
         if let obs = failObserver {

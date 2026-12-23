@@ -721,7 +721,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         }
 
         if state.statusCode >= 400 {
-            state.loadingRequest.finishLoading(with: URLError(.badServerResponse))
+            state.loadingRequest.finishLoading(with: URLError(PlaybackRetryRule.isTemporaryStatus(state.statusCode) ? .resourceUnavailable : .badServerResponse))
             return
         }
         if let err = error, !state.shouldRetryInComplete {
