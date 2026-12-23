@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace cinejoy::startup {
 
@@ -42,6 +43,10 @@ static_assert(timerIdsAreUnique());
 
 constexpr bool keepSplash(bool pageCommitted, bool errorVisible) {
     return !pageCommitted && !errorVisible;
+}
+
+inline std::string pageAfterCrash(const std::string& page, bool ours, int crashes) {
+    return ours && crashes <= 1 ? page : std::string();
 }
 
 constexpr bool retryOnNetworkReturn(bool errorVisible, bool errorFromNetwork, bool minimized) {

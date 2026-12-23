@@ -24,6 +24,8 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var statusObserver: NSKeyValueObservation?
     private var failObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
+    private var pausedSince: TimeInterval?
+    private var resumeAfterCall: Bool?
     private var routeChangeObserver: NSObjectProtocol?
     private var isRestoringFromPictureInPicture = false
     private var controlsHideTimer: Timer?
@@ -370,11 +372,17 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
                 return
             }
             if type == .began {
+                if self.resumeAfterCall == nil {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    self.resumeAfterCall = PlaybackRetryRule.resumesAfterCall(pausedSeconds: self.pausedSince.map { now - $0 })
+                }
                 self.player?.pause()
             } else if type == .ended {
                 let rawOpts = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
                 let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
-                if opts.contains(.shouldResume) {
+                let resume = self.resumeAfterCall ?? true
+                self.resumeAfterCall = nil
+                if opts.contains(.shouldResume) && resume {
                     try? AVAudioSession.sharedInstance().setActive(true)
                     self.player?.play()
                 }
@@ -550,8 +558,10 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     private func handlePlayState(_ state: AVPlayer.TimeControlStatus) {
+        pausedSince = state == .paused ? (pausedSince ?? ProcessInfo.processInfo.systemUptime) : nil
         cancelStallItems()
         if state == .playing {
+            resumeAfterCall = nil
             hasPlayed = true
             setReconnecting(false)
             return

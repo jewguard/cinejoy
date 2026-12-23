@@ -774,6 +774,8 @@ enum MacTestRunner {
         assertTrue(!StartupPolicy.retryOnNetworkReturn(wasLost: true, errorVisible: true, errorFromNetwork: false), "a crashed page is not reloaded by the network")
         assertTrue(!PlaybackRetryRule.madeProgress(position: 61, from: 60), "failing at the same spot is not progress")
         assertTrue(PlaybackRetryRule.madeProgress(position: 90, from: 60), "playing on is progress")
+        assertTrue(PlaybackRetryRule.resumesAfterCall(pausedSeconds: nil) && PlaybackRetryRule.resumesAfterCall(pausedSeconds: 0.2), "a video the call paused plays again")
+        assertTrue(!PlaybackRetryRule.resumesAfterCall(pausedSeconds: 30), "a video you paused stays paused after a call")
         assertTrue(!PlaybackRetryRule.madeProgress(position: .nan, from: 0), "unknown position is not progress")
         let listId = AdBlockerRules.ruleListIdentifier()
         assertTrue(listId.hasPrefix(AdBlockerRules.ruleListPrefix) && listId == AdBlockerRules.ruleListIdentifier(), "the block list name is stable")

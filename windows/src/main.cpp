@@ -300,6 +300,7 @@ struct AppState {
     std::optional<HRESULT> pendingEnvInitErrorHr;
     int failedNavAttempts = 0;
     int crashRecoveryCount = 0;
+    std::wstring reopenUrl;
     uint64_t crashWindowStartMs = 0;
     uint64_t webViewGeneration = 0;
     uint64_t blankWatchdogGeneration = 0;
@@ -2093,6 +2094,9 @@ void handleMainProcessFailed(HWND hwnd, ICoreWebView2ProcessFailedEventArgs* arg
     }
 
     if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+        const std::string page = gState->currentMainFrameSource;
+        gState->reopenUrl = cinejoy::win_updater::utf8ToWide(cinejoy::startup::pageAfterCrash(
+            page, cinejoy::adblock::isCineJoyHttpsUrl(page), gState->crashRecoveryCount));
         PostMessageW(hwnd, WM_APP_RECREATE_WEBVIEW, 0, 0);
     } else {
         PostMessageW(hwnd, WM_APP_RECREATE_WEBVIEW, 1, 0);
@@ -2363,7 +2367,9 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                 );
 
                 resizeWebView();
-                gState->webview->Navigate(kHomeUrl);
+                const std::wstring firstUrl = gState->reopenUrl.empty() ? std::wstring(kHomeUrl) : gState->reopenUrl;
+                gState->reopenUrl.clear();
+                gState->webview->Navigate(firstUrl.c_str());
                 return S_OK;
             }
         ).Get()

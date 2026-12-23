@@ -60,6 +60,10 @@ enum PlaybackRetryRule {
         return webCodes(error).contains { refusedCodes.contains($0) }
     }
 
+    static func resumesAfterCall(pausedSeconds: TimeInterval?) -> Bool {
+        return (pausedSeconds ?? 0) < 1
+    }
+
     static func isTemporaryStatus(_ status: Int) -> Bool {
         return status == 408 || status == 425 || status == 429 || (500...599).contains(status)
     }

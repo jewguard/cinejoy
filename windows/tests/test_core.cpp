@@ -739,6 +739,9 @@ int main() {
         expect(keepSplash(false, false), "the splash stays while the page has not arrived");
         expect(!keepSplash(true, false), "the splash leaves once the page arrives");
         expect(!keepSplash(false, true), "the splash leaves for an error");
+        expect(cinejoy::startup::pageAfterCrash("https://cinejoy.pk/watch/movie/1", true, 1) == "https://cinejoy.pk/watch/movie/1", "one crash opens the same page again");
+        expect(cinejoy::startup::pageAfterCrash("https://cinejoy.pk/watch/movie/1", true, 2).empty(), "a page that keeps crashing goes home");
+        expect(cinejoy::startup::pageAfterCrash("https://example.com/", false, 1).empty(), "a page outside CineJoy goes home");
         expect(retryOnNetworkReturn(true, true, false), "the page reloads when the network is back");
         expect(!retryOnNetworkReturn(false, true, false), "a working page is never reloaded");
         expect(!retryOnNetworkReturn(true, false, false), "a crashed page is not reloaded by the network");
