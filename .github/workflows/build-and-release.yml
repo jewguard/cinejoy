@@ -397,6 +397,7 @@ jobs:
           BIN_PATH="${APP_PATH}/Contents/MacOS/CineJoy"
           test -x "${BIN_PATH}"
           test "$(lipo -archs "${BIN_PATH}")" = "arm64"
+          test "$(plutil -extract CFBundleShortVersionString raw "${APP_PATH}/Contents/Info.plist")" = "${APP_VERSION}"
           if codesign --verify --deep --strict "${APP_PATH}" >/dev/null 2>&1; then
             echo "macOS app signature verified."
           else
@@ -479,6 +480,8 @@ jobs:
           $size = (Get-Item $exe).Length
           Write-Host "Windows exe size: $size bytes"
           if ($size -le 0 -or $size -ge 2097152) { throw "Unexpected exe size: $size" }
+          $built = (Get-Item $exe).VersionInfo.FileVersionRaw.ToString()
+          if ($built -ne "$env:APP_VERSION.0") { throw "The exe says version $built, not $env:APP_VERSION" }
           Add-Type -TypeDefinition @"
           using System;
           using System.Runtime.InteropServices;

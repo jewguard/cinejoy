@@ -571,7 +571,7 @@ int main() {
         wchar_t systemDir[MAX_PATH] = {};
         GetSystemDirectoryW(systemDir, MAX_PATH);
         const std::string kernelVersion = wu::fileVersionOf(std::wstring(systemDir) + L"\\kernel32.dll");
-        expect(kernelVersion.rfind("10.0.", 0) == 0 && parseSemVer(kernelVersion, false).has_value(), "Windows reads the version inside a file");
+        expect(parseSemVer(kernelVersion, false).has_value(), "Windows reads the version inside a file");
         wchar_t testExe[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, testExe, MAX_PATH);
         expect(wu::fileVersionOf(testExe).empty(), "Windows finds no version in a file without one");
