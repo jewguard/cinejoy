@@ -301,6 +301,9 @@ class RepoFilesTest(unittest.TestCase):
     def test_release_workflow_publishes_the_source(self):
         with open(os.path.join(ROOT, ".github", "workflows", "build-and-release.yml"), "r", encoding="utf-8") as fh:
             flow = fh.read()
+        self.assertEqual(flow.count("altstore_release.sh release-assets"), 1)
+        with open(os.path.join(ROOT, ".github", "scripts", "altstore_release.sh"), "r", encoding="utf-8") as fh:
+            flow += fh.read()
         self.assertIn("altstore_source.py generate", flow)
         self.assertIn("altstore_source.py validate", flow)
         with open(os.path.join(ROOT, ".github", "scripts", "publish_release.py"), "r", encoding="utf-8") as fh:
