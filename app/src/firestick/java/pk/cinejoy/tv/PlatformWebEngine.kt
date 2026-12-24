@@ -995,6 +995,7 @@ object PlatformWebEngine {
         if (state.boundTrackMo) {
             state.boundTrackMo.disconnect();
             state.boundTrackMo = null;
+            state.boundParentMo.disconnect();
         }
         state.boundVideoRef = null;
         state.endCtaRevealed = null;
@@ -1054,6 +1055,18 @@ object PlatformWebEngine {
                 pruneSubtitleTracks(vid);
             });
             state.boundTrackMo.observe(vid, { childList: true, subtree: false });
+            state.boundParentMo = new MutationObserver(function() {
+                if (!document.body || !document.body.contains(vid)) {
+                    detachBoundVideo();
+                    reportVideoPlaying(false);
+                    resetHudAutoHide();
+                    syncWatchPageState();
+                    syncBodyObserver();
+                }
+            });
+            for (var up = vid.parentElement; up; up = up.parentElement) {
+                state.boundParentMo.observe(up, { childList: true });
+            }
         }
     }
 

@@ -406,6 +406,16 @@ object SpatialNavigationEngine {
         }
     })();
 
+    var watchHosts = [
+        "https://api2.wing.st",
+        "https://subs2.wing.st",
+        "https://imdb2.wing.st",
+        "https://recaps.wing.st",
+        "https://trailers.wing.st",
+        "https://api.introdb.app",
+        "https://api.theintrodb.org"
+    ];
+
     (function injectPreconnectHints() {
         try {
             var target = document.head || document.documentElement;
@@ -428,15 +438,6 @@ object SpatialNavigationEngine {
                 link.setAttribute("data-cj-preconnect", "1");
                 target.appendChild(link);
             }
-            var watchHosts = [
-                "https://api2.wing.st",
-                "https://subs2.wing.st",
-                "https://imdb2.wing.st",
-                "https://recaps.wing.st",
-                "https://trailers.wing.st",
-                "https://api.introdb.app",
-                "https://api.theintrodb.org"
-            ];
             if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
                 for (var w = 0; w < watchHosts.length; w++) {
                     var wLink = document.createElement("link");
@@ -464,15 +465,6 @@ object SpatialNavigationEngine {
             if (!target || target.querySelector("link[data-cj-watch-preconnect='1']")) {
                 return;
             }
-            var watchHosts = [
-                "https://api2.wing.st",
-                "https://subs2.wing.st",
-                "https://imdb2.wing.st",
-                "https://recaps.wing.st",
-                "https://trailers.wing.st",
-                "https://api.introdb.app",
-                "https://api.theintrodb.org"
-            ];
             for (var w = 0; w < watchHosts.length; w++) {
                 var wLink = document.createElement("link");
                 wLink.rel = "preconnect";
@@ -658,10 +650,7 @@ object SpatialNavigationEngine {
                         if (tryNudgeGap(nowTime)) {
                             stallAttempts++;
                             clearStallTimer();
-                            var gp = vid.play();
-                            if (gp && typeof gp.catch === "function") {
-                                gp.catch(function() {});
-                            }
+                            playQuietly(vid);
                         }
                     } catch (eGap) {}
                 }, 1500);
@@ -690,10 +679,7 @@ object SpatialNavigationEngine {
                             vid.currentTime = nowTime + 0.05;
                             lastProgressTime = vid.currentTime || 0;
                         }
-                        var p = vid.play();
-                        if (p && typeof p.catch === "function") {
-                            p.catch(function() {});
-                        }
+                        playQuietly(vid);
                     } catch (eRec) {}
                 }, stallAttempts < 3 ? 2500 : 10000);
             }
@@ -720,6 +706,7 @@ object SpatialNavigationEngine {
             });
             var watchTimer = null;
             var frozenSince = 0;
+            var loadedAt = 0;
             function hasPlayed() {
                 return !!vid.played && vid.played.length > 0;
             }
@@ -732,6 +719,11 @@ object SpatialNavigationEngine {
                     watchTimer = null;
                     setReconnectNote("");
                 }
+            }
+            function loadingStopped(frozenMs) {
+                return String(vid.currentSrc || "").indexOf("blob:") === 0
+                    ? netQuietMs(frozenMs >= 120000) >= 12000
+                    : Date.now() - Math.max(loadedAt, frozenSince) >= 45000;
             }
             function onFreezeTick() {
                 if (!isFrozen()) {
@@ -746,7 +738,7 @@ object SpatialNavigationEngine {
                 if (offline || frozenMs >= 4000) {
                     setReconnectNote(offline ? "No connection. Reconnecting..." : "Reconnecting...");
                 }
-                if (!offline && hasPlayed() && frozenMs >= 20000 && netQuietMs() >= 12000 && String(vid.currentSrc || "").indexOf("blob:") === 0) {
+                if (!offline && hasPlayed() && frozenMs >= 20000 && loadingStopped(frozenMs)) {
                     revivePlayer(vid, isFrozen);
                 }
             }
@@ -757,6 +749,7 @@ object SpatialNavigationEngine {
                 }
             }
             ["waiting", "stalled"].forEach(function(name) { vid.addEventListener(name, startFreezeWatch); });
+            vid.addEventListener("progress", function() { loadedAt = Date.now(); });
             ["playing", "pause", "ended", "emptied", "error"].forEach(function(name) { vid.addEventListener(name, stopFreezeWatch); });
             if (vid.readyState > 0 && vid.readyState < 3 && !vid.paused) {
                 startFreezeWatch();
@@ -790,6 +783,15 @@ object SpatialNavigationEngine {
     var netHoldUntil = 0;
     var plainFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
     var reviveBusy = false;
+    function playQuietly(vid) {
+        var started = vid.play();
+        if (started && typeof started.catch === "function") {
+            started.catch(function() {});
+        }
+    }
+    function isLoadMethod(method) {
+        return /^(GET|HEAD)$/i.test(method || "GET");
+    }
     function netStart() {
         netActive++;
         netQuietSince = Date.now();
@@ -806,10 +808,10 @@ object SpatialNavigationEngine {
         pending.then(function() { netEnd(45000); }, function() { netEnd(0); });
         return pending;
     }
-    function netQuietMs() {
+    function netQuietMs(late) {
         var now = Date.now();
         var sinceMs = now - netQuietSince;
-        return ((netActive > 0 && sinceMs < 60000) || now < netHoldUntil) ? 0 : sinceMs;
+        return ((netActive > 0 && sinceMs < 60000) || (!late && now < netHoldUntil)) ? 0 : sinceMs;
     }
     function setReconnectNote(text) {
         try {
@@ -920,10 +922,7 @@ object SpatialNavigationEngine {
                     if (Math.abs((vid.currentTime || 0) - target) > 2) {
                         vid.currentTime = target;
                     }
-                    var again = vid.play();
-                    if (again && typeof again.catch === "function") {
-                        again.catch(function() {});
-                    }
+                    playQuietly(vid);
                 }
                 var found = !info.sub || !!shownSubtitle(vid);
                 for (var i = 0; !found && vid.textTracks && i < vid.textTracks.length; i++) {
@@ -1396,11 +1395,10 @@ object SpatialNavigationEngine {
                     try {
                         fetchPromise = origFetch(callArgs.input, callArgs.init);
                     } catch (syncErr) {
-                        var syncTimedOut = handle.timedOut;
                         var syncCallerAborted = handle.callerAborted;
                         handle.settled = true;
                         handle.clear();
-                        if (syncTimedOut || syncCallerAborted || (signal && signal.aborted)) {
+                        if (handle.timedOut || syncCallerAborted || (signal && signal.aborted)) {
                             return Promise.reject(createAbortError());
                         }
                         return Promise.reject(syncErr);
@@ -1466,23 +1464,16 @@ object SpatialNavigationEngine {
                     try {
                         fetchPromise = origFetch(callArgs.input, callArgs.init);
                     } catch (syncErr) {
-                        var syncTimedOut = handle.timedOut;
                         var syncCallerAborted = handle.callerAborted;
                         handle.settled = true;
                         handle.clear();
                         if (syncCallerAborted || (signal && signal.aborted)) {
                             return Promise.reject(createAbortError());
                         }
-                        if (syncTimedOut && attempt < maxRetries) {
-                            var syncDelay = mediaRetry ? computeBackoffDelay(attempt) : (attempt === 0 ? 300 : 700);
-                            return waitWithAbort(syncDelay, signal).then(function() {
-                                return execAttempt(attempt + 1);
-                            });
-                        }
                         if (authRetry) {
                             showAuthServerNotice("Account server is temporarily unavailable. Please try again in a moment.");
                         }
-                        return Promise.reject(syncTimedOut ? createAbortError() : syncErr);
+                        return Promise.reject(syncErr);
                     }
                     return fetchPromise.then(function(response) {
                         var callerAborted = handle.callerAborted;
@@ -1542,6 +1533,9 @@ object SpatialNavigationEngine {
                 return execAttempt(0);
             };
             window.fetch = function(input, init) {
+                if (!isLoadMethod((init && init.method) || (input && input.method))) {
+                    return routeFetch(input, init);
+                }
                 return trackFetch(routeFetch(input, init));
             };
         }
@@ -1738,8 +1732,10 @@ object SpatialNavigationEngine {
                     this._cjCountBound = true;
                     this.addEventListener("loadend", function() { endCount(this); });
                 }
-                this._cjCounted = true;
-                netStart();
+                if (isLoadMethod(this._cjMethod)) {
+                    this._cjCounted = true;
+                    netStart();
+                }
                 try {
                     return origXhrSend.apply(this, arguments);
                 } catch (eSend) {
