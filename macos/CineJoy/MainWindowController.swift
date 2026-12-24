@@ -106,6 +106,14 @@ private enum MacWebDialogHelper {
     }
 }
 
+private extension NSWindow {
+    func endOpenSheets() {
+        for sheet in sheets.reversed() {
+            endSheet(sheet)
+        }
+    }
+}
+
 final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let popupWebView: WKWebView
     var onClose: (() -> Void)?
@@ -146,6 +154,7 @@ final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNa
     }
 
     func windowWillClose(_ notification: Notification) {
+        window?.endOpenSheets()
         popupWebView.stopLoading()
         popupWebView.navigationDelegate = nil
         popupWebView.uiDelegate = nil
@@ -467,6 +476,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func windowWillClose(_ notification: Notification) {
+        window?.endOpenSheets()
         if let monitor = inputEventMonitor {
             NSEvent.removeMonitor(monitor)
             inputEventMonitor = nil
