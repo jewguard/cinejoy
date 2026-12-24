@@ -188,7 +188,7 @@ The compiled binary is output to `win-build\Release\cinejoy-windows.exe`.
 ## Features
 
 - Hardware-accelerated video playback across all platforms
-- Picture-in-Picture and AirPlay support on iOS
+- Picture-in-Picture on Android, iOS, macOS and Windows, and AirPlay on iOS
 - Full remote D-pad navigation on Fire TV
 - Auto-hiding playback controls after 3 seconds of inactivity
 - Automatic reconnection on dropped or unstable networks

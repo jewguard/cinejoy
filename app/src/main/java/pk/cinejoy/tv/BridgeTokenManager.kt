@@ -41,8 +41,6 @@ class BridgeTokenManager {
         activeToken = null
     }
 
-    fun currentToken(): String? = activeToken
-
     fun validateCall(
         providedToken: String?,
         topFrameUrl: String?,

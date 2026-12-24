@@ -1059,12 +1059,6 @@ final class GitHubUpdater {
         checkLock.unlock()
     }
 
-    func checkForUpdate(completion: @escaping (MacStagedUpdate?) -> Void) {
-        checkForUpdateDetailed(manual: false) { result in
-            completion(result.status == .available ? result.staged : nil)
-        }
-    }
-
     func checkForUpdateDetailed(manual: Bool, completion: @escaping (MacUpdateCheckResult) -> Void) {
         checkLock.lock()
         if hasLaunchedUpdater {

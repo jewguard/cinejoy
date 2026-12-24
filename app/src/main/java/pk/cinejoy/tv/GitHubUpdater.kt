@@ -571,12 +571,6 @@ class GitHubUpdater(
         return clockMsProvider?.invoke() ?: System.currentTimeMillis()
     }
 
-    fun getCurrentVersion(): String = currentVersion
-
-    fun getLastSource(): UpdateSource = lastSource
-
-    fun getLastLatestVersion(): String? = lastLatestVersion
-
     fun getLastCheckedAtMs(): Long = lastCheckedAtMs
 
     fun buildSyncStateJson(): String {
@@ -721,14 +715,6 @@ class GitHubUpdater(
         if (awaitingInstallPermission) {
             awaitingInstallPermission = false
             checkPendingDeferredInstallAsync(allowPermissionPrompt = false, requireAutoUpdate = false)
-        }
-    }
-
-    fun checkForUpdateAsync(onReady: (StagedUpdateInfo) -> Unit) {
-        checkForUpdateDetailedAsync(manual = false) { result ->
-            if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
-                onReady(result.staged)
-            }
         }
     }
 

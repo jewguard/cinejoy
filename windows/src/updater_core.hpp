@@ -801,9 +801,6 @@ struct JsonValue {
     >;
     Storage data{nullptr};
 
-    bool isNull() const { return std::holds_alternative<std::nullptr_t>(data); }
-    bool isBool() const { return std::holds_alternative<bool>(data); }
-    bool isString() const { return std::holds_alternative<std::string>(data); }
     bool isArray() const { return std::holds_alternative<std::shared_ptr<JsonArray>>(data); }
     bool isObject() const { return std::holds_alternative<std::shared_ptr<JsonObject>>(data); }
 
