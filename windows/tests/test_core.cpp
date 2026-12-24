@@ -216,6 +216,10 @@ int main() {
     expect(!resolveRedirectUrl("https://github.com/a", "https://@github.com/b").has_value(), "redirect empty userinfo rejected");
     expect(!resolveRedirectUrl("https://github.com/a", "javascript:alert(1)").has_value(), "javascript redirect rejected");
     expect(!resolveRedirectUrl("https://github.com/a", "data:text/html,x").has_value(), "data redirect rejected");
+    expect(!resolveRedirectUrl("https://github.com/a", "http://github.com/b").has_value(), "redirect to an unsafe address rejected");
+    expect(!resolveRedirectUrl("https://github.com/a", "https:/github.com/b").has_value(), "broken https redirect rejected");
+    expect(resolveRedirectUrl("https://github.com/a/b?x=1", "?y=2") == "https://github.com/a/b?y=2", "redirect that only changes the question resolved");
+    expect(resolveRedirectUrl("https://github.com", "?y=2") == "https://github.com/?y=2", "redirect from the front page resolved");
     expect(
         resolveRedirectUrl("https://github.com/a/b", "/redirect?next=https://objects.githubusercontent.com/x")
             == "https://github.com/redirect?next=https://objects.githubusercontent.com/x",

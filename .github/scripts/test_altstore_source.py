@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -245,6 +246,75 @@ class ValidateTest(unittest.TestCase):
         self.broken(lambda s: s["apps"][0].pop("iconURL"))
         self.broken(lambda s: s["apps"][0]["versions"].append(dict(s["apps"][0]["versions"][0])))
         self.broken(lambda s: s["apps"][0].update(version="1.0.1"))
+
+
+    def test_every_rule_names_what_is_wrong(self):
+        app = lambda **change: lambda s: s["apps"][0].update(change)
+        newest = lambda **change: lambda s: s["apps"][0]["versions"][0].update(change)
+        shot = {"imageURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.55/cinejoy-ios-screenshot-1.png", "width": 1206, "height": 2622}
+        cases = (
+            (lambda s: s.update(name=""), "source name is required"),
+            (lambda s: s.update(name=7), "source name is required"),
+            (lambda s: s.update(website="http://cinejoy.pk"), "source website must be https"),
+            (lambda s: s.update(tintColor="green"), "source tintColor must be"),
+            (lambda s: s.update(featuredApps=["other"]), "featured app other is not in apps"),
+            (lambda s: s.update(apps=[]), "source needs at least one app"),
+            (app(name=""), "name is required"),
+            (app(tintColor="green"), "tintColor must be"),
+            (app(appPermissions=None), "appPermissions is required"),
+            (app(appPermissions={"entitlements": "all", "privacy": {}}), "entitlements must be a list"),
+            (app(appPermissions={"entitlements": [1], "privacy": {}}), "entitlements must be a list"),
+            (app(appPermissions={"entitlements": [], "privacy": {"NSCameraUsageDescription": 1}}), "privacy must map"),
+            (app(screenshots={"watch": []}), "keys must be iphone or ipad"),
+            (app(screenshots={"iphone": "one"}), "screenshots must be lists"),
+            (app(screenshots={"iphone": [dict(shot, width="1206")]}), "screenshot needs width and height"),
+            (app(screenshots={"iphone": [dict(shot, height=None)]}), "screenshot needs width and height"),
+            (app(versions=[]), "versions is required"),
+            (newest(buildVersion=55), "buildVersion must be a string"),
+            (newest(size=0), "size must be a positive number"),
+            (newest(size=True), "size must be a positive number"),
+            (newest(sha256="A" * 64), "sha256 must be 64 lowercase hex"),
+            (newest(minOSVersion="new"), "minOSVersion must be a version"),
+            (newest(downloadURL="https://github.com/jewguard/other/releases/download/v1.0.55/cinejoy-ios.ipa"), "must be the GitHub release asset"),
+        )
+        alt.validate_source(self.source, None, REPO)
+        for change, words in cases:
+            data = json.loads(json.dumps(self.source))
+            change(data)
+            with self.subTest(words), self.assertRaisesRegex(alt.SourceError, words):
+                alt.validate_source(data, None, REPO)
+        with self.assertRaisesRegex(alt.SourceError, "must be an object"):
+            alt.validate_source([], None, REPO)
+
+    def test_odd_input_stops_the_source(self):
+        build = lambda **change: alt.build_source(**{"meta": self.meta, "repo": REPO, "tag": "v1.0.55", "commit": SHA, "date": "2026-12-18", "notes": "", **change})
+        self.assertEqual(build()["apps"][0]["versions"][0]["date"], "2026-12-18")
+        icon = os.path.join(self.dir.name, "icon.png")
+        for change, words in ((dict(tag="1.0.55"), "must look like"), (dict(commit=SHA[:7]), "40 character"), (dict(commit=None), "40 character"), (dict(date="Dec 18"), "not ISO 8601")):
+            with self.subTest(words), self.assertRaisesRegex(alt.SourceError, words):
+                build(**change)
+        for width, height, good in ((512, 512, True), (511, 511, False), (600, 512, False)):
+            png(icon, width, height, lambda x, y: b"\0\0\0")
+            if good:
+                build(icon_path=icon)
+            else:
+                with self.assertRaisesRegex(alt.SourceError, "square and at least 512"):
+                    build(icon_path=icon)
+
+    def test_the_command_says_whether_a_source_is_good(self):
+        path = os.path.join(self.dir.name, "altstore.json")
+        for source, code in ((self.source, 0), (dict(self.source, apps=[]), 1)):
+            alt.write_json(path, source)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(alt.main(["validate", path, "--repo", REPO]), code)
+
+    def test_two_apps_in_one_file_are_refused(self):
+        path = os.path.join(self.dir.name, "two.ipa")
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Payload/A.app/Info.plist", info())
+            z.writestr("Payload/B.app/Info.plist", info())
+        with self.assertRaisesRegex(alt.SourceError, "exactly one"):
+            alt.read_ipa(path)
 
 
 class ScreenshotTest(unittest.TestCase):
