@@ -43,6 +43,7 @@ SHA-256 checksums for every binary are published on the [latest release page](ht
 1. Enable installing unknown apps for your downloader app in Fire OS settings.
 2. Download and install `cinejoy-firestick.apk`.
 3. Browse with the remote D-pad. Press Back to close menus or exit playback.
+4. On Fire OS 7, versions up to 1.0.128 can't update themselves. Install the newest file by hand once, after that updates work again.
 
 </details>
 
@@ -52,6 +53,7 @@ SHA-256 checksums for every binary are published on the [latest release page](ht
 
 1. Open `cinejoy-android.apk` and allow app installs when prompted.
 2. If you have an older build signed differently, uninstall it before installing the update.
+3. On Android 9 and 10, versions up to 1.0.128 can't update themselves. Install the newest file by hand once, after that updates work again.
 
 </details>
 
