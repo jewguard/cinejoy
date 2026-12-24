@@ -58,26 +58,40 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Configure Android SDK
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_ROOT}" --licenses > /dev/null || true
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
 
       - name: Test scripts and Android apps
         run: |
           . .github/scripts/together.sh
-          unit_tests() {
-            sh ./gradlew --no-daemon --no-build-cache --configuration-cache --parallel -Pkotlin.compiler.execution.strategy=in-process testFirestickDebugUnitTest testAndroidDebugUnitTest
-          }
           start playback-scripts node --test app/src/test/js/*.test.js
           start release-scripts python3 -m unittest discover -s .github/scripts -p 'test_*.py'
-          start unit-tests unit_tests
+          start unit-tests bash .github/scripts/gradle.sh testFirestickDebugUnitTest testAndroidDebugUnitTest
           finish
+
+  lint-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+
+      - name: Lint both release apps
+        run: |
+          export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/lint-only.keystore" ANDROID_KEYSTORE_PASSWORD=lint-only ANDROID_KEY_ALIAS=lint-only ANDROID_KEY_PASSWORD=lint-only
+          keytool -genkeypair -keystore "${ANDROID_KEYSTORE_PATH}" -storepass lint-only -keypass lint-only -alias lint-only -dname CN=lint-only -keyalg RSA -validity 1
+          bash .github/scripts/gradle.sh lintVitalFirestickRelease lintVitalAndroidRelease
 
   app-android:
     runs-on: ubuntu-latest
@@ -98,13 +112,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-
-      - name: Configure Android SDK
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK_ROOT}" --licenses > /dev/null || true
 
       - name: Configure release keystore
         env:
@@ -134,7 +141,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
 
-      - name: Lint and build the APK
+      - name: Build the APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -142,9 +149,9 @@ jobs:
         run: |
           NAME="${APP^}"
           if [ "${HAS_RELEASE_SIGNING}" = "true" ]; then
-            sh ./gradlew --no-daemon --no-build-cache --configuration-cache --parallel -Pkotlin.compiler.execution.strategy=in-process "assemble${NAME}Release" "lintVital${NAME}Release"
+            bash .github/scripts/gradle.sh "assemble${NAME}Release" -x "lintVital${NAME}Release"
           else
-            sh ./gradlew --no-daemon --no-build-cache --configuration-cache --parallel -Pkotlin.compiler.execution.strategy=in-process "assemble${NAME}Debug"
+            bash .github/scripts/gradle.sh "assemble${NAME}Debug"
           fi
 
       - name: Package and verify signed APKs
@@ -196,6 +203,7 @@ jobs:
     if: always()
     needs:
       - test-android
+      - lint-android
       - app-android
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -203,10 +211,12 @@ jobs:
       - name: Every Android part must have passed
         env:
           TESTS: ${{ needs.test-android.result }}
+          LINT: ${{ needs.lint-android.result }}
           APPS: ${{ needs.app-android.result }}
         run: |
-          echo "tests ${TESTS}, apps ${APPS}"
+          echo "tests ${TESTS}, lint ${LINT}, apps ${APPS}"
           test "${TESTS}" = "success"
+          test "${LINT}" = "success"
           test "${APPS}" = "success"
 
   build-ios:
@@ -217,12 +227,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
-      - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-
-      - name: Generate iOS Xcode project
-        run: xcodegen generate --spec ios/project.yml --project ios
 
       - name: Run iOS Swift unit tests and build the release app
         run: |
@@ -241,6 +245,8 @@ jobs:
             "${RUNNER_TEMP}/cinejoy-ios-tests"
           }
           release_app() {
+            command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            xcodegen generate --spec ios/project.yml --project ios
             xcodebuild build \
               -project ios/CineJoy.xcodeproj \
               -scheme CineJoy \
@@ -356,40 +362,41 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-
       - name: Report signing mode
         run: echo "::warning::macOS builds are unsigned; release assets are trusted via HTTPS hosts and the signed SHA256SUMS.txt."
 
-      - name: Generate macOS Xcode project
-        run: xcodegen generate --spec macos/project.yml --project macos
-
-      - name: Run macOS Swift unit tests
+      - name: Run macOS Swift unit tests and build the Apple Silicon arm64 app
         run: |
-          swiftc -target arm64-apple-macosx14.0 \
-            -framework AppKit -framework Security -framework WebKit -framework CryptoKit \
-            macos/Tests/run_tests.swift \
-            macos/CineJoy/GitHubUpdater.swift \
-            macos/CineJoy/DesktopWebScripts.swift \
-            ios/CineJoy/AdBlockerRules.swift \
-            ios/CineJoy/StartupPolicy.swift \
-            -o "${RUNNER_TEMP}/cinejoy-macos-tests"
-          "${RUNNER_TEMP}/cinejoy-macos-tests"
-
-      - name: Build Apple Silicon arm64 macOS app
-        run: |
-          xcodebuild build \
-            -project macos/CineJoy.xcodeproj \
-            -scheme CineJoy \
-            -configuration Release \
-            -destination "platform=macOS,arch=arm64" \
-            -derivedDataPath macos/DerivedData \
-            ARCHS=arm64 \
-            EXCLUDED_ARCHS=x86_64 \
-            ONLY_ACTIVE_ARCH=NO \
-            MARKETING_VERSION="${APP_VERSION}" \
-            CURRENT_PROJECT_VERSION="${VERSION_NUM}"
+          . .github/scripts/together.sh
+          swift_tests() {
+            swiftc -target arm64-apple-macosx14.0 \
+              -framework AppKit -framework Security -framework WebKit -framework CryptoKit \
+              macos/Tests/run_tests.swift \
+              macos/CineJoy/GitHubUpdater.swift \
+              macos/CineJoy/DesktopWebScripts.swift \
+              ios/CineJoy/AdBlockerRules.swift \
+              ios/CineJoy/StartupPolicy.swift \
+              -o "${RUNNER_TEMP}/cinejoy-macos-tests"
+            "${RUNNER_TEMP}/cinejoy-macos-tests"
+          }
+          release_app() {
+            command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            xcodegen generate --spec macos/project.yml --project macos
+            xcodebuild build \
+              -project macos/CineJoy.xcodeproj \
+              -scheme CineJoy \
+              -configuration Release \
+              -destination "platform=macOS,arch=arm64" \
+              -derivedDataPath macos/DerivedData \
+              ARCHS=arm64 \
+              EXCLUDED_ARCHS=x86_64 \
+              ONLY_ACTIVE_ARCH=NO \
+              MARKETING_VERSION="${APP_VERSION}" \
+              CURRENT_PROJECT_VERSION="${VERSION_NUM}"
+          }
+          start swift-tests swift_tests
+          start release-app release_app
+          finish
 
       - name: Verify arm64-only binary and package zip and dmg
         run: |
@@ -406,8 +413,16 @@ jobs:
           test -s "${APP_PATH}/Contents/Resources/AppIcon.icns"
           test -s "${APP_PATH}/Contents/Resources/Assets.car"
           mkdir -p "${RUNNER_TEMP}/dist"
-          ditto -c -k --keepParent "${APP_PATH}" "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
-          test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
+          . .github/scripts/together.sh
+          make_zip() {
+            ditto -c -k --keepParent "${APP_PATH}" "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
+            test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
+          }
+          make_dmg() {
+            hdiutil create -volname "CineJoy" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+            test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+            hdiutil verify "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+          }
           DMG_STAGE="${RUNNER_TEMP}/dmg-stage"
           DMG_MOUNT="${RUNNER_TEMP}/dmg-mount"
           cleanup() {
@@ -419,10 +434,10 @@ jobs:
           mkdir -p "${DMG_STAGE}"
           ditto "${APP_PATH}" "${DMG_STAGE}/CineJoy.app"
           ln -s /Applications "${DMG_STAGE}/Applications"
-          hdiutil create -volname "CineJoy" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
+          start zip make_zip
+          start dmg make_dmg
+          finish
           rm -rf "${DMG_STAGE}"
-          test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
-          hdiutil verify "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
           rm -rf "${DMG_MOUNT}"
           mkdir -p "${DMG_MOUNT}"
           hdiutil attach "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg" -mountpoint "${DMG_MOUNT}" -nobrowse -readonly
@@ -452,29 +467,26 @@ jobs:
         shell: pwsh
         run: Write-Host "::warning::Windows builds are unsigned; release assets are trusted via HTTPS hosts and the signed SHA256SUMS.txt."
 
-      - name: Install Microsoft.Web.WebView2 NuGet package
-        shell: pwsh
-        run: |
-          $pkgDir = Join-Path $env:RUNNER_TEMP "packages"
-          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
-          nuget install Microsoft.Web.WebView2 -Version 1.0.4370.26 -OutputDirectory $pkgDir -NonInteractive
-          if ($LASTEXITCODE -ne 0) { throw "nuget install failed with exit code $LASTEXITCODE" }
-          $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
-          if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
-          "WEBVIEW2_DIR=$wv2" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
       - name: Test and build lightweight Windows x64 executable
         shell: pwsh
         run: |
+          $pkgDir = Join-Path $env:RUNNER_TEMP "packages"
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
-          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=$env:APP_VERSION" "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
+          $nugetLog = Join-Path $env:RUNNER_TEMP "nuget.log"
+          $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          $nuget = Start-Process nuget -ArgumentList "install", "Microsoft.Web.WebView2", "-Version", "1.0.4370.26", "-OutputDirectory", $pkgDir, "-NonInteractive" -NoNewWindow -PassThru -RedirectStandardOutput $nugetLog
+          $null = $nuget.Handle
+          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=$env:APP_VERSION" "-DWEBVIEW2_DIR=$wv2"
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-          cmake --build $buildDir --config Release --target cinejoy-win-tests --parallel
-          if ($LASTEXITCODE -ne 0) { throw "Windows unit tests build failed" }
+          $nuget.WaitForExit()
+          Get-Content $nugetLog
+          if ($nuget.ExitCode -ne 0) { throw "nuget install failed with exit code $($nuget.ExitCode)" }
+          if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
+          cmake --build $buildDir --config Release --target cinejoy-win-tests cinejoy-windows --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
           & (Join-Path $buildDir "Release\cinejoy-win-tests.exe")
           if ($LASTEXITCODE -ne 0) { throw "Windows unit tests failed" }
-          cmake --build $buildDir --config Release --target cinejoy-windows --parallel
-          if ($LASTEXITCODE -ne 0) { throw "Windows executable build failed" }
           $exe = Join-Path $buildDir "Release\cinejoy-windows.exe"
           if (-not (Test-Path $exe)) { throw "cinejoy-windows.exe not found" }
           $size = (Get-Item $exe).Length
