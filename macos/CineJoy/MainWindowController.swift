@@ -154,7 +154,6 @@ final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNa
     }
 
     func windowWillClose(_ notification: Notification) {
-        window?.endOpenSheets()
         popupWebView.stopLoading()
         popupWebView.navigationDelegate = nil
         popupWebView.uiDelegate = nil
@@ -476,7 +475,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     }
 
     func windowWillClose(_ notification: Notification) {
-        window?.endOpenSheets()
         if let monitor = inputEventMonitor {
             NSEvent.removeMonitor(monitor)
             inputEventMonitor = nil
