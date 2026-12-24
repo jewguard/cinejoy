@@ -650,15 +650,8 @@ final class GitHubUpdater {
         checkLock.unlock()
     }
 
-    static func shouldStageUpdate(tag: String, currentVersion: String, alreadyStagedVersion: String?) -> Bool {
-        guard isNewerVersion(tag: tag, currentVersion: currentVersion) else {
-            return false
-        }
-        if let staged = alreadyStagedVersion, !staged.isEmpty,
-           !isNewerVersion(tag: tag, currentVersion: staged) {
-            return false
-        }
-        return true
+    func nothingIsReady(_ result: MacUpdateCheckResult) -> Bool {
+        return result.status == .upToDate && stagedUpdate == nil
     }
 
     static func shouldShowBanner(stagedVersion: String, dismissedVersion: String?) -> Bool {
@@ -1133,7 +1126,7 @@ final class GitHubUpdater {
             let detailed = fetchOutcome.result
             self.checkLock.lock()
             self.isChecking = false
-            if fetchOutcome.clearStagedOnFailure {
+            if fetchOutcome.clearStaged {
                 self._stagedUpdate = nil
                 self._isDeferredApplyArmed = false
                 self.sessionEtag = nil
@@ -1321,7 +1314,7 @@ final class GitHubUpdater {
     }
 
     private enum SourceAttemptOutcome {
-        case terminal(result: MacUpdateCheckResult, wasNotModified: Bool, clearStagedOnFailure: Bool)
+        case terminal(result: MacUpdateCheckResult, wasNotModified: Bool, clearStaged: Bool)
         case fallbackToMirror
         case verificationFailed
     }
@@ -1411,7 +1404,7 @@ final class GitHubUpdater {
                         lastCheckedAtMs: nowMs
                     ),
                     wasNotModified: true,
-                    clearStagedOnFailure: false
+                    clearStaged: false
                 )
             }
             return .terminal(
@@ -1425,7 +1418,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: nowMs
                 ),
                 wasNotModified: true,
-                clearStagedOnFailure: false
+                clearStaged: false
             )
         }
         if metaResult.statusCode != 200 {
@@ -1469,7 +1462,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: nowMs
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: false
+                clearStaged: false
             )
         }
         if !Self.isNewerVersion(tag: tagName, currentVersion: currentVersion) {
@@ -1494,7 +1487,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: nowMs
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: false
+                clearStaged: true
             )
         }
         if let existing = alreadyStaged, existing.version == cleanVersion {
@@ -1530,7 +1523,7 @@ final class GitHubUpdater {
                         lastCheckedAtMs: nowMs
                     ),
                     wasNotModified: false,
-                    clearStagedOnFailure: false
+                    clearStaged: false
                 )
             }
             if Self.isStagedUpdateIntact(existing, updatesRoot: updatesRoot) {
@@ -1565,33 +1558,9 @@ final class GitHubUpdater {
                         lastCheckedAtMs: nowMs
                     ),
                     wasNotModified: false,
-                    clearStagedOnFailure: false
+                    clearStaged: false
                 )
             }
-        }
-        guard Self.shouldStageUpdate(tag: tagName, currentVersion: currentVersion, alreadyStagedVersion: manual ? nil : alreadyStaged?.version) else {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-            if isGithub {
-                setSessionEtag(metaResult.etag)
-            }
-            checkLock.lock()
-            _lastSource = source
-            _lastLatestVersion = cleanVersion
-            _lastCheckedAtMs = nowMs
-            checkLock.unlock()
-            return .terminal(
-                result: MacUpdateCheckResult(
-                    status: .upToDate,
-                    currentVersion: currentVersion,
-                    staged: nil,
-                    message: nil,
-                    source: source,
-                    latestVersion: cleanVersion,
-                    lastCheckedAtMs: nowMs
-                ),
-                wasNotModified: false,
-                clearStagedOnFailure: false
-            )
         }
         guard let assets = json["assets"] as? [[String: Any]] else {
             return .fallbackToMirror
@@ -1697,7 +1666,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: nowMs
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: false
+                clearStaged: false
             )
         }
 
@@ -1713,7 +1682,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: false
+                clearStaged: false
             )
         }
         let activity = ProcessInfo.processInfo.beginActivity(
@@ -1743,7 +1712,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: true
+                clearStaged: true
             )
         }
         try? fm.createDirectory(at: stageRoot, withIntermediateDirectories: true)
@@ -1787,7 +1756,7 @@ final class GitHubUpdater {
                         lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                     ),
                     wasNotModified: false,
-                    clearStagedOnFailure: true
+                    clearStaged: true
                 )
             }
         }
@@ -1806,7 +1775,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: true
+                clearStaged: true
             )
         }
         try? fm.removeItem(at: tempExtractDir)
@@ -1834,7 +1803,7 @@ final class GitHubUpdater {
                         lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                     ),
                     wasNotModified: false,
-                    clearStagedOnFailure: true
+                    clearStaged: true
                 )
             }
         } catch {
@@ -1850,7 +1819,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: true
+                clearStaged: true
             )
         }
 
@@ -1881,7 +1850,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: true
+                clearStaged: true
             )
         }
 
@@ -1901,7 +1870,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: true
+                clearStaged: true
             )
         }
 
@@ -1923,7 +1892,7 @@ final class GitHubUpdater {
                     lastCheckedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0)
                 ),
                 wasNotModified: false,
-                clearStagedOnFailure: true
+                clearStaged: true
             )
         }
 
@@ -1961,14 +1930,14 @@ final class GitHubUpdater {
                 lastCheckedAtMs: nowMs
             ),
             wasNotModified: false,
-            clearStagedOnFailure: false
+            clearStaged: false
         )
     }
 
     private func fetchAndStageLatestDetailed(
         alreadyStaged: MacStagedUpdate?,
         manual: Bool
-    ) -> (result: MacUpdateCheckResult, wasNotModified: Bool, clearStagedOnFailure: Bool) {
+    ) -> (result: MacUpdateCheckResult, wasNotModified: Bool, clearStaged: Bool) {
         let primary = fetchFromSource(.github, alreadyStaged: alreadyStaged, manual: manual)
         if case let .terminal(res, notMod, clr) = primary {
             return (res, notMod, clr)

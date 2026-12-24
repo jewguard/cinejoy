@@ -285,6 +285,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var lastFailedURL: URL = MainWindowController.homeURL
     private var pendingUpdateBannerJSON: String?
     private var pendingUpdateBannerVersion: String?
+    private var updateReachedPage = false
     private var pendingUpdateCanApplyInPlace = false
     private var hasStartedInitialLoad = false
     private var dismissedBannerVersion: String?
@@ -879,8 +880,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 self.pendingUpdateCanApplyInPlace = staged.canApplyInPlace
                 self.pendingUpdateBannerJSON = json
                 self.pushUpdateBannerIfReady()
+            } else if self.removeWithdrawnUpdateBanner(result) {
+                self.deliverUpdateCheckResult(result)
             }
         }
+    }
+
+    private func removeWithdrawnUpdateBanner(_ result: MacUpdateCheckResult) -> Bool {
+        guard updater.nothingIsReady(result) else { return false }
+        pendingUpdateBannerJSON = nil
+        pendingUpdateBannerVersion = nil
+        pendingUpdateCanApplyInPlace = false
+        updateWindowTitle()
+        guard updateReachedPage else { return false }
+        updateReachedPage = false
+        evaluateInBridgeWorld(
+            "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(null); }"
+        )
+        return true
+    }
+
+    private func deliverUpdateCheckResult(_ result: MacUpdateCheckResult) {
+        guard let resultJson = result.toResultJSON(),
+              AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
+            return
+        }
+        evaluateInBridgeWorld(
+            "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJson)); }"
+        )
     }
 
     private func pushUpdateBannerIfReady() {
@@ -896,6 +923,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
+        updateReachedPage = true
         evaluateInBridgeWorld(
             "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(\(json)); }"
         )
@@ -1081,14 +1109,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                     }
                     self.updateWindowTitle()
                     self.pushUpdateBannerIfReady()
+                } else {
+                    _ = self.removeWithdrawnUpdateBanner(result)
                 }
-                guard let resultJson = result.toResultJSON(),
-                      AdBlockerRules.isCineJoyHttpsURL(self.webView?.url) else {
-                    return
-                }
-                self.evaluateInBridgeWorld(
-                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJson)); }"
-                )
+                self.deliverUpdateCheckResult(result)
             }
         case "openBetaSite":
             guard BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {

@@ -155,10 +155,6 @@ enum MacTestRunner {
         assertTrue(!GitHubUpdater.isNewerVersion(tag: "v1.0.4-rc1", currentVersion: "1.0.3"), "prerelease tag rejected")
         assertTrue(!GitHubUpdater.isNewerVersion(tag: "1.0.4", currentVersion: "1.0.3"), "missing v prefix rejected")
 
-        assertTrue(GitHubUpdater.shouldStageUpdate(tag: "v1.0.4", currentVersion: "1.0.3", alreadyStagedVersion: nil), "fresh newer tag stages")
-        assertTrue(GitHubUpdater.shouldStageUpdate(tag: "v1.0.5", currentVersion: "1.0.3", alreadyStagedVersion: "1.0.4"), "newer than staged tag stages")
-        assertTrue(!GitHubUpdater.shouldStageUpdate(tag: "v1.0.4", currentVersion: "1.0.3", alreadyStagedVersion: "1.0.4"), "same staged version is not re-staged")
-        assertTrue(!GitHubUpdater.shouldStageUpdate(tag: "v1.0.4", currentVersion: "1.0.4", alreadyStagedVersion: nil), "current version never stages")
         assertTrue(GitHubUpdater.shouldShowBanner(stagedVersion: "1.0.4", dismissedVersion: nil), "banner shown for new version")
         assertTrue(!GitHubUpdater.shouldShowBanner(stagedVersion: "1.0.4", dismissedVersion: "1.0.4"), "dismissed version banner suppressed")
         assertTrue(!GitHubUpdater.shouldShowBanner(stagedVersion: "", dismissedVersion: nil), "empty staged version suppresses banner")
@@ -794,6 +790,7 @@ enum MacTestRunner {
             let backRes = runMacCheck(withdrawnUpdater, manual: manual)
             let kept = backTag == "v1.0.7" ? "1.0.7" : ""
             assertEqual(withdrawnUpdater.stagedUpdate?.version ?? "", kept, "macOS \(name) lets go of a release GitHub took back")
+            assertEqual(withdrawnUpdater.nothingIsReady(backRes), kept.isEmpty, "macOS \(name) tells the window whether something is still ready")
             assertTrue(!withdrawnUpdater.isDeferredApplyArmed, "macOS \(name) no longer installs it when the app closes")
             assertEqual(backRes.status, kept.isEmpty ? .upToDate : .available, "macOS \(name) answers with what GitHub offers now")
             githubNotModified = true
