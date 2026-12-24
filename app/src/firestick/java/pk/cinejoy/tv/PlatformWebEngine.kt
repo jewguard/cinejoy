@@ -915,13 +915,14 @@ object PlatformWebEngine {
         if (!isWatchRoute()) {
             return false;
         }
+        var vid = findActiveVideo();
+        if (!isVideoActivelyPlayable(vid) || vid.paused) {
+            return false;
+        }
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         if (findActiveOverlay(vw, vh)) {
-            return false;
-        }
-        var vid = findActiveVideo();
-        if (!isVideoActivelyPlayable(vid) || vid.paused) {
+            state.hudAutoHideTimer = setTimeout(hidePlayerControls, HUD_AUTO_HIDE_MS);
             return false;
         }
         if (isNearPlaybackEnd(vid) && findEndOfPlaybackCta()) {
@@ -946,11 +947,6 @@ object PlatformWebEngine {
     function scheduleHudAutoHide() {
         clearHudAutoHideTimer();
         if (!isWatchRoute()) {
-            return;
-        }
-        var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-        var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-        if (findActiveOverlay(vw, vh)) {
             return;
         }
         var vid = findActiveVideo();
@@ -2799,6 +2795,15 @@ object PlatformWebEngine {
         return toggleVideo();
     }
 
+    function isCoveredByOverlay(el) {
+        if (!el || !document.body.contains(el)) {
+            return true;
+        }
+        var r = el.getBoundingClientRect();
+        var hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !hit || !(el.contains(hit) || hit.contains(el));
+    }
+
     function activateOrTap(isEnterKey) {
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
@@ -2821,6 +2826,15 @@ object PlatformWebEngine {
                     ensureFocus();
                 }, 120);
                 return "clicked";
+            }
+        }
+        var hiddenBehind = isWatchRoute() && !isHudVisible();
+        if (okOverlay && !isInOverlayScope(okOverlay, state.currentElement) && (hiddenBehind || isCoveredByOverlay(state.currentElement))) {
+            scanElements(false, okOverlay);
+            var firstChoice = pickInitialEntry(okOverlay);
+            if (firstChoice) {
+                applyFocus(firstChoice.el, okOverlay);
+                return "focused";
             }
         }
         if (isWatchRoute()) {

@@ -73,3 +73,65 @@ for (const rel of FILES) {
         }
     });
 }
+
+for (const rel of FILES) {
+    test("closing a menu during playback still lets the player controls hide in " + rel, () => {
+        const h = hud(rel);
+        let open = true;
+        h.ctx.hasActiveDialog = () => open;
+        h.ctx.setFingerDown(true);
+        h.ctx.setFingerDown(false);
+        h.ctx.scheduleHide();
+        h.fire();
+        h.fire();
+        assert.equal(h.classes.has("hidden"), false, "never under an open menu");
+        open = false;
+        h.fire();
+        assert.equal(h.classes.has("hidden"), true);
+    });
+}
+
+test("closing a menu during playback still lets the Fire TV controls hide", () => {
+    const src = fs.readFileSync(path.join(repoRoot, "app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt"), "utf8");
+    const start = src.indexOf("function clearHudAutoHideTimer() {");
+    const end = src.indexOf("function showPlayerControls(shouldScheduleHide) {");
+    assert.ok(start > 0 && end > start);
+    const timers = [];
+    const classes = new Set();
+    let menu = {};
+    const video = { paused: false };
+    const ctx = {
+        HUD_AUTO_HIDE_MS: 3000,
+        HUD_HIDDEN_CLASS: "hidden",
+        state: { hudAutoHideTimer: null, hudHidden: false, currentElement: null },
+        window: { innerWidth: 1280, innerHeight: 720 },
+        document: { activeElement: null, documentElement: { classList: { add: (c) => classes.add(c) } } },
+        clearHudWakeTimers() {},
+        isWatchRoute: () => true,
+        findActiveOverlay: () => menu,
+        findActiveVideo: () => video,
+        isVideoActivelyPlayable: () => true,
+        isNearPlaybackEnd: () => false,
+        findEndOfPlaybackCta: () => null,
+        markPlayerControlContainers() {},
+        clearFocusClass() {},
+        disconnectObserver() {},
+        setTimeout: (fn, ms) => { timers.push({ fn, ms, on: true }); return timers.length; },
+        clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].on = false; }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(src.slice(start, end), ctx);
+    const fire = () => timers.filter((t) => t.on).forEach((t) => { t.on = false; t.fn(); });
+    ctx.scheduleHudAutoHide();
+    fire();
+    fire();
+    assert.equal(classes.has("hidden"), false, "never under an open menu");
+    menu = null;
+    fire();
+    assert.equal(classes.has("hidden"), true);
+    menu = {};
+    video.paused = true;
+    timers.length = 0;
+    ctx.scheduleHudAutoHide();
+    assert.equal(timers.length, 0, "a paused video keeps its controls and costs nothing");
+});

@@ -429,11 +429,15 @@ object PlatformWebEngine {
 
     function hideHud() {
         clearTimer();
-        if (!isWatchRoute() || hasActiveDialog()) {
+        if (!isWatchRoute()) {
             return;
         }
         var vid = document.querySelector("video");
         if (!isVideoActivelyPlayable(vid) || vid.paused) {
+            return;
+        }
+        if (hasActiveDialog()) {
+            hudTimer = setTimeout(hideHud, HUD_AUTO_HIDE_MS);
             return;
         }
         markHudChrome();
@@ -442,7 +446,7 @@ object PlatformWebEngine {
 
     function scheduleHide() {
         clearTimer();
-        if (fingerDown || !isWatchRoute() || hasActiveDialog()) {
+        if (fingerDown || !isWatchRoute()) {
             return;
         }
         var vid = document.querySelector("video");

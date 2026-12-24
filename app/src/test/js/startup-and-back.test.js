@@ -54,7 +54,7 @@ function rawScripts(rel) {
 const BUDGETS = [
     [CORE, 0, 100000],
     [FIRESTICK, 0, 4300],
-    [FIRESTICK, 1, 95000],
+    [FIRESTICK, 1, 96000],
     [MOBILE, 0, 19500]
 ];
 

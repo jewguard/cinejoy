@@ -570,3 +570,70 @@ test("typing in search skips the pop-up search and repeated not-typing messages"
     assert.ok(body.indexOf("if (!typingNow) {") >= 0 && body.indexOf("if (!typingNow) {") < body.indexOf("findActiveOverlay"));
     assert.ok(src.indexOf("if (typingInEl || state.lastInputFocused !== false) {") >= 0);
 });
+
+function okHarness(opts) {
+    const o = opts || {};
+    const src = fs.readFileSync(path.join(repoRoot, FIRESTICK), "utf8");
+    const at = src.indexOf("function activateOrTap(isEnterKey) {");
+    const pressed = [];
+    const body = makeNode({ tag: "BODY" });
+    const behind = body.appendChild(makeNode({ text: "Restart" }));
+    const dialog = body.appendChild(makeNode({ tag: "DIV" }));
+    const answer = dialog.appendChild(makeNode({ text: "Continue watching" }));
+    for (const n of [behind, answer]) {
+        n.click = () => pressed.push(n.innerText);
+        n.textContent = n.innerText;
+    }
+    const state = { currentElement: behind, spatialMap: [], hudHidden: !!o.hudHidden };
+    const ctx = {
+        state,
+        window: { innerWidth: 1280, innerHeight: 720 },
+        document: { body, documentElement: body, activeElement: null, elementFromPoint: () => (o.covered === false ? behind : dialog) },
+        findActiveOverlay: () => (o.noDialog ? null : dialog),
+        isInOverlayScope: (overlay, el) => !!overlay && !!el && overlay.contains(el),
+        activeEndChoiceAnchor: () => null,
+        isWatchRoute: () => !!o.watch,
+        isHudVisible: () => !o.hudHidden,
+        showPlayerControls() {},
+        clickNativePlayPause: () => pressed.push("play or pause"),
+        focusHudAfterWake() {},
+        scanElements: (cache, overlay) => { state.spatialMap = overlay ? [{ el: answer }] : [{ el: behind }]; return state.spatialMap; },
+        pickInitialEntry: () => (o.empty ? null : state.spatialMap[0]),
+        applyFocus: (el) => { state.currentElement = el; },
+        ensureFocus: () => true,
+        isSeekControlElement: () => false,
+        isTextInputControl: () => false,
+        isTurnstileElement: () => false,
+        markOverlayTransition() {},
+        setTimeout: () => 0
+    };
+    vm.createContext(ctx);
+    let depth = 0;
+    let end = at;
+    for (let i = src.indexOf("{", at); i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        if (src[i] === "}" && --depth === 0) { end = i + 1; break; }
+    }
+    const helper = src.indexOf("function isCoveredByOverlay(el) {");
+    vm.runInContext(src.slice(helper < 0 ? at : helper, end), ctx);
+    return { ctx, state, pressed, behind, answer };
+}
+
+test("OK never presses what is behind a pop-up that opened by itself", () => {
+    for (const opts of [{}, { watch: true }, { watch: true, hudHidden: true, covered: false }]) {
+        const h = okHarness(opts);
+        h.ctx.activateOrTap(false);
+        assert.deepEqual(h.pressed, [], JSON.stringify(opts));
+        assert.equal(h.state.currentElement, h.answer);
+        h.ctx.activateOrTap(false);
+        assert.deepEqual(h.pressed, ["Continue watching"], JSON.stringify(opts));
+    }
+});
+
+test("OK still presses a button that no pop-up covers", () => {
+    for (const opts of [{ noDialog: true }, { covered: false }, { empty: true }]) {
+        const h = okHarness(opts);
+        h.ctx.activateOrTap(false);
+        assert.deepEqual(h.pressed, ["Restart"], JSON.stringify(opts));
+    }
+});
