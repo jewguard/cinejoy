@@ -1,7 +1,8 @@
 ### Added
-- Reconnecting message when your wifi drops
+- Picture in picture on Mac
+- Stricter security checks for updates
 
 ### Fixed
-- Videos carry on by themselves after bad wifi
-- Missing subtitle languages on iPhone, Mac and Windows
-- Faster Fire TV remote
+- Frozen videos come back by themselves in more cases
+- Missing picture in picture subtitles after the next episode
+- Updates getting lost when GitHub can't be reached
