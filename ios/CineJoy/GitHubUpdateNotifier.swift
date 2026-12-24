@@ -623,6 +623,12 @@ final class GitHubUpdateNotifier {
         }
     }
 
+    func nothingIsReady(_ result: IOSUpdateCheckResult) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return result.status == .upToDate && lastAvailableReleaseURL == nil
+    }
+
     func cancel() {
         lock.lock()
         isCancelled = true
@@ -1049,6 +1055,10 @@ final class GitHubUpdateNotifier {
         _lastSource = source
         _lastLatestVersion = latestVersion
         _lastCheckedAtMs = nowMs
+        if source == .github {
+            latestNotice = nil
+            lastAvailableReleaseURL = nil
+        }
         lock.unlock()
 
         let res = IOSUpdateCheckResult(

@@ -24,7 +24,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     private var statusObserver: NSKeyValueObservation?
     private var failObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
-    private var pausedSince: TimeInterval?
+    private var pauseMemory = PauseMemory()
     private var resumeAfterCall: Bool?
     private var routeChangeObserver: NSObjectProtocol?
     private var isRestoringFromPictureInPicture = false
@@ -175,6 +175,8 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         retryAttempt = 0
         shouldRestoreOnForeground = false
         keepPausedAfterRestore = false
+        pauseMemory = PauseMemory()
+        resumeAfterCall = nil
         isPictureInPictureActive = false
         isRestoringFromPictureInPicture = false
         tearDownPlayerResources()
@@ -201,6 +203,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         guard activeURLString != nil else {
             return
         }
+        let wasReconnecting = retryWorkItem != nil && forceWhenPausedOnly
         retryWorkItem?.cancel()
         retryWorkItem = nil
         cancelControlsHideTimer()
@@ -211,7 +214,12 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             }
         }
         shouldRestoreOnForeground = true
-        keepPausedAfterRestore = true
+        if wasReconnecting && !pauseMemory.reconnect() {
+            keepPausedAfterRestore = false
+        } else {
+            keepPausedAfterRestore = true
+            pauseMemory.stopped(at: ProcessInfo.processInfo.systemUptime)
+        }
         rememberTracks()
         setReconnecting(false)
         tearDownPlayerResources()
@@ -380,8 +388,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             }
             if type == .began {
                 if self.resumeAfterCall == nil {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    self.resumeAfterCall = PlaybackRetryRule.resumesAfterCall(pausedSeconds: self.pausedSince.map { now - $0 })
+                    self.resumeAfterCall = self.pauseMemory.resumesAfterCall(at: ProcessInfo.processInfo.systemUptime)
                 }
                 self.player?.pause()
             } else if type == .ended {
@@ -565,7 +572,14 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
     }
 
     private func handlePlayState(_ state: AVPlayer.TimeControlStatus) {
-        pausedSince = state == .paused ? (pausedSince ?? ProcessInfo.processInfo.systemUptime) : nil
+        pauseMemory.playerChanged(
+            paused: state == .paused,
+            itemReady: player?.currentItem?.status == .readyToPlay,
+            at: ProcessInfo.processInfo.systemUptime
+        )
+        if state != .paused {
+            keepPausedAfterRestore = false
+        }
         cancelStallItems()
         if state == .playing {
             resumeAfterCall = nil
@@ -660,6 +674,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             return
         }
         cancelStallItems()
+        pauseMemory.failed(at: ProcessInfo.processInfo.systemUptime)
         if let player = player, PlaybackRetryRule.madeProgress(position: CMTimeGetSeconds(player.currentTime()), from: retryBaseSeconds) {
             retryAttempt = 0
         }
@@ -685,6 +700,9 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
             guard let self = self else { return }
             self.retryWorkItem = nil
             guard self.activeURLString == urlString else { return }
+            if self.pauseMemory.reconnect() {
+                self.keepPausedAfterRestore = true
+            }
             self.buildAndPresentPlayer(
                 originalURL: originalURL,
                 headers: self.activeHeaders,

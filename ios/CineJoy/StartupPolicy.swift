@@ -90,3 +90,36 @@ enum PlaybackRetryRule {
         return position > max(0, base) + progressSeconds
     }
 }
+
+struct PauseMemory {
+    private(set) var since: TimeInterval?
+    private var failedAt: TimeInterval?
+
+    mutating func playerChanged(paused: Bool, itemReady: Bool, at now: TimeInterval) {
+        since = paused ? (since ?? (itemReady ? now : nil)) : nil
+    }
+
+    mutating func failed(at now: TimeInterval) {
+        failedAt = now
+    }
+
+    mutating func stopped(at now: TimeInterval) {
+        since = since ?? now
+        failedAt = nil
+    }
+
+    mutating func reconnect() -> Bool {
+        guard let since = since else {
+            return false
+        }
+        if let failedAt = failedAt, abs(since - failedAt) < 1 {
+            self.since = nil
+            return false
+        }
+        return true
+    }
+
+    func resumesAfterCall(at now: TimeInterval) -> Bool {
+        return PlaybackRetryRule.resumesAfterCall(pausedSeconds: since.map { now - $0 })
+    }
+}

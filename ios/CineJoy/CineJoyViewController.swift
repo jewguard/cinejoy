@@ -188,6 +188,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var nativePlayerController: NativePlayerOverlayController!
     private let updateNotifier = GitHubUpdateNotifier()
     private var pendingUpdateBannerJSON: String?
+    private var updateReachedPage = false
     private var splashOverlayView: UIView?
     private var splashTimeoutTimer: Timer?
     private var splashDismissed = false
@@ -531,8 +532,31 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             if result.status == .available, let json = result.notice?.toBannerJSON() {
                 self.pendingUpdateBannerJSON = json
                 self.pushUpdateBannerIfReady()
+            } else if self.removeWithdrawnUpdateBanner(result) {
+                self.deliverUpdateCheckResult(result)
             }
         }
+    }
+
+    private func removeWithdrawnUpdateBanner(_ result: IOSUpdateCheckResult) -> Bool {
+        guard updateNotifier.nothingIsReady(result) else { return false }
+        pendingUpdateBannerJSON = nil
+        guard updateReachedPage else { return false }
+        updateReachedPage = false
+        evaluateInBridgeWorld(
+            "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(null); }"
+        )
+        return true
+    }
+
+    private func deliverUpdateCheckResult(_ result: IOSUpdateCheckResult) {
+        guard AdBlockerRules.isCineJoyHttpsURL(webView?.url),
+              let resultJSON = result.toResultJSON() else {
+            return
+        }
+        evaluateInBridgeWorld(
+            "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJSON)); }"
+        )
     }
 
     deinit {
@@ -690,6 +714,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
               AdBlockerRules.isCineJoyHttpsURL(webView?.url) else {
             return
         }
+        updateReachedPage = true
         evaluateInBridgeWorld(
             "if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(\(json)); }"
         )
@@ -806,14 +831,10 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 if result.status == .available, let json = result.notice?.toBannerJSON() {
                     self.pendingUpdateBannerJSON = json
                     self.pushUpdateBannerIfReady()
+                } else {
+                    _ = self.removeWithdrawnUpdateBanner(result)
                 }
-                guard AdBlockerRules.isCineJoyHttpsURL(self.webView?.url),
-                      let resultJSON = result.toResultJSON() else {
-                    return
-                }
-                self.evaluateInBridgeWorld(
-                    "if (window.__cinejoyUpdateCheckResult) { window.__cinejoyUpdateCheckResult(\(resultJSON)); }"
-                )
+                self.deliverUpdateCheckResult(result)
             }
         case "setAutoUpdateEnabled":
             guard let enabled = dict["enabled"] as? Bool else {
