@@ -1091,6 +1091,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 )
             }
         case "openBetaSite":
+            guard BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
+                return
+            }
             NSWorkspace.shared.open(GitHubUpdater.betaSiteURL)
         case "toggleFullscreen":
             toggleFullscreen()

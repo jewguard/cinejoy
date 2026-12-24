@@ -651,6 +651,176 @@ int main() {
     }
 
     {
+        namespace wu = cinejoy::win_updater;
+        const std::string pub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q==";
+        const std::string sig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i";
+        const char* names[] = {"cinejoy-firestick.apk", "cinejoy-android.apk", "cinejoy-ios.ipa", "cinejoy-macos-arm64.zip", "cinejoy-macos-arm64.dmg", "cinejoy-windows.exe"};
+        std::string signedList;
+        for (int i = 0; i < 6; ++i) {
+            signedList += std::string(64, static_cast<char>('a' + i)) + "  " + names[i] + "\n";
+        }
+        std::string tampered = signedList;
+        tampered[0] = 'b';
+        auto feedRelease = [](const std::string& tag, bool github, bool withSignature) {
+            const std::string base = std::string(github ? "https://github.com/jewguard/cinejoy" : "https://git.jewguard.dev/admin/cinejoy") + "/releases/download/" + tag + "/";
+            std::string json = "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"prerelease\":false,\"body\":\"\",\"assets\":[";
+            json += "{\"name\":\"cinejoy-windows.exe\",\"browser_download_url\":\"" + base + "cinejoy-windows.exe\"},";
+            json += "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"" + base + "SHA256SUMS.txt\"}";
+            if (withSignature) {
+                json += ",{\"name\":\"SHA256SUMS.txt.sig\",\"browser_download_url\":\"" + base + "SHA256SUMS.txt.sig\"}";
+            }
+            return json + "]}";
+        };
+        wchar_t tempBuf[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tempBuf);
+        const std::filesystem::path root = std::filesystem::path(tempBuf) / (L"cinejoy-check-" + std::to_wstring(GetCurrentProcessId()));
+        std::filesystem::create_directories(root);
+
+        struct Feed {
+            std::string github;
+            std::string gitea;
+            std::string sums;
+            std::string sig;
+            bool writable = true;
+            std::string insideVersion;
+            int binaries = 0;
+        };
+        auto check = [&](Feed& feed, const std::string& current, const std::string& staged, bool manual, const std::string& key) {
+            wu::UpdateCancelContext ctx;
+            wu::UpdateCheckEnvironment env;
+            env.updatesRoot = [&]() { return root; };
+            env.folderWritable = [&]() { return feed.writable; };
+            env.fileVersion = [&](const std::wstring&) { return feed.insideVersion; };
+            env.publicKey = key;
+            env.fetch = [&](const std::string& url, bool, size_t, const std::wstring&, const std::wstring&, const std::wstring&, wu::UpdateCancelContext*,
+                            std::string* outMemory, const std::wstring* outFile, std::string* outSha, bool*, std::string*, DWORD*, std::optional<UpdateSource> source) -> bool {
+                if (url == kGithubLatestReleaseApiUrl || url == kGiteaLatestReleaseApiUrl) {
+                    const std::string& body = (url == kGithubLatestReleaseApiUrl) ? feed.github : feed.gitea;
+                    if (body.empty() || !outMemory) {
+                        return false;
+                    }
+                    *outMemory = body;
+                    return true;
+                }
+                expect(source.has_value() && isAllowedDownloadUrlForSource(url, *source), "Windows only fetches files of its own source");
+                if (url.ends_with(".sig") && outMemory) {
+                    *outMemory = feed.sig;
+                    return true;
+                }
+                if (url.ends_with(".txt") && outMemory) {
+                    *outMemory = feed.sums;
+                    return true;
+                }
+                if (url.ends_with(".exe") && outFile && outSha) {
+                    feed.binaries++;
+                    std::ofstream(std::filesystem::path(*outFile)) << "app";
+                    *outSha = std::string(64, 'f');
+                    return true;
+                }
+                return false;
+            };
+            return wu::checkAndStageLatestDetailed(current, staged, &ctx, manual, {}, env);
+        };
+        const std::string owner(kSumsPublicKeyBase64);
+        const std::string newest = feedRelease("v1.0.8", false, true);
+        const std::string unsignedNewest = feedRelease("v1.0.8", false, false);
+
+        for (bool writable : {true, false}) {
+            struct BadCase {
+                std::string release;
+                std::string sums;
+                std::string sig;
+                std::string key;
+            };
+            const BadCase bad[] = {
+                {unsignedNewest, signedList, sig, pub},
+                {newest, tampered, sig, pub},
+                {newest, signedList + "\n", sig, pub},
+                {newest, signedList, sig, owner},
+                {newest, signedList, "bm90IGEgc2lnbmF0dXJl", pub},
+                {newest, signedList, "", pub}
+            };
+            for (const auto& c : bad) {
+                Feed feed{"", c.release, c.sums, c.sig, writable, "1.0.8"};
+                auto out = check(feed, "1.0.7", "", true, c.key);
+                expect(out.status == UpdateCheckStatus::Error && out.message == "Update verification failed.", "Windows never offers a release that fails the signature check");
+                expect(!out.staged.has_value() && feed.binaries == 0, "Windows takes nothing from a release that fails the signature check");
+            }
+        }
+        {
+            Feed feed{"", newest, signedList, sig, false, "1.0.8"};
+            auto out = check(feed, "1.0.7", "", true, pub);
+            expect(out.status == UpdateCheckStatus::Available && out.staged.has_value() && !out.staged->canApplyInPlace, "Windows offers a signed release as a download in a read-only folder");
+            expect(feed.binaries == 0, "Windows downloads nothing for a read-only folder");
+        }
+        const std::filesystem::path stagedFile = root / L"cinejoy-v1.0.8.exe";
+        {
+            Feed feed{"", newest, signedList, sig, true, "1.0.7"};
+            auto out = check(feed, "1.0.6", "", true, pub);
+            expect(out.status == UpdateCheckStatus::Error && !out.staged.has_value(), "Windows refuses an old signed build under a new version");
+            expect(!std::filesystem::exists(stagedFile), "Windows deletes a build with the wrong version inside");
+        }
+        for (const char* older : {"v1.0.7", "v1.0.6", "v1.0.5"}) {
+            for (bool manual : {true, false}) {
+                Feed feed{"", newest, signedList, sig, true, "1.0.8"};
+                auto first = check(feed, "1.0.6", "", false, pub);
+                expect(first.status == UpdateCheckStatus::Available && first.staged.has_value() && first.staged->canApplyInPlace, "Windows stages the newest signed release");
+                expect(std::filesystem::exists(stagedFile), "Windows keeps the staged file");
+                Feed lagging{"", feedRelease(older, false, true), signedList, sig, true, std::string(older).substr(1)};
+                auto second = check(lagging, "1.0.6", "1.0.8", manual, pub);
+                expect(second.status == UpdateCheckStatus::Available && !second.staged.has_value(), "Windows keeps the newer staged update when a source lags");
+                expect(second.latestVersion == "1.0.8", "Windows still names the newest version");
+                expect(lagging.binaries == 0 && std::filesystem::exists(stagedFile), "Windows never swaps a staged update for an older one");
+            }
+        }
+        {
+            Feed feed{feedRelease("v1.0.8", true, false), feedRelease("v1.0.7", false, true), signedList, sig, true, "1.0.8"};
+            auto out = check(feed, "1.0.7", "", true, pub);
+            expect(out.status == UpdateCheckStatus::Error && out.message == "Update verification failed.", "Windows never says up to date after an unsigned GitHub release");
+            expect(out.source == UpdateSource::Github, "Windows names the source that failed");
+            Feed recovered{feedRelease("v1.0.8", true, false), newest, signedList, sig, true, "1.0.8"};
+            auto good = check(recovered, "1.0.7", "", true, pub);
+            expect(good.status == UpdateCheckStatus::Available && good.source == UpdateSource::Gitea, "Windows still takes a signed release from the mirror");
+        }
+        {
+            Feed feed{"", "", signedList, sig, true, "1.0.8"};
+            expect(check(feed, "1.0.7", "", true, pub).status == UpdateCheckStatus::Offline, "Windows says offline when no source answers");
+        }
+        std::error_code cleanEc;
+        std::filesystem::remove_all(root, cleanEc);
+
+        auto toBase64 = [](const std::vector<uint8_t>& bytes) {
+            static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string out;
+            for (size_t i = 0; i < bytes.size(); i += 3) {
+                const size_t left = bytes.size() - i;
+                uint32_t chunk = static_cast<uint32_t>(bytes[i]) << 16;
+                if (left > 1) chunk |= static_cast<uint32_t>(bytes[i + 1]) << 8;
+                if (left > 2) chunk |= static_cast<uint32_t>(bytes[i + 2]);
+                out.push_back(table[(chunk >> 18) & 63u]);
+                out.push_back(table[(chunk >> 12) & 63u]);
+                out.push_back(left > 1 ? table[(chunk >> 6) & 63u] : '=');
+                out.push_back(left > 2 ? table[chunk & 63u] : '=');
+            }
+            return out;
+        };
+        const std::vector<uint8_t> sigBytes = *decodeBase64Strict(sig);
+        expect(toBase64(sigBytes) == sig, "Windows test encodes the signature the same way");
+        for (size_t i = 0; i < sigBytes.size(); ++i) {
+            auto flipped = sigBytes;
+            flipped[i] ^= 0x01;
+            expect(!wu::verifySumsSignature(signedList, toBase64(flipped), pub), "Windows refuses a signature with one changed bit");
+        }
+        auto longer = sigBytes;
+        longer.push_back(0);
+        expect(!wu::verifySumsSignature(signedList, toBase64(longer), pub), "Windows refuses a signature with a trailing byte");
+        auto shorter = sigBytes;
+        shorter.pop_back();
+        expect(!wu::verifySumsSignature(signedList, toBase64(shorter), pub), "Windows refuses a cut signature");
+        expect(!wu::verifySumsSignature(signedList, "MAYCAQACAQA=", pub), "Windows refuses a signature of zeros");
+    }
+
+    {
         std::string giteaDowngrade = R"JSON({"tag_name": "v1.0.5", "draft": false, "prerelease": false, "body": "", "assets": []})JSON";
         auto downgradeOut = resolveReleaseWithMirrorFallback(
             "1.0.7",

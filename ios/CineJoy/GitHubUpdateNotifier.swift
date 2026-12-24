@@ -907,7 +907,21 @@ final class GitHubUpdateNotifier {
                 let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
                 if Self.parseSemVer(tag, requireVPrefix: true) != nil {
                     let cleanVer = String(tag.dropFirst())
+                    self.lock.lock()
+                    let shownNotice = self.latestNotice
+                    self.lock.unlock()
+                    if !isGithub,
+                       let kept = shownNotice,
+                       Self.isNewer(tag: "v" + kept.version, than: self.currentVersion),
+                       Self.isNewer(tag: "v" + kept.version, than: cleanVer) {
+                        self.finishWithAvailableNotice(kept, source: .gitea, responseEtag: nil)
+                        return
+                    }
                     if !Self.isNewer(tag: tag, than: self.currentVersion) {
+                        if priorVerificationFailed {
+                            self.finishVerificationFailed(source: .github)
+                            return
+                        }
                         self.finishUpToDate(source: source, latestVersion: cleanVer, responseEtag: isGithub ? responseEtag : nil)
                         return
                     }
@@ -1060,8 +1074,6 @@ final class GitHubUpdateNotifier {
         json: [String: Any],
         responseEtag: String?
     ) {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-        let wasDismissed = (defaults.string(forKey: Self.dismissedKey) == cleanVersion)
         let baseReleasePage = (source == .gitea)
             ? "https://git.jewguard.dev/admin/cinejoy/releases/tag/\(tag)"
             : "https://github.com/jewguard/cinejoy/releases/tag/\(tag)"
@@ -1078,6 +1090,13 @@ final class GitHubUpdateNotifier {
             removed: removed,
             source: source
         )
+        finishWithAvailableNotice(notice, source: source, responseEtag: responseEtag)
+    }
+
+    private func finishWithAvailableNotice(_ notice: IOSUpdateNotice, source: IOSUpdateSource, responseEtag: String?) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let cleanVersion = notice.version
+        let wasDismissed = (defaults.string(forKey: Self.dismissedKey) == cleanVersion)
         if source == .github {
             setSessionEtag(responseEtag)
         }
@@ -1092,7 +1111,7 @@ final class GitHubUpdateNotifier {
         _lastLatestVersion = cleanVersion
         _lastCheckedAtMs = nowMs
         latestNotice = notice
-        lastAvailableReleaseURL = pinnedTagURL
+        lastAvailableReleaseURL = notice.releaseURL
         lock.unlock()
 
         let anyManual = completions.contains(where: { $0.0 })

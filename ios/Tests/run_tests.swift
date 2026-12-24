@@ -628,6 +628,81 @@ enum IOSTestRunner {
             caseNotifier.cancel()
         }
 
+        let unsignedIOSGithubPayload = String(data: unsignedIOSGiteaPayload, encoding: .utf8)!
+            .replacingOccurrences(of: "https://git.jewguard.dev/admin/cinejoy/", with: "https://github.com/jewguard/cinejoy/")
+            .data(using: .utf8)!
+        func iosMirrorPayload(_ tag: String) -> Data {
+            return String(data: validIOSGiteaPayload, encoding: .utf8)!.replacingOccurrences(of: "v1.0.8", with: tag).data(using: .utf8)!
+        }
+        for (mirrorTag, expected) in [("v1.0.7", IOSUpdateCheckStatus.error), ("v1.0.8", IOSUpdateCheckStatus.available)] {
+            let hiddenNotifier = GitHubUpdateNotifier(
+                currentVersion: "1.0.7",
+                defaults: iosOfflineDefs,
+                metadataFetcher: { req, completion in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                        completion(200, unsignedIOSGithubPayload, nil)
+                    } else if abs == GitHubUpdateNotifier.latestGiteaReleaseAPIURL.absoluteString {
+                        completion(200, iosMirrorPayload(mirrorTag), nil)
+                    } else {
+                        completion(serveSigned(abs) == nil ? 0 : 200, serveSigned(abs), nil)
+                    }
+                }
+            )
+            hiddenNotifier.sumsPublicKeyOverride = iosTestPublicKey
+            let hiddenRes = runIOSCheck(hiddenNotifier, manual: true)
+            assertEqual(hiddenRes.status, expected, "iOS never says up to date after an unsigned GitHub release")
+            if expected == .error {
+                assertEqual(hiddenRes.message, "Update verification failed.", "iOS says the GitHub release failed verification")
+                assertEqual(hiddenRes.source, .github, "iOS names the source that failed")
+            }
+            hiddenNotifier.cancel()
+        }
+
+        for laggingTag in ["v1.0.7", "v1.0.6", "v1.0.5"] {
+            var iosMirrorTag = "v1.0.8"
+            let laggingNotifier = GitHubUpdateNotifier(
+                currentVersion: "1.0.6",
+                defaults: iosOfflineDefs,
+                metadataFetcher: { req, completion in
+                    let abs = (req.url?.absoluteString ?? "").replacingOccurrences(of: laggingTag, with: "v1.0.8")
+                    if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                        completion(404, nil, nil)
+                    } else if abs == GitHubUpdateNotifier.latestGiteaReleaseAPIURL.absoluteString {
+                        completion(200, iosMirrorPayload(iosMirrorTag), nil)
+                    } else {
+                        completion(serveSigned(abs) == nil ? 0 : 200, serveSigned(abs), nil)
+                    }
+                }
+            )
+            laggingNotifier.sumsPublicKeyOverride = iosTestPublicKey
+            assertEqual(runIOSCheck(laggingNotifier, manual: false).notice?.version ?? "", "1.0.8", "iOS finds the newest release first")
+            iosMirrorTag = laggingTag
+            let laggingRes = runIOSCheck(laggingNotifier, manual: true)
+            assertEqual(laggingRes.status, .available, "iOS keeps offering the newest release when a source shows \(laggingTag)")
+            assertEqual(laggingRes.notice?.version ?? "", "1.0.8", "iOS never swaps the notice for \(laggingTag)")
+            assertEqual(laggingNotifier.latestNotice?.version ?? "", "1.0.8", "iOS still holds the newest notice")
+            laggingNotifier.cancel()
+        }
+
+        guard let vectorSigBytes = Data(base64Encoded: vectorSig) else {
+            fatalError("vector")
+        }
+        var brokenSigs: [(String, Data)] = [
+            ("trailing byte", vectorSigBytes + Data([0])),
+            ("cut", vectorSigBytes.dropLast()),
+            ("zero numbers", Data([0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00])),
+            ("twice", vectorSigBytes + vectorSigBytes)
+        ]
+        for index in 0..<vectorSigBytes.count {
+            var flipped = vectorSigBytes
+            flipped[flipped.startIndex + index] ^= 0x01
+            brokenSigs.append(("flipped \(index)", flipped))
+        }
+        for (name, sig) in brokenSigs {
+            assertTrue(!GitHubUpdateNotifier.verifySumsSignature(sumsData: vectorData, signatureText: sig.base64EncodedString(), publicKeyBase64: vectorPub), "iOS refuses a \(name) signature")
+        }
+
         let iosDowngradeNotifier = GitHubUpdateNotifier(
             currentVersion: "1.0.7",
             defaults: iosOfflineDefs,

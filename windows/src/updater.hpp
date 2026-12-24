@@ -1000,6 +1000,39 @@ inline uint64_t currentEpochMs() {
     return ticks > kUnixEpochTicks ? (ticks - kUnixEpochTicks) / 10000ULL : 0ULL;
 }
 
+inline bool isRunningFolderWritable() {
+    wchar_t selfBuf[MAX_PATH] = {};
+    DWORD selfLen = GetModuleFileNameW(nullptr, selfBuf, MAX_PATH);
+    if (selfLen == 0 || selfLen >= MAX_PATH) {
+        return false;
+    }
+    std::filesystem::path selfPath(selfBuf);
+    return isRegularFileNoReparse(selfPath) && isDirectoryWritable(selfPath.parent_path());
+}
+
+struct UpdateCheckEnvironment {
+    std::function<bool(
+        const std::string&,
+        bool,
+        size_t,
+        const std::wstring&,
+        const std::wstring&,
+        const std::wstring&,
+        UpdateCancelContext*,
+        std::string*,
+        const std::wstring*,
+        std::string*,
+        bool*,
+        std::string*,
+        DWORD*,
+        std::optional<updater::UpdateSource>
+    )> fetch = winHttpFetchWithValidatedRedirects;
+    std::function<std::filesystem::path()> updatesRoot = getUpdatesRootDir;
+    std::function<bool()> folderWritable = isRunningFolderWritable;
+    std::function<std::string(const std::wstring&)> fileVersion = fileVersionOf;
+    std::string publicKey = std::string(updater::kSumsPublicKeyBase64);
+};
+
 inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
     updater::UpdateSource source,
     const std::string& currentVersion,
@@ -1007,11 +1040,12 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
     UpdateCancelContext* cancelCtx,
     bool manual,
     const std::function<void(const std::string&)>& onDownloading,
-    bool* verificationFailed = nullptr
+    bool* verificationFailed = nullptr,
+    const UpdateCheckEnvironment& env = {}
 ) {
     const bool isGithub = (source == updater::UpdateSource::Github);
     const std::wstring ua = utf8ToWide("CineJoy-Windows/" + currentVersion);
-    std::filesystem::path updatesDir = getUpdatesRootDir();
+    std::filesystem::path updatesDir = env.updatesRoot();
     std::string activeEtag;
     if (isGithub) {
         activeEtag = cancelCtx ? cancelCtx->getSessionEtag() : "";
@@ -1031,7 +1065,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         outNotMod = false;
         outEtag.clear();
         outCode = 0;
-        return winHttpFetchWithValidatedRedirects(
+        return env.fetch(
             apiUrl,
             true,
             1024 * 1024,
@@ -1084,6 +1118,19 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         return std::nullopt;
     }
     const std::string cleanVersion = tagName.substr(1);
+    const bool stagedIsNewer = !isGithub && !alreadyStagedVersion.empty() &&
+        updater::isNewerVersion("v" + alreadyStagedVersion, currentVersion) &&
+        updater::isNewerVersion("v" + alreadyStagedVersion, cleanVersion);
+    if (stagedIsNewer) {
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::Available,
+            std::nullopt,
+            "Update available.",
+            source,
+            alreadyStagedVersion,
+            currentEpochMs()
+        };
+    }
     if (!updater::isNewerVersion(tagName, currentVersion)) {
         uint64_t nowMs = currentEpochMs();
         if (isGithub && !responseEtag.empty()) {
@@ -1137,43 +1184,13 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         : fallbackReleaseUrl;
     auto changelog = updater::parseShortChangelog(meta->body);
 
-    wchar_t selfBuf[MAX_PATH] = {};
-    DWORD selfLen = GetModuleFileNameW(nullptr, selfBuf, MAX_PATH);
-    bool writable = false;
-    if (selfLen > 0 && selfLen < MAX_PATH && !updatesDir.empty() && !isReparsePoint(updatesDir)) {
-        std::filesystem::path selfPath(selfBuf);
-        writable = isRegularFileNoReparse(selfPath) && isDirectoryWritable(selfPath.parent_path());
-    }
-    if (!writable) {
-        uint64_t nowMs = currentEpochMs();
-        if (isGithub && !responseEtag.empty() && cancelCtx) {
-            cancelCtx->setSessionEtag(responseEtag);
-        }
-        return UpdateCheckOutcome{
-            updater::UpdateCheckStatus::Available,
-            StagedUpdate{
-                cleanVersion,
-                false,
-                releaseUrl,
-                L"",
-                updater::buildBannerJson(cleanVersion, changelog, false, source),
-                "",
-                source
-            },
-            "Update available.",
-            source,
-            cleanVersion,
-            nowMs
-        };
-    }
-
     const auto& assets = meta->assets;
     if (assets.binaryUrl.empty() || assets.checksumsUrl.empty()) {
         return std::nullopt;
     }
 
     std::string sumsBody;
-    if (!winHttpFetchWithValidatedRedirects(
+    if (!env.fetch(
             assets.checksumsUrl,
             false,
             1024 * 1024,
@@ -1198,7 +1215,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         return std::nullopt;
     }
     std::string sigBody;
-    if (!winHttpFetchWithValidatedRedirects(
+    if (!env.fetch(
             assets.signatureUrl,
             false,
             64 * 1024,
@@ -1215,7 +1232,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
             source)) {
         return std::nullopt;
     }
-    if (!verifySumsSignature(sumsBody, sigBody)) {
+    if (!verifySumsSignature(sumsBody, sigBody, env.publicKey)) {
         if (verificationFailed) {
             *verificationFailed = true;
         }
@@ -1228,6 +1245,30 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         return std::nullopt;
     }
     const std::string expectedSha = it->second;
+
+    const bool writable = !updatesDir.empty() && !isReparsePoint(updatesDir) && env.folderWritable();
+    if (!writable) {
+        uint64_t nowMs = currentEpochMs();
+        if (isGithub && !responseEtag.empty() && cancelCtx) {
+            cancelCtx->setSessionEtag(responseEtag);
+        }
+        return UpdateCheckOutcome{
+            updater::UpdateCheckStatus::Available,
+            StagedUpdate{
+                cleanVersion,
+                false,
+                releaseUrl,
+                L"",
+                updater::buildBannerJson(cleanVersion, changelog, false, source),
+                "",
+                source
+            },
+            "Update available.",
+            source,
+            cleanVersion,
+            nowMs
+        };
+    }
 
     std::wstring destFileName = utf8ToWide("cinejoy-v" + cleanVersion + ".exe");
     std::filesystem::path destPath = updatesDir / destFileName;
@@ -1258,7 +1299,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         }
         std::string computedSha;
         std::wstring tempW = tempPath.wstring();
-        if (!winHttpFetchWithValidatedRedirects(
+        if (!env.fetch(
                 assets.binaryUrl,
                 false,
                 200ULL * 1024ULL * 1024ULL,
@@ -1326,7 +1367,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         }
     }
 
-    if (fileVersionOf(destPath.wstring()) != cleanVersion) {
+    if (env.fileVersion(destPath.wstring()) != cleanVersion) {
         std::error_code rmEc;
         std::filesystem::remove(destPath, rmEc);
         if (cancelCtx) cancelCtx->clearSessionEtag();
@@ -1380,7 +1421,8 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
     const std::string& alreadyStagedVersion,
     UpdateCancelContext* cancelCtx,
     bool manual = false,
-    const std::function<void(const std::string&)>& onDownloading = {}
+    const std::function<void(const std::string&)>& onDownloading = {},
+    const UpdateCheckEnvironment& env = {}
 ) {
     bool primaryFailed = false;
     bool mirrorFailed = false;
@@ -1391,7 +1433,8 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
             cancelCtx,
             manual,
             onDownloading,
-            &primaryFailed)) {
+            &primaryFailed,
+            env)) {
         return *primary;
     }
     if (auto mirror = tryCheckAndStageFromSource(
@@ -1401,8 +1444,11 @@ inline UpdateCheckOutcome checkAndStageLatestDetailed(
             cancelCtx,
             manual,
             onDownloading,
-            &mirrorFailed)) {
-        return *mirror;
+            &mirrorFailed,
+            env)) {
+        if (!primaryFailed || mirror->status != updater::UpdateCheckStatus::UpToDate) {
+            return *mirror;
+        }
     }
     if (primaryFailed || mirrorFailed) {
         return UpdateCheckOutcome{

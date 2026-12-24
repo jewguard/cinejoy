@@ -293,6 +293,11 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(10L, 10L, "1.0.8", "1.0.7"))
         assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.7", "1.0.7"))
         assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.6", "1.0.7"))
+        assertTrue(GitHubUpdater.isExpectedArchiveVersion("1.0.88", "1.0.88"))
+        for (wrong in listOf("1.0.87", "1.0.89", "1.0.8", "", null, "1.0.88.1", "1.0.88-debug")) {
+            assertFalse("$wrong", GitHubUpdater.isExpectedArchiveVersion(wrong, "1.0.88"))
+        }
+        assertFalse(GitHubUpdater.isExpectedArchiveVersion(null, null))
     }
 
     @Test
@@ -750,7 +755,7 @@ class CineJoySecurityAndUpdaterTest {
                 }
                 val updater = GitHubUpdater(subCtx, "1.0.7", "cinejoy-firestick.apk")
                 updater.clockMsProvider = { 1_700_000_000_000L }
-                updater.apkSignatureVerifierOverride = { true }
+                updater.apkSignatureVerifierOverride = { _, _ -> true }
                 updater.sumsPublicKey = testPublicKey
                 var ghMetaCalls = 0
                 var giteaEtagHeader: String? = "unexpected"
@@ -818,7 +823,7 @@ class CineJoySecurityAndUpdaterTest {
                     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = createInMemoryPrefs()
                 }
                 val caseUpdater = GitHubUpdater(caseCtx, "1.0.7", "cinejoy-firestick.apk")
-                caseUpdater.apkSignatureVerifierOverride = { true }
+                caseUpdater.apkSignatureVerifierOverride = { _, _ -> true }
                 caseUpdater.sumsPublicKey = testPublicKey
                 var apkFetched = false
                 caseUpdater.httpFetchExecutor = { url, _ ->
@@ -853,7 +858,7 @@ class CineJoySecurityAndUpdaterTest {
             }
             val pinnedUpdater = GitHubUpdater(pinnedCtx, "1.0.7", "cinejoy-firestick.apk")
             assertEquals(StableSumsSignature.PUBLIC_KEY, pinnedUpdater.sumsPublicKey)
-            pinnedUpdater.apkSignatureVerifierOverride = { true }
+            pinnedUpdater.apkSignatureVerifierOverride = { _, _ -> true }
             pinnedUpdater.httpFetchExecutor = { url, _ ->
                 when (url) {
                     GitHubUpdater.LATEST_RELEASE_URL -> HttpFetchResponse(404)
@@ -894,6 +899,185 @@ class CineJoySecurityAndUpdaterTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    private class UpdaterFeed(
+        private val root: File,
+        private val prefs: SharedPreferences,
+        private val key: java.security.KeyPair,
+        private val sign: (ByteArray, java.security.PrivateKey) -> ByteArray
+    ) {
+        var github: ByteArray? = null
+        var gitea: ByteArray? = null
+        val fetchedFiles = mutableListOf<String>()
+        private val apk = "mock-signed-apk-payload".toByteArray()
+        private val sums = (
+            MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) } +
+                "  cinejoy-firestick.apk\n"
+            ).toByteArray()
+
+        fun release(tag: String, onGithub: Boolean = false, signed: Boolean = true): ByteArray {
+            val host = if (onGithub) "https://github.com/jewguard/cinejoy" else "https://git.jewguard.dev/admin/cinejoy"
+            val names = listOf("cinejoy-firestick.apk", "SHA256SUMS.txt") + if (signed) listOf("SHA256SUMS.txt.sig") else emptyList()
+            val assets = names.joinToString(",") {
+                """{"name":"$it","browser_download_url":"$host/releases/download/$tag/$it"}"""
+            }
+            return """{"tag_name":"$tag","draft":false,"prerelease":false,"body":"Fixed\n- Faster loading","assets":[$assets]}""".toByteArray()
+        }
+
+        fun updater(current: String, insideVersion: () -> String): GitHubUpdater {
+            val context = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = root
+                override fun getPackageName(): String = "pk.cinejoy.tv"
+                override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+            }
+            return GitHubUpdater(context, current, "cinejoy-firestick.apk").apply {
+                apkSignatureVerifierOverride = { _, expected ->
+                    GitHubUpdater.isExpectedArchiveVersion(insideVersion(), expected)
+                }
+                sumsPublicKey = Base64.getEncoder().encodeToString(key.public.encoded)
+                httpFetchExecutor = { url, _ ->
+                    when {
+                        url == GitHubUpdater.LATEST_RELEASE_URL ->
+                            github?.let { HttpFetchResponse(200, emptyMap(), it) } ?: HttpFetchResponse(404)
+                        url == GitHubUpdater.LATEST_GITEA_RELEASE_URL ->
+                            gitea?.let { HttpFetchResponse(200, emptyMap(), it) } ?: HttpFetchResponse(404)
+                        url.endsWith("/SHA256SUMS.txt") -> HttpFetchResponse(200, emptyMap(), sums)
+                        url.endsWith("/SHA256SUMS.txt.sig") -> HttpFetchResponse(200, emptyMap(), sign(sums, key.private))
+                        url.endsWith("/cinejoy-firestick.apk") -> {
+                            fetchedFiles.add(url)
+                            HttpFetchResponse(200, emptyMap(), apk)
+                        }
+                        else -> null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun withUpdaterFeed(block: (UpdaterFeed) -> Unit) {
+        val root = Files.createTempDirectory("cinejoy-upd-feed-test").toFile()
+        try {
+            block(UpdaterFeed(root, createInMemoryPrefs(), testKeyPair(), ::signSums))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun updaterRefusesAnOldSignedBuildUnderANewVersion() = withUpdaterFeed { feed ->
+        feed.gitea = feed.release("v1.0.9")
+        val updater = feed.updater("1.0.7") { "1.0.8" }
+        val result = updater.checkForUpdateBlocking(manual = true)
+        assertEquals(1, feed.fetchedFiles.size)
+        assertEquals(UpdateCheckStatus.ERROR, result.status)
+        assertEquals("Update verification failed.", result.message)
+        assertNull(result.staged)
+        updater.shutdown()
+    }
+
+    @Test
+    fun updaterKeepsANewerStagedUpdateWhenASourceLags() {
+        for (lagging in listOf("v1.0.7", "v1.0.6", "v1.0.5")) {
+            for (restarted in listOf(false, true)) {
+                for (manual in listOf(false, true)) {
+                    withUpdaterFeed { feed ->
+                        val name = "$lagging restarted=$restarted manual=$manual"
+                        feed.gitea = feed.release("v1.0.8")
+                        val first = feed.updater("1.0.6") { "1.0.8" }
+                        val staged = first.checkForUpdateBlocking(manual = false).staged
+                        assertNotNull(name, staged)
+                        feed.gitea = feed.release(lagging)
+                        val second = if (restarted) feed.updater("1.0.6") { "1.0.8" } else first
+                        val result = second.checkForUpdateBlocking(manual = manual)
+                        assertEquals(name, UpdateCheckStatus.AVAILABLE, result.status)
+                        assertEquals(name, "1.0.8", result.staged?.version)
+                        assertEquals(name, "1.0.8", result.latestVersion)
+                        assertTrue(name, File(staged!!.apkPath).isFile)
+                        assertEquals(name, 1, feed.fetchedFiles.size)
+                        first.shutdown()
+                        second.shutdown()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun updaterDropsADamagedStagedUpdateWhenASourceLags() = withUpdaterFeed { feed ->
+        feed.gitea = feed.release("v1.0.8")
+        val updater = feed.updater("1.0.6") { "1.0.8" }
+        val staged = updater.checkForUpdateBlocking(manual = false).staged!!
+        File(staged.apkPath).writeText("changed")
+        feed.gitea = feed.release("v1.0.6")
+        val result = updater.checkForUpdateBlocking(manual = true)
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, result.status)
+        assertNull(result.staged)
+        assertFalse(File(staged.apkPath).exists())
+        updater.shutdown()
+    }
+
+    @Test
+    fun updaterDropsAStagedUpdateThatGithubWithdrew() = withUpdaterFeed { feed ->
+        feed.github = feed.release("v1.0.8", onGithub = true)
+        val updater = feed.updater("1.0.6") { "1.0.8" }
+        val staged = updater.checkForUpdateBlocking(manual = false).staged!!
+        feed.github = feed.release("v1.0.6", onGithub = true)
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, updater.checkForUpdateBlocking(manual = false).status)
+        assertFalse(File(staged.apkPath).exists())
+        feed.github = null
+        feed.gitea = feed.release("v1.0.6")
+        val restarted = feed.updater("1.0.6") { "1.0.8" }
+        for (later in listOf(updater, restarted)) {
+            val result = later.checkForUpdateBlocking(manual = true)
+            assertEquals(UpdateCheckStatus.UP_TO_DATE, result.status)
+            assertNull(result.staged)
+        }
+        updater.shutdown()
+        restarted.shutdown()
+    }
+
+    @Test
+    fun updaterNeverSaysUpToDateAfterAnUnsignedGithubRelease() = withUpdaterFeed { feed ->
+        feed.github = feed.release("v1.0.8", onGithub = true, signed = false)
+        feed.gitea = feed.release("v1.0.7")
+        val updater = feed.updater("1.0.7") { "1.0.8" }
+        val hidden = updater.checkForUpdateBlocking(manual = true)
+        assertEquals(UpdateCheckStatus.ERROR, hidden.status)
+        assertEquals("Update verification failed.", hidden.message)
+        assertEquals(UpdateSource.GITHUB, hidden.source)
+        feed.gitea = feed.release("v1.0.8")
+        val recovered = updater.checkForUpdateBlocking(manual = true)
+        assertEquals(UpdateCheckStatus.AVAILABLE, recovered.status)
+        assertEquals(UpdateSource.GITEA, recovered.source)
+        updater.shutdown()
+    }
+
+    @Test
+    fun networkLibraryBlocksWithdrawnCertificates() {
+        assertEquals("4.12.1", okhttp3.OkHttp.VERSION)
+        assertNotNull(Class.forName("okhttp3.internal.tls.CertificateBlocklist"))
+    }
+
+    @Test
+    fun stableSumsSignatureRefusesDamagedSignatures() {
+        val keys = testKeyPair()
+        val pub = Base64.getEncoder().encodeToString(keys.public.encoded)
+        val sums = "a".repeat(64) + "  cinejoy-firestick.apk\n"
+        val good = Base64.getDecoder().decode(String(signSums(sums.toByteArray(), keys.private)).trim())
+        val encode = { bytes: ByteArray -> Base64.getEncoder().encodeToString(bytes) }
+        assertTrue(StableSumsSignature.verify(sums, encode(good), pub))
+        for (i in good.indices) {
+            val flipped = good.copyOf()
+            flipped[i] = (flipped[i].toInt() xor 1).toByte()
+            assertFalse("byte $i", StableSumsSignature.verify(sums, encode(flipped), pub))
+        }
+        assertFalse(StableSumsSignature.verify(sums, encode(good + byteArrayOf(0)), pub))
+        assertFalse(StableSumsSignature.verify(sums, encode(good.copyOf(good.size - 1)), pub))
+        assertFalse(StableSumsSignature.verify(sums, encode(good + good), pub))
+        assertFalse(StableSumsSignature.verify(sums, "MAYCAQACAQA=", pub))
+        assertFalse(StableSumsSignature.verify(sums + "\n", encode(good), pub))
     }
 
     private fun testKeyPair() = KeyPairGenerator.getInstance("EC").apply {
