@@ -1056,8 +1056,7 @@ object PlatformWebEngine {
             });
             state.boundTrackMo.observe(vid, { childList: true, subtree: false });
             state.boundParentMo = new MutationObserver(function() {
-                if (!document.body || !document.body.contains(vid)) {
-                    detachBoundVideo();
+                if (!document.contains(vid)) {
                     reportVideoPlaying(false);
                     resetHudAutoHide();
                     syncWatchPageState();

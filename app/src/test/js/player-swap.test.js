@@ -46,7 +46,7 @@ function world(rel) {
     const say = (name) => () => { calls.push(name); };
     const ctx = {
         vid,
-        document: { body },
+        document: { body, contains: html.contains },
         location: { pathname: "/watch/tv/1/2" },
         state: {},
         boundParentMo: null,
@@ -56,10 +56,12 @@ function world(rel) {
         },
         isWatchRoute: () => true,
         detachVideoObserver: say("detach"),
-        detachBoundVideo: say("detach"),
         reportVideoPlaying: (playing) => calls.push("playing " + playing),
         resetHudAutoHide: say("controls"),
-        syncWatchPageState: say("refresh"),
+        syncWatchPageState() {
+            if (!html.contains(vid)) calls.push("detach");
+            calls.push("refresh");
+        },
         scheduleImmediateRefresh: say("refresh"),
         syncBodyObserver: say("observer")
     };
@@ -99,8 +101,9 @@ for (const rel of COPIES) {
 test("Fire TV shows the controls again and stops counting the old player as playing", () => {
     const w = world(FIRE_TV);
     w.remove(w.root);
-    assert.deepEqual(w.calls, ["detach", "playing false", "controls", "refresh", "observer"]);
+    assert.deepEqual(w.calls, ["playing false", "controls", "detach", "refresh", "observer"]);
     const src = fs.readFileSync(path.join(repoRoot, FIRE_TV), "utf8");
     const detach = src.slice(src.indexOf("function detachBoundVideo() {"), src.indexOf("function bindVideoPlaybackEvents(vid) {"));
     assert.ok(detach.includes("state.boundParentMo.disconnect();"));
+    assert.match(src, /function syncWatchPageState\(\) \{\s*if \(state\.boundVideoRef && \(!document\.body \|\| !document\.body\.contains\(state\.boundVideoRef\)\)\) \{\s*detachBoundVideo\(\);/);
 });
