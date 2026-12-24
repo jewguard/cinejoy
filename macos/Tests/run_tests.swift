@@ -665,6 +665,153 @@ enum MacTestRunner {
             caseUpdater.shutdown()
         }
 
+        let readOnlyTarget = URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/CineJoy.app")
+        let readOnlyCases = signedCases.filter { $0.0 != "bad-sha" } + [("signed", validGiteaPayload, validSumsData, validSigData, testPublicKey)]
+        for (name, payload, sums, sig, key) in readOnlyCases {
+            var archiveFetched = false
+            let readOnlyUpdater = GitHubUpdater(
+                currentVersion: "1.0.7",
+                updatesRootOverride: updatesRoot.appendingPathComponent("case-readonly-\(name)", isDirectory: true),
+                targetBundleOverride: readOnlyTarget,
+                mockTransport: { req in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 404)
+                    }
+                    if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 200, data: payload)
+                    }
+                    if abs == mirrorSumsURL {
+                        return MacFetchResult(statusCode: 200, data: sums)
+                    }
+                    if abs == mirrorSigURL {
+                        return MacFetchResult(statusCode: 200, data: sig)
+                    }
+                    if abs == mirrorAssetURL {
+                        archiveFetched = true
+                        return MacFetchResult(statusCode: 200, data: archiveData)
+                    }
+                    return nil
+                }
+            )
+            readOnlyUpdater.sumsPublicKeyOverride = key
+            let readOnlyRes = runMacCheck(readOnlyUpdater)
+            assertTrue(!archiveFetched, "macOS read-only folder \(name) downloads nothing")
+            if name == "signed" {
+                assertEqual(readOnlyRes.status, .available, "macOS read-only folder offers a signed release")
+                assertTrue(readOnlyRes.staged?.canApplyInPlace == false, "macOS read-only folder offers a download, not a restart")
+            } else {
+                assertEqual(readOnlyRes.status, .error, "macOS read-only folder never offers a \(name) release")
+                assertEqual(readOnlyRes.message ?? "", "Update verification failed.", "macOS read-only folder says \(name) failed verification")
+                assertTrue(readOnlyRes.staged == nil && readOnlyUpdater.stagedUpdate == nil, "macOS read-only folder keeps nothing from a \(name) release")
+            }
+            readOnlyUpdater.shutdown()
+        }
+
+        for (laggingTag, manual) in [("v1.0.7", false), ("v1.0.7", true), ("v1.0.6", false), ("v1.0.6", true), ("v1.0.5", true)] {
+            var currentPayload = validGiteaPayload
+            var laggingAssetFetched = false
+            let laggingUpdater = GitHubUpdater(
+                currentVersion: "1.0.6",
+                updatesRootOverride: updatesRoot.appendingPathComponent("case-lagging-\(laggingTag)-\(manual)", isDirectory: true),
+                targetBundleOverride: targetApp,
+                mockTransport: { req in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 404)
+                    }
+                    if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 200, data: currentPayload)
+                    }
+                    if abs.contains(laggingTag) && abs.hasSuffix(".zip") {
+                        laggingAssetFetched = true
+                    }
+                    let same = abs.replacingOccurrences(of: laggingTag, with: "v1.0.8")
+                    if same == mirrorSumsURL {
+                        return MacFetchResult(statusCode: 200, data: validSumsData)
+                    }
+                    if same == mirrorSigURL {
+                        return MacFetchResult(statusCode: 200, data: validSigData)
+                    }
+                    if same == mirrorAssetURL {
+                        return MacFetchResult(statusCode: 200, data: archiveData)
+                    }
+                    return nil
+                }
+            )
+            laggingUpdater.sumsPublicKeyOverride = testPublicKey
+            assertEqual(runMacCheck(laggingUpdater, manual: false).status, .available, "macOS stages the newest release first")
+            let stagedPath = laggingUpdater.stagedUpdate?.stagedAppURL?.path ?? ""
+            currentPayload = String(data: validGiteaPayload, encoding: .utf8)!.replacingOccurrences(of: "v1.0.8", with: laggingTag).data(using: .utf8)!
+            let laggingRes = runMacCheck(laggingUpdater, manual: manual)
+            assertEqual(laggingRes.status, .available, "macOS keeps offering the staged update when the source shows \(laggingTag)")
+            assertEqual(laggingRes.staged?.version ?? "", "1.0.8", "macOS never swaps a staged update for \(laggingTag)")
+            assertEqual(laggingUpdater.stagedUpdate?.version ?? "", "1.0.8", "macOS still holds the newest update")
+            assertTrue(!laggingAssetFetched, "macOS does not download \(laggingTag) over a newer staged update")
+            assertTrue(!stagedPath.isEmpty && FileManager.default.fileExists(atPath: stagedPath), "macOS keeps the staged files")
+            laggingUpdater.shutdown()
+        }
+
+        let unsignedGithubPayload = String(data: unsignedGiteaPayload, encoding: .utf8)!
+            .replacingOccurrences(of: "https://git.jewguard.dev/admin/cinejoy/", with: "https://github.com/jewguard/cinejoy/")
+            .data(using: .utf8)!
+        let currentGiteaPayload = String(data: validGiteaPayload, encoding: .utf8)!.replacingOccurrences(of: "v1.0.8", with: "v1.0.7").data(using: .utf8)!
+        for (mirrorPayload, expected) in [(currentGiteaPayload, MacUpdateCheckStatus.error), (validGiteaPayload, MacUpdateCheckStatus.available)] {
+            let hiddenUpdater = GitHubUpdater(
+                currentVersion: "1.0.7",
+                updatesRootOverride: updatesRoot.appendingPathComponent("case-hidden-\(expected)", isDirectory: true),
+                targetBundleOverride: targetApp,
+                mockTransport: { req in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 200, data: unsignedGithubPayload)
+                    }
+                    if abs == GitHubUpdater.latestGiteaReleaseAPIURL.absoluteString {
+                        return MacFetchResult(statusCode: 200, data: mirrorPayload)
+                    }
+                    if abs == mirrorSumsURL {
+                        return MacFetchResult(statusCode: 200, data: validSumsData)
+                    }
+                    if abs == mirrorSigURL {
+                        return MacFetchResult(statusCode: 200, data: validSigData)
+                    }
+                    if abs == mirrorAssetURL {
+                        return MacFetchResult(statusCode: 200, data: archiveData)
+                    }
+                    return nil
+                }
+            )
+            hiddenUpdater.sumsPublicKeyOverride = testPublicKey
+            let hiddenRes = runMacCheck(hiddenUpdater)
+            assertEqual(hiddenRes.status, expected, "macOS never says up to date after an unsigned GitHub release")
+            if expected == .error {
+                assertEqual(hiddenRes.message ?? "", "Update verification failed.", "macOS says the GitHub release failed verification")
+                assertEqual(hiddenRes.source, .github, "macOS names the source that failed")
+            }
+            hiddenUpdater.shutdown()
+        }
+
+        guard let vectorSigBytes = Data(base64Encoded: vectorSig), let vectorPubBytes = Data(base64Encoded: vectorPub) else {
+            fatalError("vector")
+        }
+        var brokenSigs: [(String, Data)] = [
+            ("trailing byte", vectorSigBytes + Data([0])),
+            ("cut", vectorSigBytes.dropLast()),
+            ("raw form", (try! P256.Signing.ECDSASignature(derRepresentation: vectorSigBytes)).rawRepresentation),
+            ("zero numbers", Data([0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00])),
+            ("twice", vectorSigBytes + vectorSigBytes)
+        ]
+        for index in 0..<vectorSigBytes.count {
+            var flipped = vectorSigBytes
+            flipped[flipped.startIndex + index] ^= 0x01
+            brokenSigs.append(("flipped \(index)", flipped))
+        }
+        for (name, sig) in brokenSigs {
+            assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: sig.base64EncodedString(), publicKeyBase64: vectorPub), "macOS refuses a \(name) signature")
+        }
+        assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorData + Data([0x0A]), signatureText: vectorSig, publicKeyBase64: vectorPub), "macOS refuses sums with an extra line end")
+        assertTrue(!GitHubUpdater.verifySumsSignature(sumsData: vectorData, signatureText: vectorSig, publicKeyBase64: vectorPubBytes.dropLast().base64EncodedString()), "macOS refuses a cut key")
+
         let downgradePayload = """
         {"tag_name":"v1.0.2","draft":false,"prerelease":false,"body":"","assets":[]}
         """.data(using: .utf8)!

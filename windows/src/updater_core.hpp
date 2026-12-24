@@ -1423,8 +1423,11 @@ inline ReleaseResolutionOutcome resolveReleaseWithMirrorFallback(
     if (auto ghRes = trySource(UpdateSource::Github)) {
         return *ghRes;
     }
+    const bool primaryFailed = verificationFailed;
     if (auto giteaRes = trySource(UpdateSource::Gitea)) {
-        return *giteaRes;
+        if (!primaryFailed || giteaRes->status != UpdateCheckStatus::UpToDate) {
+            return *giteaRes;
+        }
     }
     if (verificationFailed) {
         ReleaseResolutionOutcome failedOut;

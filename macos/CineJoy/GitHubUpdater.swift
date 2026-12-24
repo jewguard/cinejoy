@@ -1341,6 +1341,24 @@ final class GitHubUpdater {
         return key.isValidSignature(signature, for: sumsData)
     }
 
+    private static func isStagedUpdateIntact(_ staged: MacStagedUpdate, updatesRoot: URL?) -> Bool {
+        if !staged.canApplyInPlace {
+            return true
+        }
+        guard let root = updatesRoot,
+              let stagedApp = staged.stagedAppURL,
+              let stagedBinary = staged.stagedBinaryURL,
+              let expectedSha = staged.stagedBinarySha256,
+              !isSymbolicLink(at: stagedApp),
+              !isSymbolicLink(at: stagedBinary),
+              isPathStrictlyInside(stagedApp, rootURL: root),
+              validateBundleInfoPlist(stagedApp),
+              let liveSha = sha256Hex(fileURL: stagedBinary) else {
+            return false
+        }
+        return constantTimeEquals(liveSha, expectedSha)
+    }
+
     private func fetchFromSource(
         _ source: MacUpdateSource,
         alreadyStaged: MacStagedUpdate?,
@@ -1429,6 +1447,33 @@ final class GitHubUpdater {
             return .fallbackToMirror
         }
         let cleanVersion = String(tagName.dropFirst())
+        if let existing = alreadyStaged,
+           Self.isNewerVersion(tag: "v" + existing.version, currentVersion: currentVersion),
+           Self.isNewerVersion(tag: "v" + existing.version, currentVersion: cleanVersion),
+           Self.isStagedUpdateIntact(existing, updatesRoot: updatesRoot) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            if isGithub {
+                setSessionEtag(metaResult.etag)
+            }
+            checkLock.lock()
+            _lastSource = source
+            _lastLatestVersion = existing.version
+            _lastCheckedAtMs = nowMs
+            checkLock.unlock()
+            return .terminal(
+                result: MacUpdateCheckResult(
+                    status: .available,
+                    currentVersion: currentVersion,
+                    staged: existing,
+                    message: nil,
+                    source: source,
+                    latestVersion: existing.version,
+                    lastCheckedAtMs: nowMs
+                ),
+                wasNotModified: false,
+                clearStagedOnFailure: false
+            )
+        }
         if !Self.isNewerVersion(tag: tagName, currentVersion: currentVersion) {
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
             if isGithub {
@@ -1490,16 +1535,7 @@ final class GitHubUpdater {
                     clearStagedOnFailure: false
                 )
             }
-            if let root = updatesRoot,
-               let stagedApp = existing.stagedAppURL,
-               let stagedBinary = existing.stagedBinaryURL,
-               let expectedSha = existing.stagedBinarySha256,
-               !Self.isSymbolicLink(at: stagedApp),
-               !Self.isSymbolicLink(at: stagedBinary),
-               Self.isPathStrictlyInside(stagedApp, rootURL: root),
-               Self.validateBundleInfoPlist(stagedApp),
-               let liveSha = Self.sha256Hex(fileURL: stagedBinary),
-               Self.constantTimeEquals(liveSha, expectedSha) {
+            if Self.isStagedUpdateIntact(existing, updatesRoot: updatesRoot) {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
                 if isGithub {
                     setSessionEtag(metaResult.etag)
@@ -1570,43 +1606,6 @@ final class GitHubUpdater {
         let releaseURL = (parsedPage.flatMap { Self.isAllowedReleasePageURL($0) ? $0 : nil }) ?? fallbackPage
         let changelog = Self.parseShortChangelog((json["body"] as? String) ?? "")
 
-        let currentBundle = (targetBundleOverride ?? Bundle.main.bundleURL).standardizedFileURL
-        if !Self.isTargetBundleWritable(currentBundle) {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-            if isGithub {
-                setSessionEtag(metaResult.etag)
-            }
-            checkLock.lock()
-            _lastSource = source
-            _lastLatestVersion = cleanVersion
-            _lastCheckedAtMs = nowMs
-            checkLock.unlock()
-            let dlStaged = MacStagedUpdate(
-                version: cleanVersion,
-                canApplyInPlace: false,
-                releaseURL: releaseURL,
-                stagedAppURL: nil,
-                stagedBinaryURL: nil,
-                sha256: nil,
-                stagedBinarySha256: nil,
-                changelog: changelog,
-                source: source
-            )
-            return .terminal(
-                result: MacUpdateCheckResult(
-                    status: .available,
-                    currentVersion: currentVersion,
-                    staged: dlStaged,
-                    message: nil,
-                    source: source,
-                    latestVersion: cleanVersion,
-                    lastCheckedAtMs: nowMs
-                ),
-                wasNotModified: false,
-                clearStagedOnFailure: false
-            )
-        }
-
         var zipURL: URL?
         var sumsURL: URL?
         var sigURL: URL?
@@ -1665,6 +1664,43 @@ final class GitHubUpdater {
         }
         guard let expectedSha = Self.parseSha256Sums(sumsText)[Self.assetName] else {
             return .fallbackToMirror
+        }
+
+        let currentBundle = (targetBundleOverride ?? Bundle.main.bundleURL).standardizedFileURL
+        if !Self.isTargetBundleWritable(currentBundle) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            if isGithub {
+                setSessionEtag(metaResult.etag)
+            }
+            checkLock.lock()
+            _lastSource = source
+            _lastLatestVersion = cleanVersion
+            _lastCheckedAtMs = nowMs
+            checkLock.unlock()
+            let dlStaged = MacStagedUpdate(
+                version: cleanVersion,
+                canApplyInPlace: false,
+                releaseURL: releaseURL,
+                stagedAppURL: nil,
+                stagedBinaryURL: nil,
+                sha256: nil,
+                stagedBinarySha256: nil,
+                changelog: changelog,
+                source: source
+            )
+            return .terminal(
+                result: MacUpdateCheckResult(
+                    status: .available,
+                    currentVersion: currentVersion,
+                    staged: dlStaged,
+                    message: nil,
+                    source: source,
+                    latestVersion: cleanVersion,
+                    lastCheckedAtMs: nowMs
+                ),
+                wasNotModified: false,
+                clearStagedOnFailure: false
+            )
         }
 
         guard let resolvedUpdatesRoot = updatesRoot else {
@@ -1940,14 +1976,19 @@ final class GitHubUpdater {
             return (res, notMod, clr)
         }
         let mirror = fetchFromSource(.gitea, alreadyStaged: alreadyStaged, manual: manual)
-        if case let .terminal(res, notMod, clr) = mirror {
+        var primaryFailedVerification = false
+        if case .verificationFailed = primary {
+            primaryFailedVerification = true
+        }
+        if case let .terminal(res, notMod, clr) = mirror,
+           !(primaryFailedVerification && res.status == .upToDate) {
             return (res, notMod, clr)
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         var failedSource: MacUpdateSource?
         if case .verificationFailed = mirror {
             failedSource = .gitea
-        } else if case .verificationFailed = primary {
+        } else if primaryFailedVerification {
             failedSource = .github
         }
         if let source = failedSource {

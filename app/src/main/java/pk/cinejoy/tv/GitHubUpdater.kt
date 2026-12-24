@@ -247,6 +247,11 @@ class GitHubUpdater(
             return true
         }
 
+        fun isExpectedArchiveVersion(archiveVersionName: String?, expectedVersion: String?): Boolean {
+            val archVer = parseVersionString(archiveVersionName) ?: return false
+            return archVer == parseVersionString(expectedVersion)
+        }
+
         fun verifySignerDigests(
             installedDigests: List<String>,
             archiveDigests: List<String>,
@@ -558,7 +563,7 @@ class GitHubUpdater(
 
     internal var httpFetchExecutor: ((String, Map<String, String>) -> HttpFetchResponse?)? = null
     internal var sumsPublicKey: String = StableSumsSignature.PUBLIC_KEY
-    internal var apkSignatureVerifierOverride: ((File) -> Boolean)? = null
+    internal var apkSignatureVerifierOverride: ((File, String) -> Boolean)? = null
     internal var clockMsProvider: (() -> Long)? = null
 
     private fun currentEpochMs(): Long {
@@ -692,7 +697,7 @@ class GitHubUpdater(
                         return@execute
                     }
                     val apkFile = File(path)
-                    if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, expectedSha)) {
+                    if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, expectedSha, version)) {
                         clearStagedState()
                         return@execute
                     }
@@ -866,7 +871,7 @@ class GitHubUpdater(
             applyExecutor.execute {
                 try {
                     val apkFile = File(staged.apkPath)
-                    if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, staged.sha256)) {
+                    if (!isContainedRegularFile(apkFile, updatesDirectory()) || !verifyStagedApk(apkFile, staged.sha256, staged.version)) {
                         clearStagedState()
                         return@execute
                     }
@@ -973,6 +978,29 @@ class GitHubUpdater(
         }
     }
 
+    private fun newerStagedUpdate(candidateVersion: String, source: UpdateSource): StagedUpdateInfo? {
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val staged = latestStaged ?: StagedUpdateInfo(
+            version = prefs.getString(KEY_STAGED_VERSION, null) ?: return null,
+            apkPath = prefs.getString(KEY_STAGED_PATH, null) ?: return null,
+            sha256 = prefs.getString(KEY_STAGED_SHA, null) ?: return null,
+            changelog = ChangelogSummary(emptyList(), emptyList(), emptyList()),
+            source = source
+        )
+        if (!isNewerVersion("v${staged.version}", currentVersion) ||
+            !isNewerVersion("v${staged.version}", candidateVersion)
+        ) {
+            return null
+        }
+        val apkFile = File(staged.apkPath)
+        if (!isContainedRegularFile(apkFile, updatesDirectory()) ||
+            !verifyStagedApk(apkFile, staged.sha256, staged.version)
+        ) {
+            return null
+        }
+        return staged
+    }
+
     private data class SourceAttemptOutcome(
         val terminalResult: UpdateCheckResult? = null,
         val shouldFallbackToMirror: Boolean = false,
@@ -1072,6 +1100,27 @@ class GitHubUpdater(
             return SourceAttemptOutcome(shouldFallbackToMirror = true)
         }
         val cleanTagVer = tagName.drop(1)
+        val newerStaged = newerStagedUpdate(cleanTagVer, source)
+        if (newerStaged != null) {
+            val nowMs = currentEpochMs()
+            lastSource = source
+            lastLatestVersion = newerStaged.version
+            lastCheckedAtMs = nowMs
+            if (isGithub && !responseEtag.isNullOrBlank()) {
+                sessionEtag = responseEtag
+            }
+            return SourceAttemptOutcome(
+                terminalResult = UpdateCheckResult(
+                    status = UpdateCheckStatus.AVAILABLE,
+                    staged = newerStaged,
+                    message = "Update available.",
+                    source = source,
+                    currentVersion = currentVersion,
+                    latestVersion = newerStaged.version,
+                    lastCheckedAtMs = nowMs
+                )
+            )
+        }
         if (!isNewerVersion(tagName, currentVersion)) {
             val nowMs = currentEpochMs()
             lastSource = source
@@ -1165,7 +1214,7 @@ class GitHubUpdater(
         val destFile = File(updatesDir, "cinejoy-$cleanTagVer.apk")
         val tempFile = File(updatesDir, "cinejoy-$cleanTagVer.tmp")
 
-        if (!isContainedRegularFile(destFile, updatesDir) || !verifyStagedApk(destFile, expectedSha)) {
+        if (!isContainedRegularFile(destFile, updatesDir) || !verifyStagedApk(destFile, expectedSha, cleanTagVer)) {
             notifyManualDownloading(cleanTagVer)
             if (tempFile.exists()) {
                 tempFile.delete()
@@ -1174,7 +1223,7 @@ class GitHubUpdater(
                 tempFile.delete()
                 return SourceAttemptOutcome(shouldFallbackToMirror = true)
             }
-            if (!constantTimeEquals(computedSha, expectedSha) || !verifyApkSigningMatchesInstalledChecked(tempFile)) {
+            if (!constantTimeEquals(computedSha, expectedSha) || !verifyApkSigningMatchesInstalledChecked(tempFile, cleanTagVer)) {
                 tempFile.delete()
                 val nowMs = currentEpochMs()
                 lastSource = source
@@ -1273,7 +1322,9 @@ class GitHubUpdater(
             return primary.terminalResult
         }
         val mirror = tryFetchFromSource(UpdateSource.GITEA, manual)
-        if (mirror.terminalResult != null) {
+        if (mirror.terminalResult != null &&
+            !(primary.verificationFailed && mirror.terminalResult.status == UpdateCheckStatus.UP_TO_DATE)
+        ) {
             return mirror.terminalResult
         }
         val nowMs = currentEpochMs()
@@ -1302,12 +1353,12 @@ class GitHubUpdater(
         )
     }
 
-    private fun verifyApkSigningMatchesInstalledChecked(apkFile: File): Boolean {
+    private fun verifyApkSigningMatchesInstalledChecked(apkFile: File, expectedVersion: String): Boolean {
         val sigOverride = apkSignatureVerifierOverride
         if (sigOverride != null) {
-            return sigOverride(apkFile)
+            return sigOverride(apkFile, expectedVersion)
         }
-        return verifyApkSigningMatchesInstalled(apkFile)
+        return verifyApkSigningMatchesInstalled(apkFile, expectedVersion)
     }
 
     private fun writeBytesAndHash(bytes: ByteArray, outputFile: File): String? {
@@ -1472,12 +1523,12 @@ class GitHubUpdater(
         }
     }
 
-    private fun verifyStagedApk(apkFile: File, expectedSha: String): Boolean {
+    private fun verifyStagedApk(apkFile: File, expectedSha: String, expectedVersion: String): Boolean {
         val actualSha = computeFileSha256(apkFile) ?: return false
         if (!constantTimeEquals(actualSha, expectedSha)) {
             return false
         }
-        return verifyApkSigningMatchesInstalledChecked(apkFile)
+        return verifyApkSigningMatchesInstalledChecked(apkFile, expectedVersion)
     }
 
     private fun computeFileSha256(file: File): String? {
@@ -1498,7 +1549,7 @@ class GitHubUpdater(
     }
 
     @Suppress("DEPRECATION")
-    private fun verifyApkSigningMatchesInstalled(apkFile: File): Boolean {
+    private fun verifyApkSigningMatchesInstalled(apkFile: File, expectedVersion: String): Boolean {
         return try {
             val pm = appContext.packageManager
             val installedSigs: Array<Signature>
@@ -1541,6 +1592,9 @@ class GitHubUpdater(
                 archiveVersionCode = archiveInfo.versionCode.toLong()
                 installedVersionName = installedInfo.versionName
                 archiveVersionName = archiveInfo.versionName
+            }
+            if (!isExpectedArchiveVersion(archiveVersionName, expectedVersion)) {
+                return false
             }
             if (!isStrictlyNewerArchiveVersion(
                     archiveVersionCode = archiveVersionCode,
