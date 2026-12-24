@@ -336,7 +336,7 @@ enum IOSTestRunner {
         assertTrue(iosDocEnd.contains("Show fixes") && iosDocEnd.contains("Hide fixes"), "iOS Part A collapsible fixes controls present")
         assertTrue(iosDocEnd.contains("syncApplyingButtonsLive"), "iOS L11 live DOM apply button sync present")
         assertTrue(iosDocEnd.contains("clickedTab.classList.add(\"is-active\")"), "iOS L13 active settings tab restore present")
-        assertTrue(iosDocEnd.contains("60000"), "iOS 60s manual check watchdog present")
+        assertTrue(iosDocEnd.contains("}, 60000);"), "iOS 60s manual check watchdog present")
         assertTrue(iosDocEnd.contains("z-index:25"), "iOS watch compact pill z-index present")
         assertTrue(iosDocEnd.contains("var(--theme-global-accentA"), "iOS accent theme hook present")
         assertTrue(iosDocEnd.contains("retryAfterSeconds"), "iOS retryAfterSeconds UI handling present")

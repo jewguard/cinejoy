@@ -633,7 +633,7 @@ class CineJoySecurityAndUpdaterTest {
         assertTrue(script.contains("Show fixes") && script.contains("Hide fixes"))
         assertTrue(script.contains("syncApplyingButtonsLive"))
         assertTrue(script.contains("clickedTab.classList.add(\"is-active\")"))
-        assertTrue(script.contains("60000"))
+        assertTrue(script.contains("}, 60000);"))
         assertTrue(script.contains("z-index:25"))
         assertTrue(script.contains("var(--theme-global-accentA"))
         assertTrue(script.contains("retryAfterSeconds"))

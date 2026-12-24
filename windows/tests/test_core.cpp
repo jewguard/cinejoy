@@ -383,7 +383,7 @@ int main() {
     expect(scriptView.find(L"Show fixes") != std::wstring::npos && scriptView.find(L"Hide fixes") != std::wstring::npos, "Part A collapsible fixes controls present");
     expect(scriptView.find(L"syncApplyingButtonsLive") != std::wstring::npos, "L11 live DOM apply button sync present");
     expect(scriptView.find(L"clickedTab.classList.add(\"is-active\")") != std::wstring::npos, "L13 active settings tab restore present");
-    expect(scriptView.find(L"20000") != std::wstring::npos, "20s manual check watchdog present");
+    expect(scriptView.find(L"}, 60000);") != std::wstring::npos, "60s manual check watchdog present");
     expect(scriptView.find(L"z-index:25") != std::wstring::npos, "watch compact pill z-index present");
     expect(scriptView.find(L"var(--theme-global-accentA") != std::wstring::npos, "accent theme hook present");
     expect(scriptView.find(L"retryAfterSeconds") != std::wstring::npos, "retryAfterSeconds UI handling present");
