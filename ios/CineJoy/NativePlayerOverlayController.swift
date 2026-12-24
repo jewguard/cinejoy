@@ -240,11 +240,7 @@ final class NativePlayerOverlayController: NSObject, AVPlayerViewControllerDeleg
         let loader = ResilientMediaLoader(customHeaders: headers)
         mediaLoader = loader
 
-        let resilientAssetURL = ResilientMediaLoader.resilientURL(from: originalURL)
-        let asset = AVURLAsset(url: resilientAssetURL)
-        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "pk.cinejoy.ios.avloader"))
-
-        let playerItem = AVPlayerItem(asset: asset)
+        let playerItem = AVPlayerItem(asset: loader.asset(for: originalURL, queue: DispatchQueue(label: "pk.cinejoy.ios.avloader")))
         playerItem.preferredForwardBufferDuration = 2.0
         playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
 

@@ -136,6 +136,7 @@ private final class SharedMediaSessionPool {
 final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     static let resilientHTTPS = "cinejoy-resilient-https"
+    static let resilientPiece = "cinejoy-resilient-piece"
     static let maxManifestBytes = 4 * 1024 * 1024
 
     private static let uriRegex = try? NSRegularExpression(pattern: "URI=\"([^\"]+)\"", options: [])
@@ -207,12 +208,12 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         return session
     }
 
-    static func resilientURL(from originalURL: URL) -> URL {
+    static func resilientURL(from originalURL: URL, isPiece: Bool = false) -> URL {
         guard var components = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) else {
             return originalURL
         }
         if components.scheme?.lowercased() == "https" {
-            components.scheme = resilientHTTPS
+            components.scheme = isPiece ? resilientPiece : resilientHTTPS
             return components.url ?? originalURL
         }
         return originalURL
@@ -222,7 +223,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         guard var components = URLComponents(url: customURL, resolvingAgainstBaseURL: false) else {
             return nil
         }
-        if components.scheme?.lowercased() == resilientHTTPS {
+        if let scheme = components.scheme?.lowercased(), scheme == resilientHTTPS || scheme == resilientPiece {
             components.scheme = "https"
             return components.url
         }
@@ -241,6 +242,13 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         self.session = pooled.0
         self.sessionRouter = pooled.1
         super.init()
+    }
+
+    func asset(for originalURL: URL, queue: DispatchQueue) -> AVURLAsset {
+        let options = customHeaders.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": customHeaders]
+        let asset = AVURLAsset(url: Self.resilientURL(from: originalURL), options: options)
+        asset.resourceLoader.setDelegate(self, queue: queue)
+        return asset
     }
 
     static func validateHostForMediaURL(_ url: URL, resolver: HostResolver? = nil) -> Bool {
@@ -296,10 +304,33 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             loadingRequest.finishLoading(with: URLError(.cancelled))
             return true
         }
+        let isPiece = reqURL.scheme?.lowercased() == Self.resilientPiece
         workQueue.async { [weak self] in
-            self?.performRequest(for: loadingRequest, targetURL: targetURL, attempt: 0)
+            if isPiece {
+                self?.sendToSource(loadingRequest, targetURL: targetURL)
+            } else {
+                self?.performRequest(for: loadingRequest, targetURL: targetURL, attempt: 0)
+            }
         }
         return true
+    }
+
+    private func sendToSource(_ loadingRequest: AVAssetResourceLoadingRequest, targetURL: URL) {
+        if isInvalidated || loadingRequest.isFinished {
+            return
+        }
+        if loadingRequest.isCancelled {
+            loadingRequest.finishLoading(with: URLError(.cancelled))
+            return
+        }
+        guard Self.validateHostForMediaURL(targetURL, resolver: hostResolver),
+              let response = HTTPURLResponse(url: targetURL, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": targetURL.absoluteString]) else {
+            loadingRequest.finishLoading(with: URLError(.cannotFindHost))
+            return
+        }
+        loadingRequest.redirect = URLRequest(url: targetURL)
+        loadingRequest.response = response
+        loadingRequest.finishLoading()
     }
 
     func resourceLoader(
@@ -881,20 +912,15 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
         return completedByRangeLimit && !requestCancelled
     }
 
-    private static func resolveUTI(mimeType: String, url: URL, isManifest: Bool) -> String {
+    static func resolveUTI(mimeType: String, url: URL, isManifest: Bool) -> String {
         if isManifest {
             return "com.apple.m3u-playlist"
         }
         if mimeType.contains("mp2t") || url.pathExtension.lowercased() == "ts" {
             return "public.mpeg-2-transport-stream"
         }
-        if let utType = UTType(mimeType: mimeType) {
-            return utType.identifier
-        }
-        if let extType = UTType(filenameExtension: url.pathExtension) {
-            return extType.identifier
-        }
-        return UTType.mpeg4Movie.identifier
+        let known = [UTType(mimeType: mimeType), UTType(filenameExtension: url.pathExtension)].compactMap { $0 }
+        return (known.first { $0.conforms(to: .audiovisualContent) } ?? known.first ?? .mpeg4Movie).identifier
     }
 
     static func extractTotalLength(
@@ -923,6 +949,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
+        let listsPlaylists = normalized.contains("\u{23}EXT-X-STREAM-INF")
         var rewrittenLines: [String] = []
         rewrittenLines.reserveCapacity(lines.count)
 
@@ -948,7 +975,7 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
                             dropTagLine = true
                             break
                         }
-                        let custom = resilientURL(from: resolved).absoluteString
+                        let custom = resilientURL(from: resolved, isPiece: isPieceTag(trimmed)).absoluteString
                         line.replaceSubrange(uriRange, with: custom)
                     }
                     if dropTagLine {
@@ -960,10 +987,14 @@ final class ResilientMediaLoader: NSObject, AVAssetResourceLoaderDelegate {
             }
             if let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL,
                AdBlockerRules.isAllowedMediaURL(resolved.absoluteString) {
-                rewrittenLines.append(resilientURL(from: resolved).absoluteString)
+                rewrittenLines.append(resilientURL(from: resolved, isPiece: !listsPlaylists).absoluteString)
             }
         }
         return rewrittenLines.joined(separator: "\n")
+    }
+
+    private static func isPieceTag(_ line: String) -> Bool {
+        return ["MAP", "PART", "PRELOAD-HINT"].contains { line.hasPrefix("\u{23}EXT-X-\($0):") }
     }
 }
 

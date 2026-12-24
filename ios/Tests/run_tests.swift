@@ -352,7 +352,18 @@ enum IOSTestRunner {
         let samplePlaylist = "\u{23}EXTM3U\r\n\u{23}EXT-X-KEY:METHOD=AES-128,URI=\"keys/k1.key\"\r\n\u{23}EXT-X-KEY:METHOD=AES-128,URI=\"https://127.0.0.1/bad.key\"\r\nhttp://127.0.0.1/bad.ts\r\nfile:///etc/passwd\r\nseg001.ts\r\n"
         let rewritten = ResilientMediaLoader.rewritePlaylist(samplePlaylist, baseURL: baseM3U8)
         assertTrue(rewritten.contains("URI=\"cinejoy-resilient-https://cdn.example.com/stream/keys/k1.key\""), "rewrites URI attribute")
-        assertTrue(rewritten.contains("cinejoy-resilient-https://cdn.example.com/stream/seg001.ts"), "rewrites relative segment URL")
+        assertTrue(rewritten.contains("\ncinejoy-resilient-piece://cdn.example.com/stream/seg001.ts"), "rewrites relative segment URL")
+        let masterList = "\u{23}EXTM3U\n\u{23}EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",URI=\"subs.m3u8\"\n\u{23}EXT-X-STREAM-INF:BANDWIDTH=1\nlow\n"
+        let rewrittenMaster = ResilientMediaLoader.rewritePlaylist(masterList, baseURL: baseM3U8)
+        assertTrue(rewrittenMaster.contains("\ncinejoy-resilient-https://cdn.example.com/stream/low") && rewrittenMaster.contains("URI=\"cinejoy-resilient-https://cdn.example.com/stream/subs.m3u8\"") && !rewrittenMaster.contains("resilient-piece"), "playlists inside a playlist stay with the loader")
+        let mapList = ResilientMediaLoader.rewritePlaylist("\u{23}EXTM3U\n\u{23}EXT-X-MAP:URI=\"init.mp4\"\n\u{23}EXTINF:4,\n1.m4s\n", baseURL: baseM3U8)
+        assertTrue(mapList.contains("URI=\"cinejoy-resilient-piece://cdn.example.com/stream/init.mp4\""), "the start of an fmp4 stream goes to its source")
+        assertEqual(ResilientMediaLoader.originalURL(from: ResilientMediaLoader.resilientURL(from: origHTTPS, isPiece: true)), origHTTPS, "a media piece goes back to its real address")
+        let pieceLoader = ResilientMediaLoader(customHeaders: ["Referer": "https://cinejoy.pk/"])
+        let pieceAsset = pieceLoader.asset(for: origHTTPS, queue: .main)
+        assertTrue(pieceAsset.url.scheme == ResilientMediaLoader.resilientHTTPS && pieceAsset.resourceLoader.delegate === pieceLoader, "the native player loads through the loader")
+        assertEqual(ResilientMediaLoader.resolveUTI(mimeType: "application/octet-stream", url: URL(string: "https://cdn.example.com/a.mp4")!, isManifest: false), "public.mpeg-4", "a video sent without a real type plays by its name")
+        assertEqual(ResilientMediaLoader.resolveUTI(mimeType: "video/mp4", url: URL(string: "https://cdn.example.com/a.bin")!, isManifest: false), "public.mpeg-4", "a real video type wins over the name")
         assertTrue(!rewritten.contains("127.0.0.1") && !rewritten.contains("file:///"), "drops SSRF and non-HTTPS URIs from playlist")
         let fullManifestData = "0123456789".data(using: .utf8)!
         assertEqual(String(data: ResilientMediaLoader.sliceManifestPayload(fullManifestData, requestedOffset: 2, requestedLength: 4, requestsToEnd: false), encoding: .utf8), "2345", "slices bounded manifest range")
