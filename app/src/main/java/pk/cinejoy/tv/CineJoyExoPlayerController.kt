@@ -219,6 +219,7 @@ class CineJoyExoPlayerController(
     private var resumeAfterForeground = false
     private var resumePlayWhenReady = true
     private var retryCount = 0
+    private var lastFailurePositionMs = 0L
     private var currentFitMode: String = "contain"
     private var forceDisableTunneling = false
     private var hasReachedReady = false
@@ -300,7 +301,6 @@ class CineJoyExoPlayerController(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 hasReachedReady = true
-                retryCount = 0
                 clearReconnecting()
             } else if (playbackState == Player.STATE_BUFFERING) {
                 mainHandler.removeCallbacks(slowBufferNotice)
@@ -371,14 +371,16 @@ class CineJoyExoPlayerController(
                 closePlayer()
                 return
             }
+            if (hasReachedReady) {
+                savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
+            }
+            retryCount = PlaybackRetryPolicy.retryCountAfterFailure(retryCount, savedPositionMs, lastFailurePositionMs)
+            lastFailurePositionMs = savedPositionMs
             val delayMs = PlaybackRetryPolicy.delayMs(temporary, retryCount)
             if (delayMs < 0L) {
                 notifyFatalPlaybackError()
                 closePlayer()
                 return
-            }
-            if (hasReachedReady) {
-                savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
             }
             retryCount++
             cancelPendingRetry()
@@ -613,6 +615,7 @@ class CineJoyExoPlayerController(
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
                 player?.play()
+                retryNow()
                 playerView.showController()
                 return true
             }

@@ -6,6 +6,10 @@ object PlaybackRetryPolicy {
     const val MAX_QUICK_RETRIES = 2
     const val MAX_NETWORK_RETRIES = 40
     const val MAX_NETWORK_DELAY_MS = 8_000L
+    const val PROGRESS_MS = 20_000L
+
+    fun retryCountAfterFailure(retryCount: Int, positionMs: Long, lastFailureMs: Long): Int =
+        if (positionMs > lastFailureMs.coerceAtLeast(0L) + PROGRESS_MS) 0 else retryCount
 
     fun delayMs(isNetworkError: Boolean, retryCount: Int): Long {
         val limit = if (isNetworkError) MAX_NETWORK_RETRIES else MAX_QUICK_RETRIES
