@@ -911,6 +911,9 @@ class CineJoySecurityAndUpdaterTest {
         var gitea: ByteArray? = null
         val fetchedFiles = mutableListOf<String>()
         var broken: (String) -> Boolean = { false }
+        var githubEtag: String? = null
+        val sentToGithub = mutableListOf<String?>()
+        val sentToMirror = mutableListOf<String?>()
         private val apk = "mock-signed-apk-payload".toByteArray()
         private val sums = (
             MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) } +
@@ -938,13 +941,19 @@ class CineJoySecurityAndUpdaterTest {
                     GitHubUpdater.isExpectedArchiveVersion(insideVersion(), expected)
                 }
                 sumsPublicKey = Base64.getEncoder().encodeToString(key.public.encoded)
-                httpFetchExecutor = { url, _ ->
+                httpFetchExecutor = { url, headers ->
+                    val sent = headers["If-None-Match"]
+                    if (url == GitHubUpdater.LATEST_RELEASE_URL) sentToGithub.add(sent)
+                    if (url == GitHubUpdater.LATEST_GITEA_RELEASE_URL) sentToMirror.add(sent)
                     if (broken(url)) {
                         throw java.io.IOException("cut off")
                     }
                     when {
-                        url == GitHubUpdater.LATEST_RELEASE_URL ->
-                            github?.let { HttpFetchResponse(200, emptyMap(), it) } ?: HttpFetchResponse(404)
+                        url == GitHubUpdater.LATEST_RELEASE_URL && sent != null && sent == githubEtag -> HttpFetchResponse(304)
+                        url == GitHubUpdater.LATEST_RELEASE_URL -> {
+                            val tag = githubEtag?.let { mapOf("ETag" to it) } ?: emptyMap()
+                            github?.let { HttpFetchResponse(200, tag, it) } ?: HttpFetchResponse(404)
+                        }
                         url == GitHubUpdater.LATEST_GITEA_RELEASE_URL ->
                             gitea?.let { HttpFetchResponse(200, emptyMap(), it) } ?: HttpFetchResponse(404)
                         url.endsWith("/SHA256SUMS.txt") -> HttpFetchResponse(200, emptyMap(), sums)
@@ -1059,6 +1068,36 @@ class CineJoySecurityAndUpdaterTest {
                 updater.shutdown()
             }
         }
+    }
+
+    @Test
+    fun updaterRemembersWhatGithubShowed() = withUpdaterFeed { feed ->
+        feed.github = feed.release("v1.0.7", onGithub = true)
+        feed.gitea = feed.release("v1.0.7")
+        feed.githubEtag = "seen-1.0.7"
+        val first = feed.updater("1.0.7") { "1.0.8" }
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, first.checkForUpdateBlocking(manual = false).status)
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, first.checkForUpdateBlocking(manual = false).status)
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, first.checkForUpdateBlocking(manual = true).status)
+        assertEquals(listOf(null, "seen-1.0.7", null), feed.sentToGithub)
+        feed.sentToGithub.clear()
+        val restarted = feed.updater("1.0.7") { "1.0.8" }
+        restarted.checkForUpdateBlocking(manual = false)
+        feed.updater("1.0.6") { "1.0.7" }.checkForUpdateBlocking(manual = false)
+        assertEquals(listOf("seen-1.0.7", null), feed.sentToGithub)
+        feed.sentToGithub.clear()
+        feed.github = feed.release("v1.0.8", onGithub = true)
+        feed.githubEtag = "seen-1.0.8"
+        assertEquals(UpdateCheckStatus.AVAILABLE, restarted.checkForUpdateBlocking(manual = false).status)
+        val again = restarted.checkForUpdateBlocking(manual = false)
+        assertEquals(UpdateCheckStatus.AVAILABLE, again.status)
+        assertEquals("1.0.8", again.latestVersion)
+        assertEquals(listOf("seen-1.0.7", "seen-1.0.8"), feed.sentToGithub)
+        feed.broken = { it == GitHubUpdater.LATEST_RELEASE_URL }
+        assertEquals(UpdateCheckStatus.AVAILABLE, restarted.checkForUpdateBlocking(manual = false).status)
+        assertEquals(listOf<String?>(null), feed.sentToMirror)
+        first.shutdown()
+        restarted.shutdown()
     }
 
     @Test
