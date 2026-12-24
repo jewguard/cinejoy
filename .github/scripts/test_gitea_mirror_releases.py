@@ -2,10 +2,13 @@ import contextlib
 import hashlib
 import http.server
 import io
+import json
 import os
+import re
 import sys
 import threading
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -461,7 +464,7 @@ class NetworkTests(unittest.TestCase):
                 pass
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return gm.Gitea(f"http://127.0.0.1:{server.server_port}", "admin/cinejoy")
@@ -486,6 +489,169 @@ class NetworkTests(unittest.TestCase):
             slow.last_tried = self.serve([(length, body)]).last_tried
             gm.wait_for_commit(slow, sha(5), lambda line: None, clock=slow.clock, sleep=slow.sleep)
             self.assertEqual(slow.now, 60)
+
+
+def plain_release(n, number=0):
+    return {"id": number, "tag_name": f"v1.0.{n}", "name": "", "body": "", "draft": False, "prerelease": False, "target_commitish": sha(n), "assets": []}
+
+
+class Site:
+    def __init__(self, test, github=None, gitea=None, moved=None, code=None):
+        self.github, self.gitea, self.moved, self.code = github, gitea, moved, code
+        self.seen = []
+        site = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                site.seen.append((self.command, self.path, self.headers.get("Authorization")))
+                status, data = (302, b"") if site.moved else (site.code, b"no") if site.code else site.route(self.command, self.path, body)
+                self.send_response(status)
+                if site.moved:
+                    self.send_header("Location", site.moved)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PATCH = do_DELETE = answer
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        test.addCleanup(server.server_close)
+        test.addCleanup(server.shutdown)
+
+    def show(self, release):
+        assets = [dict(a, browser_download_url=self.base + "/files/" + urllib.parse.quote(a["browser_download_url"], safe="")) for a in release["assets"]]
+        return dict(release, assets=[{k: v for k, v in a.items() if k != "data"} for a in assets])
+
+    def route(self, method, path, body):
+        where = urllib.parse.urlsplit(path)
+        query = urllib.parse.parse_qs(where.query)
+        page = int(query.get("page", ["1"])[0]) - 1
+        say = lambda value, status=200: (status, json.dumps(value).encode())
+        if where.path.startswith("/files/"):
+            url = urllib.parse.unquote(where.path[7:])
+            return 200, (self.github.files if url in self.github.files else self.gitea.files)[url]
+        if where.path == "/repos/jewguard/cinejoy/releases":
+            return say([self.show(r) for r in self.github.list][page * 100:page * 100 + 100])
+        tag = re.fullmatch(r"/repos/jewguard/cinejoy/git/(ref/)?tags/(.+)", where.path)
+        if tag:
+            return say({"object": {"type": "tag", "sha": tag[2] + "-note"} if tag[1] else {"type": "commit", "sha": self.github.tag_commit(tag[2][:-5])}})
+        rest = where.path.removeprefix("/api/v1/repos/admin/cinejoy")
+        one = re.fullmatch(r"/releases/(\d+)(/assets)?", rest)
+        if rest == "":
+            return say({"mirror": True, "mirror_updated": "today"})
+        if rest == "/branches/main":
+            return say({"commit": {"id": sha(7)[::-1]}})
+        if rest == "/releases" and method == "GET":
+            return say([self.show(r) for r in self.gitea.releases()][page * 50:page * 50 + 50])
+        if rest == "/releases":
+            return say(self.show(self.gitea.create_release(json.loads(body))), 201)
+        if rest == "/releases/latest":
+            return say({"tag_name": self.gitea.latest_tag()})
+        if rest.startswith("/tags/"):
+            commit = self.gitea.tag_commit(rest[6:])
+            return say({"commit": {"sha": commit}}) if commit else say({}, 404)
+        if rest.startswith("/git/commits/"):
+            return say({}, 200 if self.gitea.has_commit(rest[13:]) else 404)
+        if one and one[2]:
+            data = body.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+            return say(self.gitea.upload_asset(int(one[1]), query["name"][0], data), 201)
+        if one and method == "DELETE":
+            self.gitea.delete_release(int(one[1]))
+            return 204, b""
+        if one and method == "PATCH":
+            change = json.loads(body)
+            if change == {"draft": False}:
+                self.gitea.publish_release(int(one[1]))
+            elif change == {"draft": True}:
+                self.gitea.hide(int(one[1]))
+            else:
+                self.gitea.mark(int(one[1]), change["prerelease"])
+        return say(self.show(self.gitea.release(int(one[1]))))
+
+
+class SiteTests(unittest.TestCase):
+    def test_a_whole_copy_over_the_network(self):
+        old = [plain_release(n) for n in range(1, 101)]
+        newest = [dict(gh_release(n), target_commitish="main") for n in (101, 102)]
+        github = FakeGitHub(old + newest)
+        there = [plain_release(n, number=n) for n in range(1, 52)] + [dict(plain_release(103, number=60), body="gone on GitHub")]
+        gitea = mirror(list(range(1, 52)) + [101, 103], there)
+        gitea.commits.add(sha(102))
+        site = Site(self, github, gitea)
+        lines = []
+        errors = gm.sync(gm.GitHub("jewguard/cinejoy", "for-github", site.base), gm.Gitea(site.base + "/", "admin/cinejoy", "for-the-mirror"), 2, True, True, lines.append, sleep=lambda _: None, key=signer().public)
+        self.assertEqual(errors, [])
+        self.assertEqual(gitea.created, ["v1.0.101", "v1.0.102"])
+        self.assertEqual(gitea.latest_tag(), "v1.0.102")
+        self.assertTrue(gitea.release(60)["prerelease"])
+        self.assertEqual(sorted(gitea.deleted), sorted(f"v1.0.{n}" for n in range(1, 52)))
+        for number in (101, 102):
+            copied = next(r for r in gitea.rels if r["tag_name"] == f"v1.0.{number}")
+            self.assertEqual((copied["name"], copied["body"], copied["target_commitish"]), (f"CineJoy v1.0.{number}", f"notes {number}", sha(number)))
+            self.assertEqual({a["name"]: gitea.files[a["browser_download_url"]] for a in copied["assets"]}, signed_files(f"v1.0.{number}"))
+        for method, path, login in site.seen:
+            wanted = None if path.startswith("/files/") else "token for-the-mirror" if path.startswith("/api/v1/") else "Bearer for-github"
+            self.assertEqual(login, wanted, path)
+        self.assertEqual(gm.Gitea(site.base, "admin/cinejoy").state(), "mirror main is 7000000, a pull mirror, last tried today")
+
+    def test_a_login_never_follows_to_another_address(self):
+        other = Site(self, code=200)
+        first = Site(self, moved=other.base + "/landing")
+        self.assertEqual(gm.Http("secret").call("GET", first.base)[0], 302)
+        self.assertEqual(other.seen, [])
+        self.assertEqual(gm.Http("secret").call("GET", first.base, auth=False), (200, b"no"))
+        self.assertEqual(other.seen, [("GET", "/landing", None)])
+
+    def test_a_refusal_is_never_taken_for_a_file(self):
+        site = Site(self, code=403)
+        github, gitea = gm.GitHub("a/b", None, site.base), gm.Gitea(site.base, "a/b", "x")
+        for work in (lambda: github.download(site.base), lambda: gitea.download(site.base + "/file"), lambda: gitea.upload_asset(1, "a", b"a"), lambda: gitea.create_release({}), lambda: gitea.tag_commit("v1.0.1")):
+            with self.assertRaisesRegex(gm.HttpError, "HTTP 403: no"):
+                work()
+        self.assertFalse(gitea.has_commit(sha(1)))
+        self.assertIsNone(gitea.latest_tag())
+        with self.assertRaisesRegex(ValueError, "another site"):
+            gitea.download("https://example.invalid/file")
+
+    def test_files_that_changed_on_the_way_are_refused(self):
+        def changed(edit):
+            release = gh_release(5)
+            edit(release["assets"])
+            return FakeGitHub([release]), release
+
+        def without(name):
+            return lambda assets: assets.remove(next(a for a in assets if a["name"] == name))
+
+        for edit, words in (
+            (lambda assets: assets[0].update(size=1), "size .* does not match 1"),
+            (lambda assets: assets[0].update(digest="sha256:" + "0" * 64), "sha256 does not match GitHub"),
+            (without("SHA256SUMS.txt"), "has no SHA256SUMS.txt"),
+        ):
+            github, release = changed(edit)
+            with self.assertRaisesRegex(ValueError, words):
+                gm.fetch_verified(github, release, signer().public)
+        before_signing = gh_release(59, signed=False)
+        gm.fetch_verified(FakeGitHub([before_signing]), before_signing, signer().public)
+        before_signing = gh_release(59, signed=False, bad=True)
+        with self.assertRaisesRegex(ValueError, "cinejoy-windows.exe does not match SHA256SUMS.txt"):
+            gm.fetch_verified(FakeGitHub([before_signing]), before_signing, signer().public)
+
+    def test_a_copy_that_is_not_whole_is_never_shown(self):
+        gitea = mirror([5], [dict(gh_release(5), id=1, assets=[{"name": "a", "size": 1, "browser_download_url": "x"}])])
+        gm.check_complete(gitea, 1, [{"name": "a", "size": 1}])
+        for wanted in ({"name": "a", "size": 2}, {"name": "b", "size": 1}):
+            with self.assertRaisesRegex(ValueError, "not complete on the mirror"):
+                gm.check_complete(gitea, 1, [wanted])
+        with self.assertRaisesRegex(ValueError, "uploaded size differs"):
+            gm.add_asset(gitea, 1, "a", b"longer", lambda _: None)
+        with self.assertRaisesRegex(ValueError, "is missing on the mirror"):
+            gm.check_served(gitea, gh_release(5), lambda _: None, signer().public)
 
 
 class MainTests(unittest.TestCase):
