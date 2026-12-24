@@ -6,10 +6,8 @@ if gh release download --repo "${GITHUB_REPOSITORY}" --pattern altstore.json --d
   && python3 .github/scripts/altstore_source.py validate previous-source/altstore.json --repo "${GITHUB_REPOSITORY}"; then
   PREVIOUS=previous-source/altstore.json
 fi
-shopt -s nullglob
-for shot in screenshots/cinejoy-ios-screenshot-*.png; do
-  cp "${shot}" "${FOLDER}/"
-done
+rm -f "${FOLDER}"/cinejoy-ios-screenshot-*.png
+cp .github/store/cinejoy-ios-screenshot-*.png "${FOLDER}/"
 python3 .github/scripts/altstore_source.py generate \
   --ipa "${FOLDER}/cinejoy-ios.ipa" \
   --tag "v${APP_VERSION}" \

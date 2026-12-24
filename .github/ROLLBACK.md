@@ -7,6 +7,7 @@ Published releases never change. Their files and their tag stay, only which vers
 - People still on an older version stop being offered the bad one within minutes.
 - People who already installed the bad one keep it. Every app installs only a higher version, so only a new release helps them.
 - AltStore and Feather read the source of the offered release, so iPhones go back with it.
+- `v1.0.58` to `v1.0.104` have a store picture taken from the live site, with show titles in it. Offering one of them brings that picture back.
 
 Do both steps, first the offer, then the new release.
 

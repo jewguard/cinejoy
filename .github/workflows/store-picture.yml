@@ -1,0 +1,42 @@
+name: Store picture
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "release/**"
+      - "audit/**"
+    paths:
+      - ".github/scripts/store_picture.*"
+      - ".github/workflows/store-picture.yml"
+      - "ios/CineJoy/Assets.xcassets/SplashLogo.imageset/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  take-picture:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Take a picture of the start screen in the simulator
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --spec ios/project.yml --project ios
+          bash .github/scripts/store_picture.sh "${RUNNER_TEMP}/picture"
+
+      - name: Upload the picture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: store-picture
+          path: ${{ runner.temp }}/picture/cinejoy-ios-screenshot-1.png
+          if-no-files-found: error

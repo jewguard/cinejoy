@@ -8,7 +8,10 @@ import re
 import struct
 import sys
 import zipfile
-import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from store_picture import PictureError, check_picture, png_size
 
 BUNDLE_ID = "pk.cinejoy.ios"
 IPA_NAME = "cinejoy-ios.ipa"
@@ -57,74 +60,6 @@ def sha256_file(path):
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def png_size(path):
-    with open(path, "rb") as fh:
-        head = fh.read(24)
-    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
-        raise SourceError(f"{path} is not a PNG")
-    return struct.unpack(">II", head[16:24])
-
-
-def png_pixels(path):
-    with open(path, "rb") as fh:
-        data = fh.read()
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise SourceError(f"{path} is not a PNG")
-    pos = 8
-    width = height = depth = color = interlace = None
-    idat = []
-    while pos + 8 <= len(data):
-        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
-        body = data[pos + 8:pos + 8 + length]
-        if kind == b"IHDR":
-            width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
-        elif kind == b"IDAT":
-            idat.append(body)
-        elif kind == b"IEND":
-            break
-        pos += 12 + length
-    channels = {2: 3, 6: 4, 0: 1, 4: 2}.get(color)
-    if channels is None or depth != 8 or interlace != 0:
-        raise SourceError(f"{path} must be an 8 bit non interlaced PNG")
-    raw = zlib.decompress(b"".join(idat))
-    stride = width * channels
-    rows = []
-    prev = bytearray(stride)
-    pos = 0
-    for _ in range(height):
-        kind = raw[pos]
-        line = bytearray(raw[pos + 1:pos + 1 + stride])
-        pos += 1 + stride
-        for i in range(stride):
-            left = line[i - channels] if i >= channels else 0
-            up = prev[i]
-            corner = prev[i - channels] if i >= channels else 0
-            if kind == 1:
-                line[i] = (line[i] + left) & 0xFF
-            elif kind == 2:
-                line[i] = (line[i] + up) & 0xFF
-            elif kind == 3:
-                line[i] = (line[i] + ((left + up) >> 1)) & 0xFF
-            elif kind == 4:
-                p = left + up - corner
-                pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
-                pred = left if pa <= pb and pa <= pc else (up if pb <= pc else corner)
-                line[i] = (line[i] + pred) & 0xFF
-        rows.append(bytes(line))
-        prev = line
-    return width, height, channels, rows
-
-
-def screenshot_color_count(path, step=7):
-    width, height, channels, rows = png_pixels(path)
-    colors = set()
-    for y in range(0, height, step):
-        row = rows[y]
-        for x in range(0, width, step):
-            colors.add(row[x * channels:x * channels + min(channels, 3)])
-    return len(colors)
 
 
 def macho_entitlements(blob):
@@ -256,7 +191,7 @@ def iso_date(value):
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def screenshots_from_dir(folder, repo, tag, min_colors):
+def screenshots_from_dir(folder, repo, tag):
     shots = []
     if not folder or not os.path.isdir(folder):
         return shots
@@ -267,9 +202,7 @@ def screenshots_from_dir(folder, repo, tag, min_colors):
             named.append((int(match.group(1)), name))
     for _, name in sorted(named):
         path = os.path.join(folder, name)
-        width, height = png_size(path)
-        if min_colors and screenshot_color_count(path) < min_colors:
-            continue
+        width, height = check_picture(path)
         shots.append({
             "imageURL": f"https://github.com/{repo}/releases/download/{tag}/{name}",
             "width": width,
@@ -299,12 +232,10 @@ def build_source(meta, repo, tag, commit, date, notes, previous=None, screenshot
         "minOSVersion": meta["minOSVersion"],
     }
     history = [version]
-    old_app = {}
     if previous:
         apps = [a for a in previous.get("apps", []) if a.get("bundleIdentifier") == BUNDLE_ID]
         if apps:
-            old_app = apps[0]
-            for old in old_app.get("versions", []):
+            for old in apps[0].get("versions", []):
                 if (old.get("version"), str(old.get("buildVersion"))) == (version["version"], version["buildVersion"]):
                     continue
                 old = dict(old)
@@ -312,8 +243,6 @@ def build_source(meta, repo, tag, commit, date, notes, previous=None, screenshot
                     old["localizedDescription"] = SUPPORT_RE.sub(SUPPORT_NOTE, old["localizedDescription"])
                 history.append(old)
     history = history[:MAX_VERSIONS]
-    if screenshots is None:
-        screenshots = old_app.get("screenshots", {}).get("iphone", []) if isinstance(old_app.get("screenshots"), dict) else []
     app = dict(APP_META)
     app["iconURL"] = f"https://raw.githubusercontent.com/{repo}/{commit}/{ICON_PATH}"
     if screenshots:
@@ -413,6 +342,11 @@ def validate_source(source, ipa_meta=None, repo=None):
             for key in ("version", "downloadURL", "size"):
                 if key in app:
                     require(app[key] == top.get(key), problems, f"{name}: app {key} must match the newest version")
+            if repo and name == BUNDLE_ID and isinstance(shots, dict):
+                own = f"https://github.com/{repo}/releases/download/v{top.get('version')}/cinejoy-ios-screenshot-"
+                for shot in shots.get("iphone") or []:
+                    link = shot.get("imageURL") if isinstance(shot, dict) else shot
+                    require(str(link).startswith(own), problems, f"{name}: the picture must come from the newest release")
         if ipa_meta and name == ipa_meta["bundleIdentifier"] and versions:
             top = versions[0]
             require(top.get("version") == ipa_meta["version"], problems, f"{name}: version {top.get('version')} does not match IPA {ipa_meta['version']}")
@@ -463,17 +397,12 @@ def main(argv):
     gen.add_argument("--previous")
     gen.add_argument("--icon")
     gen.add_argument("--screenshots-dir")
-    gen.add_argument("--min-colors", type=int, default=1500)
     gen.add_argument("--out", required=True)
 
     val = sub.add_parser("validate")
     val.add_argument("source")
     val.add_argument("--ipa")
     val.add_argument("--repo")
-
-    shot = sub.add_parser("check-screenshot")
-    shot.add_argument("png")
-    shot.add_argument("--min-colors", type=int, default=1500)
 
     args = parser.parse_args(argv)
     try:
@@ -488,7 +417,7 @@ def main(argv):
                 with open(args.notes, "r", encoding="utf-8") as fh:
                     notes = plain_notes(fh.read())
             previous = load_json(args.previous) if args.previous and os.path.exists(args.previous) else None
-            shots = screenshots_from_dir(args.screenshots_dir, args.repo, args.tag, args.min_colors) if args.screenshots_dir else None
+            shots = screenshots_from_dir(args.screenshots_dir, args.repo, args.tag) if args.screenshots_dir else None
             source = build_source(meta, args.repo, args.tag, args.commit, args.date, notes, previous, shots, args.icon)
             validate_source(source, meta, args.repo)
             write_json(args.out, source)
@@ -498,12 +427,7 @@ def main(argv):
             meta = read_ipa(args.ipa) if args.ipa else None
             validate_source(source, meta, args.repo)
             print(f"{args.source} is a valid AltStore and Feather source")
-        elif args.command == "check-screenshot":
-            count = screenshot_color_count(args.png)
-            print(count)
-            if count < args.min_colors:
-                return 1
-    except SourceError as exc:
+    except (SourceError, PictureError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

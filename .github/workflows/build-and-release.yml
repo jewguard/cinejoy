@@ -294,48 +294,6 @@ jobs:
           name: altstore-source-preview
           path: ${{ runner.temp }}/altstore-preview.json
 
-  ios-screenshots:
-    if: github.event_name != 'pull_request'
-    continue-on-error: true
-    runs-on: macos-15
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Look for pictures of these exact iOS files
-        id: earlier
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/scripts/reuse_screenshots.py --repo "${GITHUB_REPOSITORY}" --out "${RUNNER_TEMP}/screenshots" | tee -a "${GITHUB_OUTPUT}"
-
-      - name: Capture iOS screenshots in the simulator
-        if: steps.earlier.outputs.found != 'true'
-        run: |
-          command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate --spec ios/project.yml --project ios
-          bash .github/scripts/ios_screenshots.sh "${RUNNER_TEMP}/screenshots"
-
-      - name: Keep the pictures for the same iOS files
-        if: steps.earlier.outputs.found != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ steps.earlier.outputs.name }}
-          path: ${{ runner.temp }}/screenshots/cinejoy-ios-screenshot-*.png
-          if-no-files-found: ignore
-
-      - name: Upload iOS screenshots
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: cinejoy-ios-screenshots
-          path: ${{ runner.temp }}/screenshots/cinejoy-ios-screenshot-*.png
-          if-no-files-found: ignore
-
   build-macos:
     runs-on: macos-15
     timeout-minutes: 45
@@ -535,7 +493,6 @@ jobs:
       - build-ios
       - build-macos
       - build-windows
-      - ios-screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -559,13 +516,6 @@ jobs:
         with:
           name: cinejoy-ios-ipa
           path: release-assets
-
-      - name: Download iOS screenshots
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-ios-screenshots
-          path: screenshots
 
       - name: Download macOS arm64 zip and dmg
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -592,7 +542,6 @@ jobs:
       - build-ios
       - build-macos
       - build-windows
-      - ios-screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: stable-release
@@ -617,13 +566,6 @@ jobs:
         with:
           name: cinejoy-ios-ipa
           path: release-assets
-
-      - name: Download iOS screenshots
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-ios-screenshots
-          path: screenshots
 
       - name: Download macOS arm64 zip and dmg
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

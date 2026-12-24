@@ -248,25 +248,35 @@ class ValidateTest(unittest.TestCase):
 
 
 class ScreenshotTest(unittest.TestCase):
-    def test_blank_screen_is_dropped(self):
+    def test_a_picture_of_anything_else_stops_the_source(self):
         with tempfile.TemporaryDirectory() as d:
             rng = random.Random(1)
-            png(os.path.join(d, "cinejoy-ios-screenshot-1.png"), 120, 260, lambda x, y: bytes((10, 10, 10)))
-            png(os.path.join(d, "cinejoy-ios-screenshot-2.png"), 120, 260, lambda x, y: bytes((rng.randrange(256), rng.randrange(256), rng.randrange(256))))
             png(os.path.join(d, "other.png"), 10, 10, lambda x, y: bytes((0, 0, 0)))
-            self.assertLess(alt.screenshot_color_count(os.path.join(d, "cinejoy-ios-screenshot-1.png")), 5)
-            shots = alt.screenshots_from_dir(d, REPO, "v1.0.55", 300)
-            self.assertEqual(shots, [{"imageURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.55/cinejoy-ios-screenshot-2.png", "width": 120, "height": 260}])
+            self.assertEqual(alt.screenshots_from_dir(d, REPO, "v1.0.55"), [])
+            for name, color in (("blank", lambda x, y: bytes((5, 5, 5))), ("busy", lambda x, y: bytes(rng.randrange(256) for _ in range(3)))):
+                with self.subTest(name):
+                    png(os.path.join(d, "cinejoy-ios-screenshot-1.png"), 120, 260, color)
+                    with self.assertRaises(alt.PictureError):
+                        alt.screenshots_from_dir(d, REPO, "v1.0.55")
 
-    def test_screenshots_go_into_the_source(self):
+    def test_the_store_picture_goes_into_the_source(self):
         with tempfile.TemporaryDirectory() as d:
             meta = alt.read_ipa(make_ipa(d))
-            shots = [{"imageURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.55/cinejoy-ios-screenshot-1.png", "width": 1179, "height": 2556}]
+            shots = alt.screenshots_from_dir(os.path.join(ROOT, ".github", "store"), REPO, "v1.0.55")
+            self.assertEqual(shots, [{"imageURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.55/cinejoy-ios-screenshot-1.png", "width": 1206, "height": 2622}])
             source = alt.build_source(meta, REPO, "v1.0.55", SHA, None, "", None, shots)
             self.assertEqual(source["apps"][0]["screenshots"], {"iphone": shots})
             alt.validate_source(source, meta, REPO)
-            later = alt.build_source(meta, REPO, "v1.0.55", SHA, None, "", source, None)
-            self.assertEqual(later["apps"][0]["screenshots"], {"iphone": shots})
+            source["apps"][0]["screenshots"] = {"iphone": [dict(shots[0], imageURL=shots[0]["imageURL"].replace("v1.0.55", "v1.0.54"))]}
+            with self.assertRaises(alt.SourceError):
+                alt.validate_source(source, meta, REPO)
+
+    def test_the_picture_of_an_older_release_never_comes_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta = alt.read_ipa(make_ipa(d))
+            old = {"apps": [{"bundleIdentifier": alt.BUNDLE_ID, "versions": [], "screenshots": {"iphone": [{"imageURL": "https://github.com/jewguard/cinejoy/releases/download/v1.0.54/cinejoy-ios-screenshot-1.png", "width": 1206, "height": 2622}]}}]}
+            source = alt.build_source(meta, REPO, "v1.0.55", SHA, None, "", old, None)
+            self.assertNotIn("screenshots", source["apps"][0])
 
 
 class RepoFilesTest(unittest.TestCase):
