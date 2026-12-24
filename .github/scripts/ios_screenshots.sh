@@ -9,31 +9,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 mkdir -p "${OUT_DIR}"
 
-UDID="$(xcrun simctl list devices available -j | python3 -c '
+find_phone() {
+  xcrun simctl list devices available -j | python3 -c '
 import json, sys
-data = json.load(sys.stdin)["devices"]
-best = None
-for runtime, devices in data.items():
-    if "iOS" not in runtime:
-        continue
-    for dev in devices:
-        name = dev.get("name", "")
-        if name.startswith("iPhone") and "Pro" in name and "Max" not in name:
-            best = (runtime, dev["udid"]) if best is None or runtime > best[0] else best
-print(best[1] if best else "")
-')"
-if [ -z "${UDID}" ]; then
-  UDID="$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-data = json.load(sys.stdin)["devices"]
-for runtime, devices in sorted(data.items(), reverse=True):
-    for dev in devices:
-        if "iOS" in runtime and dev.get("name", "").startswith("iPhone"):
-            print(dev["udid"])
-            raise SystemExit
-')"
-fi
-test -n "${UDID}"
+phones = [(runtime, "Pro" in dev.get("name", "") and "Max" not in dev["name"], dev["udid"])
+          for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS" in runtime
+          for dev in devices if dev.get("name", "").startswith("iPhone")]
+wanted = [phone for phone in phones if phone[1]] or phones
+newest = max((phone[0] for phone in wanted), default="")
+print(next((phone[2] for phone in wanted if phone[0] == newest), ""))
+'
+}
 
 full_picture() {
   sips -s format bmp "$1" --out "${1%.png}.bmp" > /dev/null || return 1
@@ -41,6 +27,8 @@ full_picture() {
 }
 
 SECONDS=0
+find_phone > "${OUT_DIR}/phone" &
+PHONE=$!
 xcodebuild build \
   -project ios/CineJoy.xcodeproj \
   -scheme CineJoy \
@@ -57,6 +45,10 @@ APP_PATH="${DERIVED}/Build/Products/Release-iphonesimulator/CineJoy.app"
 test -d "${APP_PATH}"
 codesign --force --sign - "${APP_PATH}"
 echo "app built after ${SECONDS} s"
+wait "${PHONE}"
+UDID="$(cat "${OUT_DIR}/phone")"
+rm -f "${OUT_DIR}/phone"
+test -n "${UDID}"
 
 xcrun simctl boot "${UDID}" || true
 xcrun simctl bootstatus "${UDID}" -b
