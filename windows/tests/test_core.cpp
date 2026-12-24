@@ -543,10 +543,13 @@ int main() {
             unsigned long githubCode = 200;
             int githubCalls = 0;
             std::string sentToMirror;
+            std::string sentToGithub;
+            std::string githubEtag;
+            std::string sessionEtag = "from-this-session";
         };
         auto check = [&](Feed& feed, const std::string& current, const std::string& staged, bool manual, const std::string& key) {
             wu::UpdateCancelContext ctx;
-            ctx.setSessionEtag("\"from-github\"");
+            ctx.setSessionEtag(feed.sessionEtag);
             wu::UpdateCheckEnvironment env;
             env.retryDelayMs = 0;
             env.updatesRoot = [&]() { return root; };
@@ -554,14 +557,18 @@ int main() {
             env.fileVersion = [&](const std::wstring&) { return feed.insideVersion; };
             env.publicKey = key;
             env.fetch = [&](const std::string& url, bool, size_t, const std::wstring&, const std::wstring&, const std::wstring& etag, wu::UpdateCancelContext*,
-                            std::string* outMemory, const std::wstring* outFile, std::string* outSha, bool* outNotModified, std::string*, DWORD* outCode, std::optional<UpdateSource> source) -> bool {
+                            std::string* outMemory, const std::wstring* outFile, std::string* outSha, bool* outNotModified, std::string* outEtag, DWORD* outCode, std::optional<UpdateSource> source) -> bool {
                 if (url == kGithubLatestReleaseApiUrl || url == kGiteaLatestReleaseApiUrl) {
                     const bool github = url == kGithubLatestReleaseApiUrl;
                     const std::string& body = github ? feed.github : feed.gitea;
                     if (github) {
                         feed.githubCalls++;
+                        feed.sentToGithub = wu::wideToUtf8(etag);
                     } else {
                         feed.sentToMirror += wu::wideToUtf8(etag);
+                    }
+                    if (outEtag) {
+                        *outEtag = github ? feed.githubEtag : "from-the-mirror";
                     }
                     if (github && outCode && outNotModified) {
                         *outCode = feed.githubCode;
@@ -593,7 +600,9 @@ int main() {
                 }
                 return false;
             };
-            return wu::checkAndStageLatestDetailed(current, staged, &ctx, manual, {}, env);
+            auto out = wu::checkAndStageLatestDetailed(current, staged, &ctx, manual, {}, env);
+            feed.sessionEtag = ctx.getSessionEtag();
+            return out;
         };
         const std::string owner(kSumsPublicKeyBase64);
         const std::string newest = feedRelease("v1.0.8", false, true);
@@ -675,6 +684,38 @@ int main() {
             Feed old{"", feedRelease("v1.0.5", false, true), signedList, sig, true, "1.0.5"};
             expect(check(old, "1.0.7", "", true, pub).status == UpdateCheckStatus::UpToDate && old.binaries == 0, "Windows never goes back to an older release");
         }
+        {
+            Feed feed{feedRelease("v1.0.7", true, true), "", signedList, sig, true, "1.0.7"};
+            feed.sessionEtag.clear();
+            feed.githubEtag = "seen-1.0.7";
+            expect(check(feed, "1.0.7", "", false, pub).status == UpdateCheckStatus::UpToDate, "Windows is up to date");
+            expect(feed.sentToGithub.empty() && feed.sessionEtag == "seen-1.0.7", "Windows remembers what GitHub showed");
+            feed.sessionEtag.clear();
+            check(feed, "1.0.7", "", false, pub);
+            expect(feed.sentToGithub == "seen-1.0.7", "Windows still knows it after a restart");
+            check(feed, "1.0.7", "", true, pub);
+            expect(feed.sentToGithub.empty(), "Windows asks for the full answer when you press the button");
+            feed.sessionEtag.clear();
+            check(feed, "1.0.6", "", false, pub);
+            expect(feed.sentToGithub.empty(), "Windows forgets it after the app version changed");
+
+            Feed newer{feedRelease("v1.0.8", true, true), "", signedList, sig, true, "1.0.8"};
+            newer.sessionEtag.clear();
+            newer.githubEtag = "seen-1.0.8";
+            expect(check(newer, "1.0.7", "", false, pub).staged.has_value() && newer.sessionEtag == "seen-1.0.8", "Windows remembers it for a new release too");
+            newer.sessionEtag.clear();
+            check(newer, "1.0.7", "1.0.8", false, pub);
+            expect(newer.sentToGithub == "seen-1.0.7" && newer.sessionEtag == "seen-1.0.8", "Windows only keeps a new release in mind until it closes");
+            newer.writable = false;
+            newer.sessionEtag.clear();
+            expect(check(newer, "1.0.7", "", false, pub).staged.has_value() && newer.sessionEtag == "seen-1.0.8", "Windows remembers it in a read-only folder");
+            newer.insideVersion = "1.0.1";
+            newer.writable = true;
+            expect(check(newer, "1.0.7", "", true, pub).status == UpdateCheckStatus::Error && newer.sessionEtag.empty(), "Windows looks again after a bad build");
+            Feed mirror{"", newest, signedList, sig, true, "1.0.8"};
+            mirror.sessionEtag.clear();
+            expect(check(mirror, "1.0.7", "", false, pub).staged.has_value() && mirror.sessionEtag.empty(), "Windows never remembers the mirror's answer as GitHub's");
+        }
         for (bool manual : {true, false}) {
             Feed feed{feedRelease("v1.0.8", true, true), "", signedList, sig, true, "1.0.8"};
             auto first = check(feed, "1.0.6", "", manual, pub);
@@ -682,7 +723,7 @@ int main() {
             std::optional<wu::StagedUpdate> ready = first.staged;
             bool applyOnClose = true;
             std::string dismissed = "1.0.8";
-            std::string dismissedDownload;
+            std::string dismissedDownload = "1.0.8";
             auto take = [&](wu::UpdateCheckOutcome outcome, bool wantManual) {
                 const std::string latest = outcome.latestVersion;
                 return wu::takeCheckOutcome(std::move(outcome), "1.0.6", latest, wantManual, ready, applyOnClose, dismissed, dismissedDownload);
@@ -696,7 +737,7 @@ int main() {
             Feed same{"", "", signedList, sig, true, "1.0.8"};
             same.githubCode = 304;
             expect(take(check(same, "1.0.6", "1.0.8", false, pub), false).empty() && ready.has_value() && applyOnClose && dismissed == "1.0.8", "Windows keeps a ready update while nothing changed");
-            expect(take(check(same, "1.0.6", "1.0.8", false, pub), true).find("\"available\"") != std::string::npos && dismissed.empty(), "Windows shows a ready update again when asked");
+            expect(take(check(same, "1.0.6", "1.0.8", false, pub), true).find("\"available\"") != std::string::npos && dismissed.empty() && dismissedDownload.empty(), "Windows shows a ready update again when asked");
             expect(take(check(same, "1.0.6", "1.0.8", true, pub), true).find("\"available\"") != std::string::npos && ready.has_value(), "Windows keeps a ready update after a second look");
             Feed down{"", "", signedList, sig, true, "1.0.8"};
             expect(take(check(down, "1.0.6", "1.0.8", manual, pub), true).find("\"offline\"") != std::string::npos && ready.has_value() && applyOnClose, "Windows keeps a ready update while offline");

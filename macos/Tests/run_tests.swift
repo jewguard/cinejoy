@@ -770,6 +770,7 @@ enum MacTestRunner {
                     let same = abs
                         .replacingOccurrences(of: "https://github.com/jewguard/cinejoy/", with: "https://git.jewguard.dev/admin/cinejoy/")
                         .replacingOccurrences(of: "v1.0.7", with: "v1.0.8")
+                        .replacingOccurrences(of: "v1.0.9", with: "v1.0.8")
                     if same == mirrorSumsURL {
                         return MacFetchResult(statusCode: 200, data: validSumsData)
                     }
@@ -796,6 +797,15 @@ enum MacTestRunner {
             githubNotModified = true
             _ = runMacCheck(withdrawnUpdater, manual: false)
             assertEqual(withdrawnUpdater.stagedUpdate?.version ?? "", kept, "macOS \(name) does not bring it back")
+            if target == targetApp {
+                githubNotModified = false
+                githubTag = "v1.0.8"
+                assertEqual(runMacCheck(withdrawnUpdater, manual: false).status, .available, "macOS \(name) takes it when it returns")
+                githubTag = "v1.0.9"
+                let brokenRes = runMacCheck(withdrawnUpdater, manual: false)
+                assertEqual(brokenRes.status, .error, "macOS \(name) refuses a build with another version inside")
+                assertTrue(withdrawnUpdater.nothingIsReady(brokenRes), "macOS \(name) does not leave a dead Restart button")
+            }
             withdrawnUpdater.shutdown()
         }
 

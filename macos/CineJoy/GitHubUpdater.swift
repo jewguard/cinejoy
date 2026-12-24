@@ -651,7 +651,7 @@ final class GitHubUpdater {
     }
 
     func nothingIsReady(_ result: MacUpdateCheckResult) -> Bool {
-        return result.status == .upToDate && stagedUpdate == nil
+        return (result.status == .upToDate || result.status == .error) && stagedUpdate == nil
     }
 
     static func shouldShowBanner(stagedVersion: String, dismissedVersion: String?) -> Bool {

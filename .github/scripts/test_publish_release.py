@@ -6,6 +6,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -27,12 +28,15 @@ def release(number, tag, draft=False, prerelease=False, files=None):
 
 
 class FakeGh:
-    def __init__(self, releases=(), tags=None, spoil=None, lose_answer=False, fail_publish=False):
+    def __init__(self, releases=(), tags=None, spoil=None, lose_answer=False, fail_publish=False, extra=None, drafts=1, stuck=False):
         self.releases = [dict(r) for r in releases]
         self.tags = dict(tags or {})
         self.spoil = spoil
         self.lose_answer = lose_answer
         self.fail_publish = fail_publish
+        self.extra = extra
+        self.drafts = drafts
+        self.stuck = stuck
         self.deleted = []
         self.changed = []
         self.calls = []
@@ -58,7 +62,7 @@ class FakeGh:
             for word in args[5::2]:
                 name, value = word.split("=")
                 if name == "make_latest":
-                    if value == "true":
+                    if value == "true" and not self.stuck:
                         self.latest = target["tag_name"]
                 else:
                     target[name] = value == "true"
@@ -85,7 +89,10 @@ class FakeGh:
                     continue
                 with open(path, "rb") as handle:
                     assets.append({"name": name, "digest": sha256(handle.read())})
-            self.releases.append({"id": 77, "tag_name": args[2], "draft": "--draft" in args, "prerelease": False, "assets": assets})
+            if self.extra:
+                assets.append({"name": self.extra, "digest": sha256(b"extra")})
+            for number in range(self.drafts):
+                self.releases.append({"id": 77 + number, "tag_name": args[2], "draft": "--draft" in args, "prerelease": False, "assets": assets})
             return self.answer(None)
         raise AssertionError(args)
 
@@ -195,6 +202,24 @@ class PublishTests(unittest.TestCase):
         self.assertEqual((gh.deleted, gh.changed, len(gh.releases)), ([], [], 2))
         self.assertTrue(all(c[1] != "-X" and c[:2] != ["release", "create"] for c in gh.calls))
 
+    def test_a_draft_that_is_not_what_was_sent_stays_a_draft(self):
+        for gh, words in ((FakeGh(extra="surprise.exe"), "unexpected files"), (FakeGh(drafts=2), "expected one draft"), (FakeGh(drafts=0), "expected one draft")):
+            with self.assertRaisesRegex(pr.Stop, words):
+                self.go(gh)
+            self.assertEqual(gh.changed, [])
+            self.assertTrue(all(r["draft"] for r in gh.releases))
+
+    def test_a_github_command_that_fails_stops_the_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "gh")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\necho no luck >&2\nexit 1\n")
+            os.chmod(path, 0o755)
+            with unittest.mock.patch.dict(os.environ, {"PATH": folder + os.pathsep + os.environ["PATH"]}):
+                with self.assertRaisesRegex(pr.Stop, "gh api repos failed, no luck"):
+                    pr.run_gh(["api", "repos"])
+                self.assertEqual(pr.run_gh(["api", "repos"], check=False).returncode, 1)
+
     def test_odd_tag_or_short_commit_is_refused(self):
         with self.assertRaises(pr.Stop):
             self.go(FakeGh(), tag="latest")
@@ -230,6 +255,12 @@ class OfferTests(unittest.TestCase):
         gh = FakeGh([release(1, "v1.0.68"), release(2, "v1.0.84"), release(3, "v1.0.87")])
         self.go(gh, "v1.0.68")
         self.assertEqual([r["prerelease"] for r in gh.releases], [False, True, True])
+
+    def test_it_says_so_when_github_keeps_offering_the_old_one(self):
+        gh = FakeGh([release(1, "v1.0.84"), release(2, "v1.0.87")], stuck=True)
+        with self.assertRaisesRegex(pr.Stop, "GitHub still offers v1.0.87"):
+            self.go(gh, "v1.0.84")
+        self.assertFalse(any("done" in line for line in self.lines))
 
     def test_nothing_to_do_changes_nothing(self):
         gh = FakeGh([release(1, "v1.0.84"), release(2, "v1.0.87")])

@@ -2,9 +2,11 @@ import contextlib
 import io
 import os
 import re
+import struct
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -55,6 +57,27 @@ class StorePictureTests(unittest.TestCase):
                     handle.write(data)
                 self.assertEqual(sp.main([path]), 1)
         self.assertIn("not a whole iPhone screen", sp.problems(600, 600, [])[0])
+
+    def test_the_command_passes_the_store_picture_and_stops_a_plain_one(self):
+        def part(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+        def picture(depth=8, interlace=0):
+            rows = (b"\0" + sp.BACKGROUND * self.width) * self.height
+            head = struct.pack(">IIBBBBB", self.width, self.height, depth, 2, 0, 0, interlace)
+            return sp.SIGNATURE + part(b"IHDR", head) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "plain.png")
+            for data, words in ((picture(), "green line"), (picture(depth=16), "8 bit"), (picture(interlace=1), "not interlaced")):
+                with open(path, "wb") as handle:
+                    handle.write(data)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(sp.main([path]), 1)
+                self.assertIn(words, out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(sp.main([os.path.join(STORE, NAME)]), 0)
+        self.assertIn("is clean", out.getvalue())
 
     def test_the_start_screen_in_the_app_still_looks_like_this(self):
         screen = read("ios", "CineJoy", "CineJoyViewController.swift")
