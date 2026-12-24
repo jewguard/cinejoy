@@ -792,6 +792,9 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
                 }
             )
         case "openBetaSite":
+            guard BridgeTokenValidator.isRecentUserGesture(lastInputTime: lastNativeUserInputTime) else {
+                return
+            }
             UIApplication.shared.open(GitHubUpdateNotifier.betaSiteURL, options: [:], completionHandler: nil)
         case "dismissUpdateBanner":
             pendingUpdateBannerJSON = nil
