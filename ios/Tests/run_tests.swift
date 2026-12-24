@@ -846,7 +846,7 @@ enum IOSTestRunner {
                 while !compileDone && Date() < deadline {
                     RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
                 }
-                store.removeContentRuleList(forIdentifier: testRuleId, completionHandler: nil)
+                store.removeContentRuleList(forIdentifier: testRuleId) { _ in }
                 assertTrue(compileDone && compileErr == nil && compiledList != nil, "iOS WKContentRuleListStore compiles rule list cleanly")
             } else {
                 assertTrue(false, "iOS WKContentRuleListStore.default() available")
