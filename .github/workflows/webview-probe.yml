@@ -11,7 +11,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +38,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           SDK="${ANDROID_HOME}"
+          export ANDROID_AVD_HOME="${HOME}/.android/avd"
+          mkdir -p "${ANDROID_AVD_HOME}"
           TOOLS="${SDK}/cmdline-tools/latest/bin"
           BUILD="$(ls -d "${SDK}"/build-tools/* | sort -V | tail -1)"
           JAR="$(ls "${SDK}"/platforms/android-3[4-6]/android.jar | head -1)"
@@ -54,5 +56,7 @@ jobs:
           echo no | "${TOOLS}/avdmanager" create avd -n probe -k "${IMAGE}" --force
           "${SDK}/emulator/emulator" -avd probe -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 3072 > out/emulator.log 2>&1 &
           export PATH="${SDK}/platform-tools:${PATH}"
-          timeout 900 bash run.sh out/probe.apk || true
-          tail -5 out/emulator.log
+          sleep 15
+          tail -15 out/emulator.log
+          pgrep -f "avd probe" > /dev/null
+          timeout 540 bash run.sh out/probe.apk
