@@ -1,0 +1,68 @@
+name: Offer a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version the apps should be offered, for example v1.0.87"
+        required: true
+        type: string
+      apply:
+        description: "Really change it. Without this it only says what would change"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offer-release
+  cancel-in-progress: false
+
+jobs:
+  offer:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: stable-release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Offer this version and take back every newer one
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          if [ "${APPLY}" = "true" ]; then
+            python3 .github/scripts/offer_release.py --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" --apply
+          else
+            python3 .github/scripts/offer_release.py --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
+          fi
+
+  mirror:
+    if: inputs.apply == true
+    needs: offer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: stable-release
+    concurrency:
+      group: mirror-site
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Offer the same version on the mirror site
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune

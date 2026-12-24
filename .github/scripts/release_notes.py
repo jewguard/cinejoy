@@ -95,7 +95,7 @@ def build_notes(subjects, footer="", written=None):
 def previous_tag():
     try:
         return subprocess.check_output(
-            ["git", "describe", "--tags", "--abbrev=0", "HEAD~1"],
+            ["git", "describe", "--tags", "--match", "v[0-9]*", "--abbrev=0", "HEAD~1"],
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()

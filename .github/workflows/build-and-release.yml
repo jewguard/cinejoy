@@ -6,23 +6,9 @@ on:
       - main
       - "release/**"
       - "audit/**"
-    paths-ignore:
-      - "README.md"
-      - "LICENSE"
-      - "*.md"
-      - "docs/**"
-      - ".github/dependabot.yml"
-      - ".github/workflows/codeql.yml"
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - "README.md"
-      - "LICENSE"
-      - "*.md"
-      - "docs/**"
-      - ".github/dependabot.yml"
-      - ".github/workflows/codeql.yml"
   workflow_dispatch:
     inputs:
       publish_release:
@@ -514,9 +500,83 @@ jobs:
           name: cinejoy-windows-exe
           path: ${{ runner.temp }}/dist/cinejoy-windows.exe
 
-  publish-release:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_release == true)
+  release-plan:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether this is a release
+        id: plan
+        run: python3 .github/scripts/release_plan.py
+
+  practice-release:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
     needs:
+      - build-android
+      - build-ios
+      - build-macos
+      - build-windows
+      - ios-screenshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Android APKs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cinejoy-apk-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Download iOS IPA
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cinejoy-ios-ipa
+          path: release-assets
+
+      - name: Download iOS screenshots
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cinejoy-ios-screenshots
+          path: screenshots
+
+      - name: Download macOS arm64 zip and dmg
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cinejoy-macos-arm64
+          path: release-assets
+
+      - name: Download Windows exe
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cinejoy-windows-exe
+          path: release-assets
+
+      - name: Go through a whole release without publishing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/practice_release.sh release-assets
+
+  publish-release:
+    if: github.ref == 'refs/heads/main' && needs.release-plan.outputs.go == 'true'
+    needs:
+      - release-plan
       - build-android
       - build-ios
       - build-macos
@@ -566,53 +626,13 @@ jobs:
           name: cinejoy-windows-exe
           path: release-assets
 
-      - name: Verify release assets and generate SHA256SUMS.txt
-        run: |
-          ls -lh release-assets
-          test -s release-assets/cinejoy-firestick.apk
-          test -s release-assets/cinejoy-android.apk
-          test -s release-assets/cinejoy-ios.ipa
-          test -s release-assets/cinejoy-macos-arm64.zip
-          test -s release-assets/cinejoy-macos-arm64.dmg
-          test -s release-assets/cinejoy-windows.exe
-          (cd release-assets && sha256sum \
-            cinejoy-firestick.apk \
-            cinejoy-android.apk \
-            cinejoy-ios.ipa \
-            cinejoy-macos-arm64.zip \
-            cinejoy-macos-arm64.dmg \
-            cinejoy-windows.exe > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
+      - name: Check every app and write SHA256SUMS.txt
+        run: python3 .github/scripts/check_release_files.py --dir release-assets --version "${APP_VERSION}" --build "${VERSION_NUM}"
 
       - name: Sign SHA256SUMS.txt
         env:
           STABLE_SUMS_SIGNING_KEY: ${{ secrets.STABLE_SUMS_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${STABLE_SUMS_SIGNING_KEY:-}" ]; then
-            echo "::error::STABLE_SUMS_SIGNING_KEY is missing from the stable-release environment. No release without a signed checksum list."
-            exit 1
-          fi
-          umask 077
-          WORK="$(mktemp -d "${RUNNER_TEMP}/sums-sign.XXXXXX")"
-          trap 'rm -rf "${WORK}"' EXIT
-          printf '%s\n' "${STABLE_SUMS_SIGNING_KEY}" > "${WORK}/key.pem"
-          unset STABLE_SUMS_SIGNING_KEY
-          PINNED="$(tr -d '[:space:]' < .github/stable-sums-public-key.txt)"
-          DERIVED="$(openssl pkey -in "${WORK}/key.pem" -pubout -outform DER | base64 -w0)"
-          if [ "${DERIVED}" != "${PINNED}" ]; then
-            echo "::error::The signing key does not match the public key pinned in the apps."
-            exit 1
-          fi
-          printf '%s' "${PINNED}" | base64 -d > "${WORK}/pinned.der"
-          openssl pkey -pubin -inform DER -in "${WORK}/pinned.der" -out "${WORK}/pinned.pem"
-          openssl dgst -sha256 -sign "${WORK}/key.pem" -out "${WORK}/sums.sig" release-assets/SHA256SUMS.txt
-          rm -f "${WORK}/key.pem"
-          openssl dgst -sha256 -verify "${WORK}/pinned.pem" -signature "${WORK}/sums.sig" release-assets/SHA256SUMS.txt
-          base64 -w0 "${WORK}/sums.sig" > release-assets/SHA256SUMS.txt.sig
-          printf '\n' >> release-assets/SHA256SUMS.txt.sig
-          test -s release-assets/SHA256SUMS.txt.sig
-          cat release-assets/SHA256SUMS.txt.sig
+        run: bash .github/scripts/sign_sums.sh release-assets
 
       - name: Generate concise release notes
         run: python3 .github/scripts/release_notes.py .github/RELEASE_NOTES.md release-notes.md
@@ -620,48 +640,31 @@ jobs:
       - name: Generate AltStore source from the release IPA
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
-          PREVIOUS=altstore.json
-          if gh release download --repo "${GITHUB_REPOSITORY}" --pattern altstore.json --dir previous-source >/dev/null 2>&1 \
-            && python3 .github/scripts/altstore_source.py validate previous-source/altstore.json --repo "${GITHUB_REPOSITORY}"; then
-            PREVIOUS=previous-source/altstore.json
-          fi
-          shopt -s nullglob
-          for shot in screenshots/cinejoy-ios-screenshot-*.png; do
-            cp "${shot}" release-assets/
-          done
-          python3 .github/scripts/altstore_source.py generate \
-            --ipa release-assets/cinejoy-ios.ipa \
-            --tag "${TAG_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --commit "${GITHUB_SHA}" \
-            --notes release-notes.md \
-            --previous "${PREVIOUS}" \
-            --icon ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png \
-            --screenshots-dir release-assets \
-            --out release-assets/altstore.json
-          python3 .github/scripts/altstore_source.py validate release-assets/altstore.json \
-            --ipa release-assets/cinejoy-ios.ipa \
-            --repo "${GITHUB_REPOSITORY}"
+        run: bash .github/scripts/altstore_release.sh release-assets
 
-      - name: Create GitHub Release
+      - name: Check the signature and create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 .github/scripts/publish_release.py \
             --repo "${GITHUB_REPOSITORY}" \
-            --tag "v1.0.${GITHUB_RUN_NUMBER}" \
+            --tag "v${APP_VERSION}" \
             --sha "${GITHUB_SHA}" \
             --dir release-assets \
-            --title "CineJoy v1.0.${GITHUB_RUN_NUMBER}" \
+            --title "CineJoy v${APP_VERSION}" \
             --notes release-notes.md
 
   mirror-release:
-    needs: publish-release
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release-plan.result == 'success' && (needs.publish-release.result == 'success' || (needs.release-plan.outputs.go == 'false' && needs.publish-release.result == 'skipped')) }}
+    needs:
+      - release-plan
+      - publish-release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: stable-release
+    concurrency:
+      group: mirror-site
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
@@ -670,13 +673,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Sync Gitea Mirror Release
+      - name: Bring the mirror site up to date
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${GITEA_TOKEN:-}" ]; then
-            exit 0
-          fi
-          python3 .github/scripts/gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune
+        run: python3 .github/scripts/gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune

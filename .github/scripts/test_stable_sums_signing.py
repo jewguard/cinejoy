@@ -28,15 +28,7 @@ def pinned():
 
 
 def sign_step():
-    lines = read(".github/workflows/build-and-release.yml").splitlines()
-    start = lines.index("      - name: Sign SHA256SUMS.txt")
-    run_at = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
-    body = []
-    for line in lines[run_at + 1:]:
-        if line.strip() and not line.startswith("          "):
-            break
-        body.append(line[10:])
-    return "\n".join(body).strip() + "\n"
+    return read(".github/scripts/sign_sums.sh")
 
 
 def have_openssl():
@@ -64,15 +56,16 @@ class StableSumsKeyTests(unittest.TestCase):
         self.assertIn("${{ secrets.STABLE_SUMS_SIGNING_KEY }}", job)
         self.assertEqual(text.count("STABLE_SUMS_SIGNING_KEY }}"), 1)
         self.assertIn("publish_release.py", job)
-        self.assertIn('"SHA256SUMS.txt.sig"', read(".github/scripts/publish_release.py"))
+        self.assertIn('"SHA256SUMS.txt.sig"', read(".github/scripts/signed_list.py"))
         self.assertIn("gitea_mirror_releases.py", job)
-        self.assertLess(job.index("Sign SHA256SUMS.txt"), job.index("Create GitHub Release"))
-        self.assertLess(job.index("Sign SHA256SUMS.txt"), job.index("Sync Gitea Mirror Release"))
+        self.assertLess(job.index("check_release_files.py"), job.index("sign_sums.sh"))
+        self.assertLess(job.index("sign_sums.sh"), job.index("publish_release.py"))
+        self.assertLess(job.index("publish_release.py"), job.index("gitea_mirror_releases.py"))
         self.assertNotIn("set -x", sign_step())
 
     def test_gitea_release_waits_for_mirror_commit(self):
         text = read(".github/workflows/build-and-release.yml")
-        step = text[text.index("      - name: Sync Gitea Mirror Release"):]
+        step = text[text.index("      - name: Bring the mirror site up to date"):]
         self.assertIn('--wait-for "${GITHUB_SHA}"', step)
         self.assertNotIn("|| true", step)
 
@@ -113,7 +106,8 @@ class StableSumsSignStepTests(unittest.TestCase):
         env = dict(os.environ)
         env["RUNNER_TEMP"] = os.path.join(self.tmp, "runner")
         env["STABLE_SUMS_SIGNING_KEY"] = key_text
-        return subprocess.run(["bash", self.script], cwd=self.tmp, env=env, capture_output=True, text=True)
+        env["PINNED_KEY_FILE"] = os.path.join(self.tmp, ".github", "stable-sums-public-key.txt")
+        return subprocess.run(["bash", self.script, "release-assets"], cwd=self.tmp, env=env, capture_output=True, text=True)
 
     def key_text(self, path):
         with open(path, "r", encoding="utf-8") as handle:
