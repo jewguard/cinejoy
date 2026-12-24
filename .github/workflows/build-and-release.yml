@@ -483,7 +483,7 @@ jobs:
           Get-Content $nugetLog
           if ($nuget.ExitCode -ne 0) { throw "nuget install failed with exit code $($nuget.ExitCode)" }
           if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
-          cmake --build $buildDir --config Release --target cinejoy-win-tests cinejoy-windows --parallel
+          cmake --build $buildDir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
           & (Join-Path $buildDir "Release\cinejoy-win-tests.exe")
           if ($LASTEXITCODE -ne 0) { throw "Windows unit tests failed" }
@@ -494,6 +494,8 @@ jobs:
           if ($size -le 0 -or $size -ge 2097152) { throw "Unexpected exe size: $size" }
           $built = (Get-Item $exe).VersionInfo.FileVersionRaw.ToString()
           if ($built -ne "$env:APP_VERSION.0") { throw "The exe says version $built, not $env:APP_VERSION" }
+          python .github/scripts/windows_exe.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "The exe may load Windows files from its own folder" }
           Add-Type -TypeDefinition @"
           using System;
           using System.Runtime.InteropServices;

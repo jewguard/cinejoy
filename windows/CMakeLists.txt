@@ -70,6 +70,7 @@ if(WEBVIEW2_DIR)
         set(CINEJOY_WIN_LINK_OPTS
             /MANIFEST:NO
             /GUARD:CF
+            /DEPENDENTLOADFLAG:0x800
             $<$<CONFIG:Release>:/LTCG>
             $<$<CONFIG:Release>:/OPT:REF>
             $<$<CONFIG:Release>:/OPT:ICF>
