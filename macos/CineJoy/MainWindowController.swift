@@ -558,6 +558,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
+        StartupPolicy.allowSmallWindow(in: config.preferences)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.applicationNameForUserAgent = dynamicMacSafariApplicationName()
 
