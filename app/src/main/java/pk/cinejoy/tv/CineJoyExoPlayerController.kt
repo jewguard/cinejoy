@@ -336,9 +336,7 @@ class CineJoyExoPlayerController(
                 val url = activeUrl
                 if (!url.isNullOrBlank()) {
                     forceDisableTunneling = true
-                    if (hasReachedReady) {
-                        savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
-                    }
+                    savePosition()
                     resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                     return
@@ -371,9 +369,7 @@ class CineJoyExoPlayerController(
                 closePlayer()
                 return
             }
-            if (hasReachedReady) {
-                savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
-            }
+            savePosition()
             retryCount = PlaybackRetryPolicy.retryCountAfterFailure(retryCount, savedPositionMs, lastFailurePositionMs)
             lastFailurePositionMs = savedPositionMs
             val delayMs = PlaybackRetryPolicy.delayMs(temporary, retryCount)
@@ -397,9 +393,7 @@ class CineJoyExoPlayerController(
                 if (temporary && current != null) {
                     current.prepare()
                 } else {
-                    if (hasReachedReady && current != null) {
-                        savedPositionMs = current.currentPosition.coerceAtLeast(0L)
-                    }
+                    savePosition()
                     resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                 }
@@ -438,6 +432,10 @@ class CineJoyExoPlayerController(
         if (waitingForNetwork) {
             retryNow()
         }
+    }
+
+    private fun savePosition() {
+        savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
     }
 
     private fun retryNow() {
@@ -522,8 +520,8 @@ class CineJoyExoPlayerController(
     fun closePlayer() {
         cancelPendingRetry()
         clearReconnecting()
-        val finalPosMs = (if (hasReachedReady) exoPlayer?.currentPosition else savedPositionMs)
-            ?.coerceAtLeast(0L) ?: savedPositionMs
+        savePosition()
+        val finalPosMs = savedPositionMs
         val wasActive = activeUrl != null || isVisible()
         activeUrl = null
         activeHeaders = emptyMap()
@@ -565,9 +563,7 @@ class CineJoyExoPlayerController(
         clearReconnecting()
         val player = exoPlayer
         if (player != null) {
-            if (hasReachedReady) {
-                savedPositionMs = player.currentPosition.coerceAtLeast(0L)
-            }
+            savePosition()
             resumeAfterForeground = activeUrl != null
             resumePlayWhenReady = player.playWhenReady
             releasePlayerInstance()
