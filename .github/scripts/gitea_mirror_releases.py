@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -40,6 +41,13 @@ class WaitError(Exception):
     pass
 
 
+def parse(body):
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError as err:
+        raise OSError(f"the answer was not data, {err}") from err
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -64,7 +72,15 @@ class Http:
             with opener.open(req, timeout=300) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as err:
-            return err.code, err.read() or b""
+            return err.code, self.rest(err)
+        except http.client.HTTPException as err:
+            raise OSError(f"the answer from {urllib.parse.urlsplit(url).hostname} was cut off, {err}") from err
+
+    def rest(self, err):
+        try:
+            return err.read() or b""
+        except (http.client.HTTPException, OSError):
+            return b""
 
     def json(self, method, url, payload=None, ok=(200, 201)):
         data = None
@@ -75,7 +91,7 @@ class Http:
         status, body = self.call(method, url, data, headers)
         if status not in ok:
             raise HttpError(status, body.decode("utf-8", "replace"))
-        return json.loads(body.decode("utf-8")) if body else None
+        return parse(body) if body else None
 
 
 class GitHub:
@@ -184,7 +200,7 @@ class Gitea:
         status, raw = self.http.call("POST", url, body, {"Content-Type": f"multipart/form-data; boundary={boundary}", "Accept": "application/json"})
         if status != 201:
             raise HttpError(status, raw.decode("utf-8", "replace"))
-        return json.loads(raw.decode("utf-8"))
+        return parse(raw)
 
     def delete_release(self, release_id):
         self.http.json("DELETE", f"{self.base}/releases/{release_id}", ok=(204,))

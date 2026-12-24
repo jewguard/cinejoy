@@ -12,7 +12,7 @@ How to contribute:
 4. Build it again and test it. The CI workflow shows the test commands for each platform.
 5. Open a pull request. Say what you changed and what device you tested on.
 
-Don't bump version numbers. Docs only? Add `[skip ci]` to the commit message.
+Don't bump version numbers.
 
 ## Licensing your contribution
 

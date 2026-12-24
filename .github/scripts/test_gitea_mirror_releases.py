@@ -1,8 +1,10 @@
 import contextlib
 import hashlib
+import http.server
 import io
 import os
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -443,6 +445,47 @@ class WaitTests(unittest.TestCase):
         with self.assertRaises(gm.WaitError) as caught:
             self.wait(never)
         self.assertIn("state unknown", str(caught.exception))
+
+
+class NetworkTests(unittest.TestCase):
+    def serve(self, answers):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                length, body = answers.pop(0) if len(answers) > 1 else answers[0]
+                self.send_response(200)
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return gm.Gitea(f"http://127.0.0.1:{server.server_port}", "admin/cinejoy")
+
+    def test_an_answer_that_is_cut_off_is_asked_for_again(self):
+        whole = b'{"mirror_updated": "now"}'
+        mirror = self.serve([(len(whole), whole[:5]), (len(whole), whole)])
+        waits = []
+        self.assertEqual(gm.again(mirror.last_tried, waits.append), "now")
+        self.assertEqual(waits, [5])
+
+    def test_a_page_that_is_not_data_is_asked_for_again(self):
+        page, whole = b"<html>down for a moment</html>", b'{"mirror_updated": "now"}'
+        mirror = self.serve([(len(page), page), (len(whole), whole)])
+        waits = []
+        self.assertEqual(gm.again(mirror.last_tried, waits.append), "now")
+        self.assertEqual(waits, [5])
+
+    def test_waiting_for_the_mirror_outlives_broken_answers(self):
+        for length, body in ((50, b"{"), (4, b"down")):
+            slow = SlowMirror(ready_at=60)
+            slow.last_tried = self.serve([(length, body)]).last_tried
+            gm.wait_for_commit(slow, sha(5), lambda line: None, clock=slow.clock, sleep=slow.sleep)
+            self.assertEqual(slow.now, 60)
 
 
 class MainTests(unittest.TestCase):
