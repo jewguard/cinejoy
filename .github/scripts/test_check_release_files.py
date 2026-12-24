@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -104,9 +105,57 @@ class FileTests(unittest.TestCase):
         os.remove(os.path.join(self.dir, "cinejoy-macos-arm64.dmg"))
         self.refused("missing cinejoy-macos-arm64.dmg")
 
+    def test_broken_computer_apps_are_refused(self):
+        path = os.path.join(self.dir, "cinejoy-macos-arm64.zip")
+        with open(path, "rb") as handle:
+            good = handle.read()
+        self.put("cinejoy-macos-arm64.zip", good.replace(b"MacOS/CineJoyapp", b"MacOS/CineJoyapq"))
+        self.refused("cinejoy-macos-arm64.zip is damaged")
+        self.put("cinejoy-macos-arm64.zip", good[:200])
+        self.refused("cinejoy-macos-arm64.zip has no whole app inside")
+        self.put("cinejoy-macos-arm64.zip", good)
+        self.put("cinejoy-macos-arm64.dmg", b"koly" + b"\0" * 500)
+        self.refused("cinejoy-macos-arm64.dmg is not a disk image")
+        self.fill("1.0.90", only="cinejoy-macos-arm64.dmg")
+        for data in (b"MZ" + b"\0" * 200, b"PK" + exe("1.0.90")[2:], exe("1.0.90")[:70]):
+            self.put("cinejoy-windows.exe", data)
+            self.refused("cinejoy-windows.exe is not a Windows app with a version")
+        self.fill("1.0.90", only="cinejoy-windows.exe")
+        cf.check(self.dir, "1.0.90", "90")
+
     def test_version_and_build_must_belong_together(self):
         with self.assertRaisesRegex(cf.FileProblem, "do not belong"):
             cf.check(self.dir, "1.0.90", "89")
+
+
+class ToolTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.home = work.name
+        patch = unittest.mock.patch.dict(os.environ, {"ANDROID_HOME": self.home, "PATH": self.home})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def put(self, version, code):
+        folder = os.path.join(self.home, "build-tools", version)
+        os.makedirs(folder)
+        path = os.path.join(folder, "apksigner")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(f"#!/bin/sh\necho {version}\nexit {code}\n")
+        os.chmod(path, 0o755)
+
+    def test_an_app_the_android_tools_refuse_stops_the_release(self):
+        self.put("9.0.0", 0)
+        self.put("35.0.0", 0)
+        self.assertEqual(cf.run([cf.tool("apksigner"), "verify", "a.apk"]), "35.0.0\n")
+        self.put("36.0.0", 1)
+        with self.assertRaisesRegex(cf.FileProblem, "apksigner refused a.apk"):
+            cf.run([cf.tool("apksigner"), "verify", "/somewhere/a.apk"])
+
+    def test_missing_android_tools_stop_the_release(self):
+        with self.assertRaisesRegex(cf.FileProblem, "aapt2 is not installed"):
+            cf.tool("aapt2")
 
 
 if __name__ == "__main__":
