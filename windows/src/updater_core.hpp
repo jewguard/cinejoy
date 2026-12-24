@@ -208,20 +208,6 @@ inline bool isNewerVersion(std::string_view candidateTag, std::string_view curre
         std::tie(curr->major, curr->minor, curr->patch);
 }
 
-inline bool shouldStageUpdate(
-    std::string_view candidateTag,
-    std::string_view currentVersion,
-    std::string_view alreadyStagedVersion
-) {
-    if (!isNewerVersion(candidateTag, currentVersion)) {
-        return false;
-    }
-    if (!alreadyStagedVersion.empty() && !isNewerVersion(candidateTag, alreadyStagedVersion)) {
-        return false;
-    }
-    return true;
-}
-
 inline bool shouldShowUpdateBanner(std::string_view stagedVersion, std::string_view dismissedVersion) {
     return !stagedVersion.empty() && stagedVersion != dismissedVersion;
 }
@@ -1302,145 +1288,26 @@ inline constexpr const wchar_t* kBetaSiteUrl = L"https://beta.jewguard.dev";
 inline constexpr const char* kGithubLatestReleaseApiUrl = "https://api.github.com/repos/jewguard/cinejoy/releases/latest";
 inline constexpr const char* kGiteaLatestReleaseApiUrl = "https://git.jewguard.dev/api/v1/repos/admin/cinejoy/releases/latest";
 
-struct MockHttpResponse {
-    bool transportOk = false;
-    unsigned long statusCode = 0;
-    bool notModified = false;
-    std::string etag;
-    std::string body;
-};
-
-struct ReleaseResolutionOutcome {
-    UpdateCheckStatus status = UpdateCheckStatus::Offline;
-    UpdateSource source = UpdateSource::Offline;
-    std::string cleanVersion;
-    std::string tagName;
-    std::string responseEtag;
-    ChangelogSummary changelog;
-    ReleaseAssets assets;
-    std::string expectedSha256;
-    std::string message;
-};
-
-inline ReleaseResolutionOutcome resolveReleaseWithMirrorFallback(
-    std::string_view currentVersion,
-    std::string_view binaryAssetName,
-    std::string_view checksumsAssetName,
-    std::string_view activeGithubEtag,
-    bool manual,
-    const std::function<MockHttpResponse(std::string_view url, std::string_view etag, UpdateSource source)>& fetchMetadata,
-    const std::function<std::optional<std::string>(std::string_view url, UpdateSource source)>& fetchText = {},
-    const std::function<bool(std::string_view sums, std::string_view signature)>& verifySignature = {}
+inline int runApplyFlow(
+    bool relaunch,
+    const std::function<bool()>& pathsValid,
+    const std::function<bool()>& waitForParent,
+    const std::function<int()>& install,
+    const std::function<bool()>& targetRunnable,
+    const std::function<void()>& launchTarget
 ) {
-    bool verificationFailed = false;
-    UpdateSource failedSource = UpdateSource::Offline;
-    auto trySource = [&](UpdateSource src) -> std::optional<ReleaseResolutionOutcome> {
-        const bool isGithub = (src == UpdateSource::Github);
-        const std::string_view apiUrl = isGithub ? kGithubLatestReleaseApiUrl : kGiteaLatestReleaseApiUrl;
-        const std::string_view sentEtag = (isGithub && !manual) ? activeGithubEtag : std::string_view{};
-
-        MockHttpResponse resp = fetchMetadata(apiUrl, sentEtag, src);
-        if (isGithub && (!resp.transportOk || resp.statusCode >= 500u)) {
-            resp = fetchMetadata(apiUrl, sentEtag, src);
-        }
-        if (!resp.transportOk) {
-            return std::nullopt;
-        }
-        if (isGithub && resp.notModified) {
-            ReleaseResolutionOutcome out;
-            out.status = UpdateCheckStatus::UpToDate;
-            out.source = UpdateSource::Github;
-            out.responseEtag = resp.etag;
-            out.message = "You're up to date.";
-            return out;
-        }
-        if (resp.statusCode != 200u) {
-            return std::nullopt;
-        }
-        auto meta = parseReleaseMetadata(resp.body, binaryAssetName, checksumsAssetName, src);
-        if (!meta || meta->isDraft || meta->isPrerelease || !meta->tagName || meta->tagName->empty()) {
-            return std::nullopt;
-        }
-        if (!parseSemVer(*meta->tagName, true).has_value()) {
-            return std::nullopt;
-        }
-        std::string cleanVer = meta->tagName->substr(1);
-        if (!isNewerVersion(*meta->tagName, currentVersion)) {
-            ReleaseResolutionOutcome out;
-            out.status = UpdateCheckStatus::UpToDate;
-            out.source = src;
-            out.cleanVersion = cleanVer;
-            out.tagName = *meta->tagName;
-            out.responseEtag = isGithub ? resp.etag : std::string{};
-            out.message = "You're up to date.";
-            return out;
-        }
-        if (meta->assets.binaryUrl.empty() || meta->assets.checksumsUrl.empty()) {
-            return std::nullopt;
-        }
-        std::string expectedSha;
-        if (fetchText) {
-            auto sumsOpt = fetchText(meta->assets.checksumsUrl, src);
-            if (!sumsOpt) {
-                return std::nullopt;
-            }
-            if (verifySignature) {
-                if (meta->assets.signatureUrl.empty()) {
-                    verificationFailed = true;
-                    failedSource = src;
-                    return std::nullopt;
-                }
-                auto sigOpt = fetchText(meta->assets.signatureUrl, src);
-                if (!sigOpt) {
-                    return std::nullopt;
-                }
-                if (!verifySignature(*sumsOpt, *sigOpt)) {
-                    verificationFailed = true;
-                    failedSource = src;
-                    return std::nullopt;
-                }
-            }
-            auto sumsMap = parseSha256Sums(*sumsOpt);
-            auto it = sumsMap.find(std::string(binaryAssetName));
-            if (it == sumsMap.end()) {
-                return std::nullopt;
-            }
-            expectedSha = it->second;
-        }
-        ReleaseResolutionOutcome out;
-        out.status = UpdateCheckStatus::Available;
-        out.source = src;
-        out.cleanVersion = cleanVer;
-        out.tagName = *meta->tagName;
-        out.responseEtag = isGithub ? resp.etag : std::string{};
-        out.changelog = parseShortChangelog(meta->body);
-        out.assets = meta->assets;
-        out.expectedSha256 = expectedSha;
-        out.message = "Update available.";
-        return out;
-    };
-
-    if (auto ghRes = trySource(UpdateSource::Github)) {
-        return *ghRes;
+    const bool validBeforeWait = pathsValid();
+    if (!waitForParent()) {
+        return 2;
     }
-    const bool primaryFailed = verificationFailed;
-    if (auto giteaRes = trySource(UpdateSource::Gitea)) {
-        if (!primaryFailed || giteaRes->status != UpdateCheckStatus::UpToDate) {
-            return *giteaRes;
-        }
+    int code = 1;
+    if (validBeforeWait && pathsValid()) {
+        code = install();
     }
-    if (verificationFailed) {
-        ReleaseResolutionOutcome failedOut;
-        failedOut.status = UpdateCheckStatus::Error;
-        failedOut.source = failedSource;
-        failedOut.message = "Update verification failed.";
-        return failedOut;
+    if (relaunch && targetRunnable()) {
+        launchTarget();
     }
-    ReleaseResolutionOutcome offlineOut;
-    offlineOut.status = UpdateCheckStatus::Offline;
-    offlineOut.source = UpdateSource::Offline;
-    offlineOut.message = "Unable to reach update servers right now.";
-    return offlineOut;
+    return code;
 }
 
 namespace BridgeAuthValidator {

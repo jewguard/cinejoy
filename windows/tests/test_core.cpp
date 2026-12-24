@@ -113,10 +113,6 @@ int main() {
     expect(!isNewerVersion("v1.0.4-alpha", "1.0.3"), "prerelease rejected");
     expect(!isNewerVersion("1.0.4", "1.0.3"), "no v prefix rejected");
 
-    expect(shouldStageUpdate("v1.0.4", "1.0.3", ""), "fresh newer tag stages");
-    expect(shouldStageUpdate("v1.0.5", "1.0.3", "1.0.4"), "newer than staged tag stages");
-    expect(!shouldStageUpdate("v1.0.4", "1.0.3", "1.0.4"), "same staged version is not re-staged");
-    expect(!shouldStageUpdate("v1.0.4", "1.0.4", ""), "current version never stages");
     expect(shouldShowUpdateBanner("1.0.4", ""), "banner shown for new version");
     expect(!shouldShowUpdateBanner("1.0.4", "1.0.4"), "dismissed version banner suppressed");
     expect(!shouldShowUpdateBanner("", ""), "empty staged version suppresses banner");
@@ -472,89 +468,6 @@ int main() {
         "cross-source gitea url rejected for github"
     );
 
-    const std::string giteaReleaseOk = R"JSON({
-        "tag_name": "v1.0.8",
-        "draft": false,
-        "prerelease": false,
-        "body": "### Fixed\n- Mirror release",
-        "assets": [
-            {"name": "cinejoy-windows.exe", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe"},
-            {"name": "SHA256SUMS.txt", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"}
-        ]
-    })JSON";
-    const std::string sumsOk = std::string(64, 'c') + "  cinejoy-windows.exe\n";
-
-    unsigned long fallbackCodes[] = {0u, 404u, 410u, 451u, 403u, 503u, 200u};
-    for (unsigned long code : fallbackCodes) {
-        int ghCalls = 0;
-        std::string giteaEtagSent = "sentinel";
-        auto out = resolveReleaseWithMirrorFallback(
-            "1.0.7",
-            "cinejoy-windows.exe",
-            "SHA256SUMS.txt",
-            "\"gh-etag\"",
-            false,
-            [&](std::string_view, std::string_view etag, UpdateSource src) -> MockHttpResponse {
-                if (src == UpdateSource::Github) {
-                    ghCalls++;
-                    if (code == 0u) {
-                        return MockHttpResponse{false, 0u, false, "", ""};
-                    }
-                    if (code == 200u) {
-                        return MockHttpResponse{true, 200u, false, "", "{}"};
-                    }
-                    return MockHttpResponse{true, code, false, "", ""};
-                }
-                giteaEtagSent = std::string(etag);
-                return MockHttpResponse{true, 200u, false, "", giteaReleaseOk};
-            },
-            [&](std::string_view, UpdateSource) -> std::optional<std::string> {
-                return sumsOk;
-            }
-        );
-        expect(out.status == UpdateCheckStatus::Available, "Windows fallback reaches Gitea available");
-        expect(out.source == UpdateSource::Gitea, "Windows fallback records Gitea source");
-        expect(giteaEtagSent.empty(), "GitHub ETag not forwarded to Gitea");
-        if (code == 0u || code >= 500u) {
-            expect(ghCalls == 2, "Windows retries GitHub once before Gitea fallback");
-        }
-    }
-
-    {
-        auto offlineOut = resolveReleaseWithMirrorFallback(
-            "1.0.7",
-            "cinejoy-windows.exe",
-            "SHA256SUMS.txt",
-            "",
-            true,
-            [](std::string_view, std::string_view, UpdateSource) -> MockHttpResponse {
-                return MockHttpResponse{false, 0u, false, "", ""};
-            }
-        );
-        expect(offlineOut.status == UpdateCheckStatus::Offline, "Windows both unreachable returns Offline");
-        expect(offlineOut.source == UpdateSource::Offline, "Windows offline source preserved");
-    }
-
-    {
-        auto missingSumsOut = resolveReleaseWithMirrorFallback(
-            "1.0.7",
-            "cinejoy-windows.exe",
-            "SHA256SUMS.txt",
-            "",
-            true,
-            [&](std::string_view, std::string_view, UpdateSource src) -> MockHttpResponse {
-                if (src == UpdateSource::Github) {
-                    return MockHttpResponse{true, 404u, false, "", ""};
-                }
-                return MockHttpResponse{true, 200u, false, "", giteaReleaseOk};
-            },
-            [](std::string_view, UpdateSource) -> std::optional<std::string> {
-                return std::string(64, 'd') + "  other-file.exe\n";
-            }
-        );
-        expect(missingSumsOut.status == UpdateCheckStatus::Offline, "Windows Gitea missing binary checksum fails closed");
-    }
-
     {
         const std::string vectorPub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q==";
         const std::string vectorSig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i";
@@ -591,63 +504,6 @@ int main() {
         expect(!derEcdsaSignatureToRaw(std::vector<uint8_t>{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01}), "Windows refuses short DER signature");
         expect(parseP256PublicKeyPoint(*decodeBase64Strict(vectorPub)).has_value(), "Windows parses P-256 key");
 
-        const std::string sumsUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt";
-        const std::string sigUrl = "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig";
-        const std::string signedRelease = R"JSON({"tag_name": "v1.0.8", "draft": false, "prerelease": false, "body": "", "assets": [
-            {"name": "cinejoy-windows.exe", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/cinejoy-windows.exe"},
-            {"name": "SHA256SUMS.txt", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt"},
-            {"name": "SHA256SUMS.txt.sig", "browser_download_url": "https://git.jewguard.dev/admin/cinejoy/releases/download/v1.0.8/SHA256SUMS.txt.sig"}
-        ]})JSON";
-        struct SignedCase {
-            const char* name;
-            const std::string* release;
-            std::string sums;
-            std::string sig;
-            std::string key;
-            bool ok;
-        };
-        const SignedCase cases[] = {
-            {"signed", &signedRelease, vectorSums, vectorSig, vectorPub, true},
-            {"unsigned", &giteaReleaseOk, vectorSums, vectorSig, vectorPub, false},
-            {"tampered", &signedRelease, tamperedSums, vectorSig, vectorPub, false},
-            {"wrong-key", &signedRelease, vectorSums, vectorSig, std::string(kSumsPublicKeyBase64), false},
-            {"garbage-sig", &signedRelease, vectorSums, "bm90IGEgc2lnbmF0dXJl", vectorPub, false}
-        };
-        for (const auto& c : cases) {
-            auto out = resolveReleaseWithMirrorFallback(
-                "1.0.7",
-                "cinejoy-windows.exe",
-                "SHA256SUMS.txt",
-                "",
-                true,
-                [&](std::string_view, std::string_view, UpdateSource src) -> MockHttpResponse {
-                    if (src == UpdateSource::Github) {
-                        return MockHttpResponse{true, 404u, false, "", ""};
-                    }
-                    return MockHttpResponse{true, 200u, false, "", *c.release};
-                },
-                [&](std::string_view url, UpdateSource) -> std::optional<std::string> {
-                    if (url == sumsUrl) {
-                        return c.sums;
-                    }
-                    if (url == sigUrl) {
-                        return c.sig;
-                    }
-                    return std::nullopt;
-                },
-                [&](std::string_view sums, std::string_view sig) -> bool {
-                    return wu::verifySumsSignature(sums, sig, c.key);
-                }
-            );
-            if (c.ok) {
-                expect(out.status == UpdateCheckStatus::Available, c.name);
-                expect(out.expectedSha256 == std::string(64, 'f'), "Windows reads its hash from the signed list");
-            } else {
-                expect(out.status == UpdateCheckStatus::Error, c.name);
-                expect(out.message == "Update verification failed.", c.name);
-                expect(out.expectedSha256.empty(), c.name);
-            }
-        }
     }
 
     {
@@ -684,18 +540,36 @@ int main() {
             bool writable = true;
             std::string insideVersion;
             int binaries = 0;
+            unsigned long githubCode = 200;
+            int githubCalls = 0;
+            std::string sentToMirror;
         };
         auto check = [&](Feed& feed, const std::string& current, const std::string& staged, bool manual, const std::string& key) {
             wu::UpdateCancelContext ctx;
+            ctx.setSessionEtag("\"from-github\"");
             wu::UpdateCheckEnvironment env;
+            env.retryDelayMs = 0;
             env.updatesRoot = [&]() { return root; };
             env.folderWritable = [&]() { return feed.writable; };
             env.fileVersion = [&](const std::wstring&) { return feed.insideVersion; };
             env.publicKey = key;
-            env.fetch = [&](const std::string& url, bool, size_t, const std::wstring&, const std::wstring&, const std::wstring&, wu::UpdateCancelContext*,
-                            std::string* outMemory, const std::wstring* outFile, std::string* outSha, bool*, std::string*, DWORD*, std::optional<UpdateSource> source) -> bool {
+            env.fetch = [&](const std::string& url, bool, size_t, const std::wstring&, const std::wstring&, const std::wstring& etag, wu::UpdateCancelContext*,
+                            std::string* outMemory, const std::wstring* outFile, std::string* outSha, bool* outNotModified, std::string*, DWORD* outCode, std::optional<UpdateSource> source) -> bool {
                 if (url == kGithubLatestReleaseApiUrl || url == kGiteaLatestReleaseApiUrl) {
-                    const std::string& body = (url == kGithubLatestReleaseApiUrl) ? feed.github : feed.gitea;
+                    const bool github = url == kGithubLatestReleaseApiUrl;
+                    const std::string& body = github ? feed.github : feed.gitea;
+                    if (github) {
+                        feed.githubCalls++;
+                    } else {
+                        feed.sentToMirror += wu::wideToUtf8(etag);
+                    }
+                    if (github && outCode && outNotModified) {
+                        *outCode = feed.githubCode;
+                        *outNotModified = feed.githubCode == 304u;
+                    }
+                    if (github && feed.githubCode != 200u) {
+                        return feed.githubCode == 304u;
+                    }
                     if (body.empty() || !outMemory) {
                         return false;
                     }
@@ -786,6 +660,111 @@ int main() {
             Feed feed{"", "", signedList, sig, true, "1.0.8"};
             expect(check(feed, "1.0.7", "", true, pub).status == UpdateCheckStatus::Offline, "Windows says offline when no source answers");
         }
+        for (unsigned long code : {0ul, 404ul, 410ul, 451ul, 403ul, 503ul, 200ul}) {
+            Feed feed{"{}", newest, signedList, sig, true, "1.0.8"};
+            feed.githubCode = code;
+            auto out = check(feed, "1.0.7", "", false, pub);
+            expect(out.status == UpdateCheckStatus::Available && out.source == UpdateSource::Gitea, "Windows goes to the mirror when GitHub does not answer");
+            expect(feed.sentToMirror.empty(), "Windows never sends the GitHub tag to the mirror");
+            expect(feed.githubCalls == ((code == 0ul || code >= 500ul) ? 2 : 1), "Windows asks GitHub twice only when it is down");
+        }
+        {
+            Feed feed{"", newest, signedList, sig, true, "1.0.8"};
+            auto out = check(feed, "1.0.7", "", true, pub);
+            expect(out.staged.has_value() && out.staged->expectedSha256 == std::string(64, 'f'), "Windows reads its hash from the signed list");
+            Feed old{"", feedRelease("v1.0.5", false, true), signedList, sig, true, "1.0.5"};
+            expect(check(old, "1.0.7", "", true, pub).status == UpdateCheckStatus::UpToDate && old.binaries == 0, "Windows never goes back to an older release");
+        }
+        for (bool manual : {true, false}) {
+            Feed feed{feedRelease("v1.0.8", true, true), "", signedList, sig, true, "1.0.8"};
+            auto first = check(feed, "1.0.6", "", manual, pub);
+            expect(first.staged.has_value() && first.staged->version == "1.0.8", "Windows stages what GitHub offers");
+            std::optional<wu::StagedUpdate> ready = first.staged;
+            bool applyOnClose = true;
+            std::string dismissed = "1.0.8";
+            std::string dismissedDownload;
+            auto take = [&](wu::UpdateCheckOutcome outcome, bool wantManual) {
+                const std::string latest = outcome.latestVersion;
+                return wu::takeCheckOutcome(std::move(outcome), "1.0.6", latest, wantManual, ready, applyOnClose, dismissed, dismissedDownload);
+            };
+
+            Feed back{feedRelease("v1.0.7", true, true), "", signedList, sig, true, "1.0.7"};
+            auto second = check(back, "1.0.6", "1.0.8", manual, pub);
+            expect(second.staged.has_value() && second.staged->version == "1.0.7", "Windows takes the older release when GitHub takes the newest one back");
+            expect(!std::filesystem::exists(stagedFile), "Windows deletes the release that was taken back");
+
+            Feed same{"", "", signedList, sig, true, "1.0.8"};
+            same.githubCode = 304;
+            expect(take(check(same, "1.0.6", "1.0.8", false, pub), false).empty() && ready.has_value() && applyOnClose && dismissed == "1.0.8", "Windows keeps a ready update while nothing changed");
+            expect(take(check(same, "1.0.6", "1.0.8", false, pub), true).find("\"available\"") != std::string::npos && dismissed.empty(), "Windows shows a ready update again when asked");
+            expect(take(check(same, "1.0.6", "1.0.8", true, pub), true).find("\"available\"") != std::string::npos && ready.has_value(), "Windows keeps a ready update after a second look");
+            Feed down{"", "", signedList, sig, true, "1.0.8"};
+            expect(take(check(down, "1.0.6", "1.0.8", manual, pub), true).find("\"offline\"") != std::string::npos && ready.has_value() && applyOnClose, "Windows keeps a ready update while offline");
+
+            Feed gone{feedRelease("v1.0.6", true, true), "", signedList, sig, true, "1.0.6"};
+            const std::string answer = take(check(gone, "1.0.6", "1.0.8", manual, pub), manual);
+            expect(!ready.has_value() && !applyOnClose, "Windows never installs a release that GitHub took back");
+            expect(answer.find("\"up_to_date\"") != std::string::npos && answer.find("1.0.8") == std::string::npos, "Windows says so on the page");
+            expect(take(check(gone, "1.0.6", "", false, pub), false).empty(), "Windows says it once");
+        }
+        {
+            const std::filesystem::path appFile = root / L"app.exe";
+            const std::filesystem::path newFile = root / L"cinejoy-v1.0.9.exe";
+            auto putText = [](const std::filesystem::path& path, const char* text) { std::ofstream(path, std::ios::trunc) << text; };
+            auto textOf = [](const std::filesystem::path& path) { std::string text; std::getline(std::ifstream(path), text); return text; };
+            putText(appFile, "old");
+            putText(newFile, "new");
+            expect(wu::installOverTarget(newFile, appFile) == 0 && textOf(appFile) == "new", "Windows puts the new app in place");
+            putText(appFile, "old");
+            std::filesystem::create_directories(root / L"app.exe.new" / L"in-the-way");
+            int opened = 0;
+            const int code = runApplyFlow(
+                true,
+                []() { return true; },
+                []() { return true; },
+                [&]() { return wu::installOverTarget(newFile, appFile); },
+                [&]() { return wu::isRunnableTarget(appFile); },
+                [&]() { opened++; }
+            );
+            expect(code == 2 && opened == 1 && textOf(appFile) == "old", "Windows opens the old app again when the new one cannot be copied");
+            expect(!wu::isRunnableTarget(root) && !wu::isRunnableTarget(L"app.exe") && !wu::isRunnableTarget(root / L"missing.exe"), "Windows only opens an app file that is there");
+        }
+        {
+            struct Flow {
+                bool relaunch;
+                bool validFirst;
+                bool validAfter;
+                bool parentGone;
+                bool runnable;
+                int installCode;
+                int code;
+                bool installed;
+                bool opened;
+            };
+            const Flow flows[] = {
+                {true, true, true, true, true, 0, 0, true, true},
+                {true, false, true, true, true, 0, 1, false, true},
+                {true, true, false, true, true, 0, 1, false, true},
+                {true, true, true, true, true, 2, 2, true, true},
+                {true, true, true, false, true, 0, 2, false, false},
+                {false, false, false, true, true, 0, 1, false, false},
+                {true, false, false, true, false, 0, 1, false, false}
+            };
+            for (const auto& f : flows) {
+                int checks = 0;
+                bool installed = false;
+                bool opened = false;
+                const int code = runApplyFlow(
+                    f.relaunch,
+                    [&]() { return checks++ == 0 ? f.validFirst : f.validAfter; },
+                    [&]() { return f.parentGone; },
+                    [&]() { installed = true; return f.installCode; },
+                    [&]() { return f.runnable; },
+                    [&]() { opened = true; }
+                );
+                expect(code == f.code && installed == f.installed && opened == f.opened, "Windows update helper opens the app again unless it is still running");
+            }
+        }
         std::error_code cleanEc;
         std::filesystem::remove_all(root, cleanEc);
 
@@ -818,24 +797,6 @@ int main() {
         shorter.pop_back();
         expect(!wu::verifySumsSignature(signedList, toBase64(shorter), pub), "Windows refuses a cut signature");
         expect(!wu::verifySumsSignature(signedList, "MAYCAQACAQA=", pub), "Windows refuses a signature of zeros");
-    }
-
-    {
-        std::string giteaDowngrade = R"JSON({"tag_name": "v1.0.5", "draft": false, "prerelease": false, "body": "", "assets": []})JSON";
-        auto downgradeOut = resolveReleaseWithMirrorFallback(
-            "1.0.7",
-            "cinejoy-windows.exe",
-            "SHA256SUMS.txt",
-            "",
-            true,
-            [&](std::string_view, std::string_view, UpdateSource src) -> MockHttpResponse {
-                if (src == UpdateSource::Github) {
-                    return MockHttpResponse{true, 404u, false, "", ""};
-                }
-                return MockHttpResponse{true, 200u, false, "", giteaDowngrade};
-            }
-        );
-        expect(downgradeOut.status == UpdateCheckStatus::UpToDate, "Windows Gitea downgrade tag rejected");
     }
 
     {

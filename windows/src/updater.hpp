@@ -992,6 +992,60 @@ struct UpdateCheckOutcome {
     uint64_t lastCheckedAtMs = 0ULL;
 };
 
+inline std::string takeCheckOutcome(
+    UpdateCheckOutcome outcome,
+    const std::string& currentVersion,
+    const std::string& lastLatestVersion,
+    bool wantManual,
+    std::optional<StagedUpdate>& staged,
+    bool& applyOnClose,
+    std::string& dismissedVersion,
+    std::string& dismissedDownloadVersion
+) {
+    using updater::UpdateCheckStatus;
+    const bool withdrawn = staged.has_value() && outcome.status == UpdateCheckStatus::UpToDate &&
+        !outcome.latestVersion.empty() && !updater::isNewerVersion("v" + outcome.latestVersion, currentVersion);
+    if (withdrawn) {
+        staged.reset();
+        applyOnClose = false;
+    }
+    if (outcome.status == UpdateCheckStatus::Available && outcome.staged.has_value()) {
+        staged = std::move(*outcome.staged);
+    }
+    if (!wantManual && !withdrawn) {
+        return {};
+    }
+    if (staged.has_value() && (outcome.status == UpdateCheckStatus::Available || outcome.status == UpdateCheckStatus::UpToDate)) {
+        if (dismissedVersion == staged->version) {
+            dismissedVersion.clear();
+        }
+        if (dismissedDownloadVersion == staged->version) {
+            dismissedDownloadVersion.clear();
+        }
+        return updater::buildUpdateCheckResultJson(
+            UpdateCheckStatus::Available,
+            "Update available.",
+            staged->bannerJson,
+            0u,
+            outcome.source,
+            currentVersion,
+            staged->version,
+            outcome.lastCheckedAtMs
+        );
+    }
+    const bool unreadable = outcome.status == UpdateCheckStatus::Available;
+    return updater::buildUpdateCheckResultJson(
+        unreadable ? UpdateCheckStatus::Error : outcome.status,
+        unreadable ? "Unable to read update information." : outcome.message,
+        {},
+        0u,
+        outcome.source,
+        currentVersion,
+        lastLatestVersion,
+        outcome.lastCheckedAtMs
+    );
+}
+
 inline uint64_t currentEpochMs() {
     FILETIME ft{};
     GetSystemTimeAsFileTime(&ft);
@@ -1031,6 +1085,7 @@ struct UpdateCheckEnvironment {
     std::function<bool()> folderWritable = isRunningFolderWritable;
     std::function<std::string(const std::wstring&)> fileVersion = fileVersionOf;
     std::string publicKey = std::string(updater::kSumsPublicKeyBase64);
+    DWORD retryDelayMs = 250;
 };
 
 inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
@@ -1088,9 +1143,10 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
     std::string responseEtag;
     DWORD statusCode = 0;
     bool fetchedOk = fetchMetaOnce(releaseBody, notModified, responseEtag, statusCode);
-    if (isGithub && (!fetchedOk || (!notModified && statusCode >= 500u))) {
+    const bool refused = statusCode >= 400u && statusCode < 500u;
+    if (isGithub && !fetchedOk && !refused) {
         if (!cancelCtx || !cancelCtx->shuttingDown.load()) {
-            Sleep(250);
+            Sleep(env.retryDelayMs);
             fetchedOk = fetchMetaOnce(releaseBody, notModified, responseEtag, statusCode);
         }
     }
@@ -1148,20 +1204,9 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
             nowMs
         };
     }
-    if (!updater::shouldStageUpdate(tagName, currentVersion, manual ? std::string_view{} : std::string_view(alreadyStagedVersion))) {
-        uint64_t nowMs = currentEpochMs();
+    if (!manual && cleanVersion == alreadyStagedVersion) {
         if (isGithub && !responseEtag.empty() && cancelCtx) {
             cancelCtx->setSessionEtag(responseEtag);
-        }
-        if (manual && !alreadyStagedVersion.empty()) {
-            return UpdateCheckOutcome{
-                updater::UpdateCheckStatus::Available,
-                std::nullopt,
-                "Update available.",
-                source,
-                cleanVersion,
-                nowMs
-            };
         }
         return UpdateCheckOutcome{
             updater::UpdateCheckStatus::UpToDate,
@@ -1169,7 +1214,7 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
             "You're up to date.",
             source,
             cleanVersion,
-            nowMs
+            currentEpochMs()
         };
     }
 
@@ -1558,91 +1603,49 @@ inline void launchTargetExe(const std::wstring& targetPath) {
     }
 }
 
-inline int runApplyHelper(int argc, wchar_t** argv) {
-    DWORD waitPid = 0;
-    std::optional<uint64_t> waitCtime;
-    std::wstring targetPath;
-    bool relaunch = false;
-    for (int i = 1; i < argc; i++) {
-        std::wstring arg = argv[i];
-        if (arg == L"--wait-pid" && i + 1 < argc) {
-            auto parsedPid = parseUnsignedDecimalWide(argv[++i]);
-            if (!parsedPid || *parsedPid == 0ULL || *parsedPid > 0xFFFFFFFFULL) {
-                return 1;
+inline bool waitForParentToExit(DWORD pid, std::optional<uint64_t> createdAt, const std::filesystem::path& target) {
+    HANDLE hParent = pid != 0 ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (hParent == nullptr) {
+        return true;
+    }
+    bool parentMatches = true;
+    if (createdAt.has_value()) {
+        FILETIME ftCreate{}, ftExit{}, ftKernel{}, ftUser{};
+        if (GetProcessTimes(hParent, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
+            uint64_t liveTicks = (static_cast<uint64_t>(ftCreate.dwHighDateTime) << 32) | ftCreate.dwLowDateTime;
+            if (liveTicks != *createdAt) {
+                parentMatches = false;
             }
-            waitPid = static_cast<DWORD>(*parsedPid);
-        } else if (arg == L"--wait-ctime" && i + 1 < argc) {
-            waitCtime = parseUnsignedDecimalWide(argv[++i]);
-        } else if (arg == L"--target" && i + 1 < argc) {
-            targetPath = argv[++i];
-        } else if (arg == L"--relaunch") {
-            relaunch = true;
         }
     }
-    if (targetPath.empty()) {
-        return 1;
+    if (parentMatches) {
+        wchar_t imgBuf[MAX_PATH] = {};
+        DWORD imgLen = MAX_PATH;
+        if (QueryFullProcessImageNameW(hParent, 0, imgBuf, &imgLen) && imgLen > 0) {
+            std::error_code pEc;
+            std::error_code tEc;
+            auto canParent = std::filesystem::canonical(std::filesystem::path(imgBuf), pEc);
+            auto canTarget = std::filesystem::canonical(target, tEc);
+            if (!pEc && !tEc && updater::normalizePathForComparison(wideToUtf8(canParent.wstring()), true) !=
+                                    updater::normalizePathForComparison(wideToUtf8(canTarget.wstring()), true)) {
+                parentMatches = false;
+            }
+        }
     }
+    const bool gone = !parentMatches || WaitForSingleObject(hParent, 15000) != WAIT_TIMEOUT;
+    CloseHandle(hParent);
+    return gone;
+}
 
-    wchar_t selfPath[MAX_PATH] = {};
-    DWORD selfLen = GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
-    if (selfLen == 0 || selfLen >= MAX_PATH) {
-        return 1;
-    }
-    std::filesystem::path src(selfPath);
-    std::filesystem::path rawDst(targetPath);
-    std::filesystem::path canonicalDst;
-    if (!validateApplyUpdatePaths(src, rawDst, getUpdatesRootDir(), &canonicalDst)) {
-        return 1;
-    }
-
+inline int installOverTarget(const std::filesystem::path& source, const std::filesystem::path& target) {
+    const std::wstring sourceW = source.wstring();
+    const std::wstring canonicalTargetW = target.wstring();
     std::error_code ec;
-    uintmax_t selfSize = std::filesystem::file_size(src, ec);
+    uintmax_t selfSize = std::filesystem::file_size(source, ec);
     std::string selfSha;
-    if (ec || selfSize == 0 || !computeFileSha256Hex(selfPath, selfSha)) {
+    if (ec || selfSize == 0 || !computeFileSha256Hex(sourceW, selfSha)) {
         return 1;
     }
-
-    if (waitPid != 0) {
-        HANDLE hParent = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, waitPid);
-        if (hParent != nullptr) {
-            bool parentMatches = true;
-            if (waitCtime.has_value()) {
-                FILETIME ftCreate{}, ftExit{}, ftKernel{}, ftUser{};
-                if (GetProcessTimes(hParent, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
-                    uint64_t liveTicks = (static_cast<uint64_t>(ftCreate.dwHighDateTime) << 32) | ftCreate.dwLowDateTime;
-                    if (liveTicks != *waitCtime) {
-                        parentMatches = false;
-                    }
-                }
-            }
-            if (parentMatches) {
-                wchar_t imgBuf[MAX_PATH] = {};
-                DWORD imgLen = MAX_PATH;
-                if (QueryFullProcessImageNameW(hParent, 0, imgBuf, &imgLen) && imgLen > 0) {
-                    std::error_code pEc;
-                    auto canParent = std::filesystem::canonical(std::filesystem::path(imgBuf), pEc);
-                    if (!pEc && updater::normalizePathForComparison(wideToUtf8(canParent.wstring()), true) !=
-                                     updater::normalizePathForComparison(wideToUtf8(canonicalDst.wstring()), true)) {
-                        parentMatches = false;
-                    }
-                }
-            }
-            if (parentMatches) {
-                DWORD waitRes = WaitForSingleObject(hParent, 15000);
-                if (waitRes == WAIT_TIMEOUT) {
-                    CloseHandle(hParent);
-                    return 2;
-                }
-            }
-            CloseHandle(hParent);
-        }
-    }
-
-    std::filesystem::path verifiedDst;
-    if (!validateApplyUpdatePaths(src, canonicalDst, getUpdatesRootDir(), &verifiedDst)) {
-        return 1;
-    }
-    const std::wstring canonicalTargetW = verifiedDst.wstring();
 
     std::wstring targetNew = canonicalTargetW + L".new";
     std::wstring targetOld = canonicalTargetW + L".old";
@@ -1655,7 +1658,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     if (isReparsePoint(newPathObj)) {
         return 2;
     }
-    if (!CopyFileW(selfPath, targetNew.c_str(), FALSE)) {
+    if (!CopyFileW(sourceW.c_str(), targetNew.c_str(), FALSE)) {
         DeleteFileW(targetNew.c_str());
         return 2;
     }
@@ -1671,7 +1674,7 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
     bool replaced = false;
     for (int attempt = 0; attempt < 65; attempt++) {
         DWORD retryDelay = attempt < 15 ? 25 : (attempt < 35 ? 75 : 225);
-        if (isReparsePoint(oldPathObj) || isReparsePoint(newPathObj) || isReparsePoint(verifiedDst)) {
+        if (isReparsePoint(oldPathObj) || isReparsePoint(newPathObj) || isReparsePoint(target)) {
             DeleteFileW(targetNew.c_str());
             return 2;
         }
@@ -1728,11 +1731,57 @@ inline int runApplyHelper(int argc, wchar_t** argv) {
         }
         DeleteFileW(targetNew.c_str());
     }
-
-    if (relaunch && isRegularFileNoReparse(verifiedDst)) {
-        launchTargetExe(canonicalTargetW);
-    }
     return replaced ? 0 : 2;
+}
+
+inline bool isRunnableTarget(const std::filesystem::path& target) {
+    return target.is_absolute() && updater::hasExeExtensionCaseInsensitive(wideToUtf8(target.wstring())) && isRegularFileNoReparse(target);
+}
+
+inline int runApplyHelper(int argc, wchar_t** argv) {
+    DWORD waitPid = 0;
+    std::optional<uint64_t> waitCtime;
+    std::wstring targetPath;
+    bool relaunch = false;
+    for (int i = 1; i < argc; i++) {
+        std::wstring arg = argv[i];
+        if (arg == L"--wait-pid" && i + 1 < argc) {
+            auto parsedPid = parseUnsignedDecimalWide(argv[++i]);
+            if (!parsedPid || *parsedPid == 0ULL || *parsedPid > 0xFFFFFFFFULL) {
+                return 1;
+            }
+            waitPid = static_cast<DWORD>(*parsedPid);
+        } else if (arg == L"--wait-ctime" && i + 1 < argc) {
+            waitCtime = parseUnsignedDecimalWide(argv[++i]);
+        } else if (arg == L"--target" && i + 1 < argc) {
+            targetPath = argv[++i];
+        } else if (arg == L"--relaunch") {
+            relaunch = true;
+        }
+    }
+    if (targetPath.empty()) {
+        return 1;
+    }
+
+    wchar_t selfPath[MAX_PATH] = {};
+    DWORD selfLen = GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
+    if (selfLen == 0 || selfLen >= MAX_PATH) {
+        return 1;
+    }
+    std::filesystem::path src(selfPath);
+    std::filesystem::path dst(targetPath);
+
+    return updater::runApplyFlow(
+        relaunch,
+        [&]() {
+            const std::filesystem::path wanted = dst;
+            return validateApplyUpdatePaths(src, wanted, getUpdatesRootDir(), &dst);
+        },
+        [&]() { return waitForParentToExit(waitPid, waitCtime, dst); },
+        [&]() { return installOverTarget(src, dst); },
+        [&]() { return isRunnableTarget(dst); },
+        [&]() { launchTargetExe(dst.wstring()); }
+    );
 }
 
 }

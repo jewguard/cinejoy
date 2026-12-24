@@ -2598,7 +2598,8 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
         );
 
         bool wantManual = manualMode;
-        std::string manualResultJson;
+        bool withdrawn = false;
+        std::string resultJson;
         {
             std::lock_guard<std::mutex> lock(stateRef->updateMutex);
             wantManual = wantManual || stateRef->manualCheckPending;
@@ -2613,79 +2614,25 @@ void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread
                 if (outcome.lastCheckedAtMs > 0ULL) {
                     stateRef->lastUpdateCheckedAtMs = outcome.lastCheckedAtMs;
                 }
-                if (outcome.status == cinejoy::updater::UpdateCheckStatus::Available) {
-                    if (outcome.staged.has_value()) {
-                        stateRef->stagedUpdate = std::move(*outcome.staged);
-                    }
-                    if (stateRef->stagedUpdate.has_value()) {
-                        if (wantManual) {
-                            if (stateRef->dismissedBannerVersion == stateRef->stagedUpdate->version) {
-                                stateRef->dismissedBannerVersion.clear();
-                            }
-                            if (stateRef->persistedDismissedDownloadVersion == stateRef->stagedUpdate->version) {
-                                stateRef->persistedDismissedDownloadVersion.clear();
-                            }
-                            manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
-                                cinejoy::updater::UpdateCheckStatus::Available,
-                                outcome.message.empty() ? "Update available." : outcome.message,
-                                stateRef->stagedUpdate->bannerJson,
-                                0u,
-                                outcome.source,
-                                CINEJOY_VERSION,
-                                stateRef->stagedUpdate->version,
-                                outcome.lastCheckedAtMs
-                            );
-                        }
-                    } else if (wantManual) {
-                        manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
-                            cinejoy::updater::UpdateCheckStatus::Error,
-                            "Unable to read update information.",
-                            {},
-                            0u,
-                            outcome.source,
-                            CINEJOY_VERSION,
-                            stateRef->lastLatestVersion,
-                            outcome.lastCheckedAtMs
-                        );
-                    }
-                } else if (wantManual) {
-                    if (outcome.status == cinejoy::updater::UpdateCheckStatus::UpToDate && stateRef->stagedUpdate.has_value()) {
-                        if (stateRef->dismissedBannerVersion == stateRef->stagedUpdate->version) {
-                            stateRef->dismissedBannerVersion.clear();
-                        }
-                        if (stateRef->persistedDismissedDownloadVersion == stateRef->stagedUpdate->version) {
-                            stateRef->persistedDismissedDownloadVersion.clear();
-                        }
-                        manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
-                            cinejoy::updater::UpdateCheckStatus::Available,
-                            "Update available.",
-                            stateRef->stagedUpdate->bannerJson,
-                            0u,
-                            outcome.source,
-                            CINEJOY_VERSION,
-                            stateRef->stagedUpdate->version,
-                            outcome.lastCheckedAtMs
-                        );
-                    } else {
-                        manualResultJson = cinejoy::updater::buildUpdateCheckResultJson(
-                            outcome.status,
-                            outcome.message,
-                            {},
-                            0u,
-                            outcome.source,
-                            CINEJOY_VERSION,
-                            stateRef->lastLatestVersion,
-                            outcome.lastCheckedAtMs
-                        );
-                    }
-                }
+                const bool wasReady = stateRef->stagedUpdate.has_value();
+                resultJson = cinejoy::win_updater::takeCheckOutcome(
+                    std::move(outcome),
+                    CINEJOY_VERSION,
+                    stateRef->lastLatestVersion,
+                    wantManual,
+                    stateRef->stagedUpdate,
+                    stateRef->deferredApplyArmed,
+                    stateRef->dismissedBannerVersion,
+                    stateRef->persistedDismissedDownloadVersion
+                );
+                withdrawn = wasReady && !stateRef->stagedUpdate.has_value();
             }
         }
 
         if (!stateRef->updateCancel.shuttingDown.load() && IsWindow(hwnd)) {
-            PostMessageW(hwnd, WM_APP_UPDATE_READY, 0, 0);
-            if (wantManual && !manualResultJson.empty()) {
-                auto* heapJson = new std::string(std::move(manualResultJson));
+            PostMessageW(hwnd, WM_APP_UPDATE_READY, withdrawn ? 1 : 0, 0);
+            if (!resultJson.empty()) {
+                auto* heapJson = new std::string(std::move(resultJson));
                 if (!PostMessageW(hwnd, WM_APP_MANUAL_CHECK_DONE, 0, reinterpret_cast<LPARAM>(heapJson))) {
                     delete heapJson;
                 }
@@ -3135,6 +3082,9 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_APP_UPDATE_READY:
             syncNativeAutoUpdateStateToWeb();
+            if (wParam == 1 && isCurrentWebViewCineJoyOrigin()) {
+                gState->webview->ExecuteScript(L"if (window.__cinejoyShowUpdateBanner) { window.__cinejoyShowUpdateBanner(null); }", nullptr);
+            }
             pushUpdateBannerIfReady();
             return 0;
         case WM_APP_MANUAL_CHECK_DONE: {
