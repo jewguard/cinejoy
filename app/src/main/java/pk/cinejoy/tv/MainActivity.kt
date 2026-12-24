@@ -967,6 +967,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun attachWebViewComponents(targetWebView: WebView) {
         cinejoyWebView = targetWebView
+        targetWebView.resumeTimers()
         configureWebViewEngine(targetWebView)
 
         chromeClient = CineJoyWebChromeClient(
