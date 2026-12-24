@@ -28,6 +28,15 @@ inline SIZE outerSize(int clientWidth, int clientHeight, DWORD style, DWORD exSt
     return SIZE{rect.right - rect.left, rect.bottom - rect.top};
 }
 
+inline bool coverMonitor(HWND hwnd, UINT flags = 0) {
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+        return false;
+    }
+    const RECT& area = mi.rcMonitor;
+    return SetWindowPos(hwnd, HWND_TOP, area.left, area.top, area.right - area.left, area.bottom - area.top, SWP_NOOWNERZORDER | flags) != FALSE;
+}
+
 inline bool closeLeavesPip(bool pipActive, WPARAM command) {
     return pipActive && (command & 0xFFF0) == SC_CLOSE;
 }

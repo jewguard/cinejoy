@@ -383,7 +383,7 @@ int main() {
     expect(scriptView.find(L"Show fixes") != std::wstring::npos && scriptView.find(L"Hide fixes") != std::wstring::npos, "Part A collapsible fixes controls present");
     expect(scriptView.find(L"syncApplyingButtonsLive") != std::wstring::npos, "L11 live DOM apply button sync present");
     expect(scriptView.find(L"clickedTab.classList.add(\"is-active\")") != std::wstring::npos, "L13 active settings tab restore present");
-    expect(scriptView.find(L"20000") != std::wstring::npos, "20s manual check watchdog present");
+    expect(scriptView.find(L"60000") != std::wstring::npos, "60s manual check watchdog present");
     expect(scriptView.find(L"z-index:25") != std::wstring::npos, "watch compact pill z-index present");
     expect(scriptView.find(L"var(--theme-global-accentA") != std::wstring::npos, "accent theme hook present");
     expect(scriptView.find(L"retryAfterSeconds") != std::wstring::npos, "retryAfterSeconds UI handling present");
@@ -922,6 +922,14 @@ int main() {
         expect((windowed & WS_POPUP) == 0, "leaving full screen drops the popup style");
         expect((windowed & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW, "leaving full screen brings the frame back");
         expect((windowed & WS_CLIPCHILDREN) != 0, "the page is still not painted over");
+        HWND wrong = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 40, 40, 500, 300, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        MONITORINFO screen{sizeof(MONITORINFO)};
+        expect(wrong && GetMonitorInfoW(MonitorFromWindow(wrong, MONITOR_DEFAULTTOPRIMARY), &screen), "a test window opens");
+        expect(cinejoy::window_modes::coverMonitor(wrong, SWP_NOACTIVATE), "a full screen window can be fitted again");
+        RECT fitted{};
+        GetWindowRect(wrong, &fitted);
+        expect(EqualRect(&fitted, &screen.rcMonitor) != FALSE, "a full screen window fills the screen it is on");
+        DestroyWindow(wrong);
     }
 
     {
