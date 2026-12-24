@@ -315,6 +315,7 @@ jobs:
               macos/Tests/run_tests.swift \
               macos/CineJoy/GitHubUpdater.swift \
               macos/CineJoy/DesktopWebScripts.swift \
+              macos/CineJoy/MainWindowController.swift \
               ios/CineJoy/AdBlockerRules.swift \
               ios/CineJoy/StartupPolicy.swift \
               -o "${RUNNER_TEMP}/cinejoy-macos-tests"

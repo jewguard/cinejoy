@@ -106,7 +106,7 @@ private enum MacWebDialogHelper {
     }
 }
 
-private final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class MacPopupWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let popupWebView: WKWebView
     var onClose: (() -> Void)?
 

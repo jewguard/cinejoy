@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import WebKit
@@ -30,6 +31,31 @@ func createMockAppBundle(at appURL: URL, bundleId: String, includeExecutable: Bo
         try "#!/bin/sh\nexit 0\n".data(using: .utf8)!.write(to: binURL)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binURL.path)
     }
+}
+
+@MainActor
+func waitUntil(_ seconds: TimeInterval, _ done: () -> Bool) -> Bool {
+    let end = Date(timeIntervalSinceNow: seconds)
+    while !done() {
+        if Date() > end {
+            return false
+        }
+        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+    }
+    return true
+}
+
+@MainActor
+func testClosingAWindowAnswersThePage() {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let popup = MacPopupWindowController(configuration: WKWebViewConfiguration(), initialHost: "cinejoy.pk")
+    let page = popup.popupWebView
+    popup.showWindow(nil)
+    page.loadHTMLString("<title>asking</title><script>setTimeout(() => { document.title = confirm('Leave?') ? 'yes' : 'no' }, 0)</script>", baseURL: URL(string: "https://cinejoy.pk"))
+    assertTrue(waitUntil(20) { popup.window?.attachedSheet != nil }, "a question from the page opens on its window")
+    popup.close()
+    assertTrue(waitUntil(5) { page.title == "no" }, "a window that closes answers the question of its page")
+    assertTrue(popup.window?.sheets.isEmpty == true, "no question is left behind")
 }
 
 @main
@@ -996,6 +1022,8 @@ enum MacTestRunner {
         let listId = AdBlockerRules.ruleListIdentifier()
         assertTrue(listId.hasPrefix(AdBlockerRules.ruleListPrefix) && listId == AdBlockerRules.ruleListIdentifier(), "the block list name is stable")
         assertEqual(AdBlockerRules.staleRuleListIdentifiers(["cinejoy-adblock-rules-v3", "cinejoy-adblock-rules-v4", listId, "other"], current: listId), ["cinejoy-adblock-rules-v3", "cinejoy-adblock-rules-v4"], "old block lists are cleaned up")
+
+        testClosingAWindowAnswersThePage()
 
         print("ALL MACOS SWIFT TESTS PASSED")
     }
