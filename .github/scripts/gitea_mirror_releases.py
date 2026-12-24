@@ -10,10 +10,13 @@ import urllib.parse
 import urllib.request
 import uuid
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import signed_list
+
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:([0-9a-f]{64})$")
-SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(\S+)$")
 USER_AGENT = "cinejoy-mirror-releases"
 EMPTY_SYNCS = 2
 HINT = "The sync time moves even when a sync fails, so read the notices in Gitea site administration"
@@ -106,7 +109,8 @@ class GitHub:
 
 class Gitea:
     def __init__(self, base, repo, token=None):
-        self.base = f"{base.rstrip('/')}/api/v1/repos/{repo}"
+        self.site = base.rstrip("/")
+        self.base = f"{self.site}/api/v1/repos/{repo}"
         self.http = Http(token, "token")
 
     def releases(self):
@@ -153,6 +157,20 @@ class Gitea:
 
     def publish_release(self, release_id):
         return self.http.json("PATCH", f"{self.base}/releases/{release_id}", {"draft": False})
+
+    def hide(self, release_id):
+        return self.http.json("PATCH", f"{self.base}/releases/{release_id}", {"draft": True})
+
+    def mark(self, release_id, prerelease):
+        return self.http.json("PATCH", f"{self.base}/releases/{release_id}", {"prerelease": prerelease})
+
+    def download(self, url):
+        if not url.startswith(self.site + "/"):
+            raise ValueError("the mirror gave a file address on another site")
+        status, body = self.http.call("GET", url, headers={"Accept": "application/octet-stream"}, auth=False)
+        if status != 200:
+            raise HttpError(status, body.decode("utf-8", "replace"))
+        return body
 
     def upload_asset(self, release_id, name, data):
         boundary = uuid.uuid4().hex
@@ -234,31 +252,42 @@ def newest(releases, keep):
     return sorted(stable(releases), key=lambda r: version_key(r["tag_name"]), reverse=True)[:keep]
 
 
-def prune_list(gitea_releases, kept_tags):
+def prune_list(gitea_releases, kept_tags, keep):
     keys = [version_key(t) for t in kept_tags]
     if not keys:
         return []
     floor = min(keys)
-    out = []
-    for rel in gitea_releases:
-        key = version_key(rel.get("tag_name"))
-        if key is None or rel.get("draft") or rel.get("tag_name") in kept_tags:
-            continue
-        if key < floor:
-            out.append(rel)
-    return sorted(out, key=lambda r: version_key(r["tag_name"]))
+    public = [r for r in stable(gitea_releases) if not r.get("draft")]
+    ranked = sorted(public, key=lambda r: version_key(r["tag_name"]), reverse=True)
+    old = [r for r in ranked[keep:] if version_key(r["tag_name"]) < floor and r["tag_name"] not in kept_tags]
+    return sorted(old, key=lambda r: version_key(r["tag_name"]))
 
 
-def parse_sums(text):
-    sums = {}
-    for line in text.splitlines():
-        match = SUMS_LINE.match(line.strip())
-        if match:
-            sums[match.group(2)] = match.group(1).lower()
-    return sums
+def taken_back(github_releases, gitea_releases):
+    good = {r["tag_name"] for r in stable(github_releases)}
+    if not good:
+        return []
+    newest_good = max(version_key(t) for t in good)
+    known = {r.get("tag_name") for r in github_releases if not r.get("draft")}
+    return [r for r in stable(gitea_releases) if r["tag_name"] not in good and (r["tag_name"] in known or version_key(r["tag_name"]) > newest_good)]
 
 
-def fetch_verified(github, release):
+def check_list(tag, files, key):
+    digests = {name: digest for name, (_, digest) in files.items()}
+    sums, signature = files.get(signed_list.SUMS), files.get(signed_list.SIGNATURE)
+    if sums is None:
+        raise ValueError(f"{tag} has no {signed_list.SUMS}")
+    if signature is None:
+        if version_key(tag) >= signed_list.FIRST_SIGNED:
+            raise ValueError(f"{tag} has no {signed_list.SIGNATURE}")
+        for name, digest in signed_list.parse(sums[0]).items():
+            if digests.get(name) != digest:
+                raise ValueError(f"{name} does not match {signed_list.SUMS}")
+        return
+    signed_list.check(digests, sums[0], signature[0], key)
+
+
+def fetch_verified(github, release, key):
     files = {}
     for asset in release.get("assets", []):
         data = github.download(asset["browser_download_url"])
@@ -269,11 +298,7 @@ def fetch_verified(github, release):
         if match and match.group(1) != digest:
             raise ValueError(f"{asset['name']} sha256 does not match GitHub")
         files[asset["name"]] = (data, digest)
-    if "SHA256SUMS.txt" in files:
-        sums = parse_sums(files["SHA256SUMS.txt"][0].decode("utf-8", "replace"))
-        for name, expected in sums.items():
-            if name in files and files[name][1] != expected:
-                raise ValueError(f"{name} does not match SHA256SUMS.txt")
+    check_list(release["tag_name"], files, key)
     return files
 
 
@@ -296,12 +321,58 @@ def check_complete(gitea, release_id, assets):
             raise ValueError(f"{asset['name']} is not complete on the mirror, the release stays a draft")
 
 
-def sync(github, gitea, keep, apply, prune, log, sleep=time.sleep):
+def make_latest(gitea, tag, sleep, tries=3):
+    for _ in range(tries):
+        if gitea.latest_tag() == tag:
+            return
+        mirror = next((r for r in gitea.releases() if r.get("tag_name") == tag and not r.get("prerelease") and not r.get("draft")), None)
+        if mirror is None:
+            return
+        sleep(2)
+        try:
+            again(lambda: gitea.hide(mirror["id"]), sleep)
+        finally:
+            again(lambda: gitea.publish_release(mirror["id"]), sleep)
+
+
+def check_served(gitea, release, sleep, key):
+    mirror = next((r for r in gitea.releases() if r.get("tag_name") == release["tag_name"] and not r.get("draft")), None)
+    if mirror is None:
+        raise ValueError("it is not public on the mirror")
+    served = {a["name"]: a for a in mirror.get("assets") or []}
+    files = {}
+    for asset in release.get("assets", []):
+        if asset["name"] not in served:
+            raise ValueError(f"{asset['name']} is missing on the mirror")
+        url = served[asset["name"]]["browser_download_url"]
+        data = again(lambda: gitea.download(url), sleep)
+        digest = hashlib.sha256(data).hexdigest()
+        match = DIGEST.match(asset.get("digest") or "")
+        if match and digest != match.group(1):
+            raise ValueError(f"the mirror gives out a different {asset['name']}. Delete that file from the release in Gitea and run this again")
+        files[asset["name"]] = (data, digest)
+    check_list(release["tag_name"], files, key)
+
+
+def sync(github, gitea, keep, apply, prune, log, sleep=time.sleep, key=None):
     errors = []
-    kept = newest(github.releases(), keep)
+    key = key or signed_list.read_key()
+    everything = github.releases()
+    kept = newest(everything, keep)
     kept_tags = [r["tag_name"] for r in kept]
     log(f"GitHub latest {len(kept)}: {', '.join(kept_tags)}")
-    existing = {r["tag_name"]: r for r in gitea.releases()}
+    listed = gitea.releases()
+    for rel in taken_back(everything, listed):
+        if not apply:
+            log(f"would take back {rel['tag_name']}, GitHub no longer offers it")
+            continue
+        try:
+            again(lambda: gitea.mark(rel["id"], True), sleep)
+            rel["prerelease"] = True
+            log(f"took back {rel['tag_name']}, GitHub no longer offers it, its files stay")
+        except (HttpError, OSError) as err:
+            errors.append(f"{rel['tag_name']} is still offered on the mirror: {err}")
+    existing = {r["tag_name"]: r for r in listed}
     for release in sorted(kept, key=lambda r: version_key(r["tag_name"])):
         tag = release["tag_name"]
         want = release.get("target_commitish") or ""
@@ -323,14 +394,15 @@ def sync(github, gitea, keep, apply, prune, log, sleep=time.sleep):
             other = present.get(asset["name"])
             if other and other.get("size") != asset.get("size"):
                 errors.append(f"{tag}: mirror {asset['name']} size differs")
-        if current and not missing and not current.get("draft"):
+        back = bool(current and current.get("prerelease"))
+        if current and not missing and not current.get("draft") and not back:
             log(f"ok {tag}")
             continue
         log(f"{'create' if not current else 'fill'} {tag}: {len(missing)} assets")
         if not apply:
             continue
         try:
-            files = again(lambda: fetch_verified(github, release), sleep)
+            files = again(lambda: fetch_verified(github, release, key), sleep) if missing or not current else {}
             if not current:
                 current = gitea.create_release({
                     "tag_name": tag,
@@ -345,11 +417,13 @@ def sync(github, gitea, keep, apply, prune, log, sleep=time.sleep):
             if current.get("draft"):
                 check_complete(gitea, current["id"], release.get("assets", []))
                 again(lambda: gitea.publish_release(current["id"]), sleep)
+            if back:
+                again(lambda: gitea.mark(current["id"], False), sleep)
             log(f"done {tag}")
         except (HttpError, OSError, ValueError, KeyError) as err:
             errors.append(f"{tag}: {err}")
             log(f"fail {tag}: {err}")
-    stale = prune_list(list(existing.values()), set(kept_tags))
+    stale = prune_list(gitea.releases(), set(kept_tags), keep)
     for rel in stale:
         if apply and prune:
             try:
@@ -360,9 +434,18 @@ def sync(github, gitea, keep, apply, prune, log, sleep=time.sleep):
         else:
             log(f"would prune {rel['tag_name']} (tag kept)")
     if apply and kept_tags:
+        try:
+            make_latest(gitea, kept_tags[0], sleep)
+        except (HttpError, OSError) as err:
+            errors.append(f"{kept_tags[0]} could not be moved to the front of the mirror: {err}")
         latest = gitea.latest_tag()
         if latest != kept_tags[0]:
             errors.append(f"mirror latest is {latest}, expected {kept_tags[0]}")
+        try:
+            check_served(gitea, kept[0], sleep, key)
+            log(f"the mirror gives out the same {kept_tags[0]} files as GitHub")
+        except (HttpError, OSError, ValueError, KeyError) as err:
+            errors.append(f"{kept_tags[0]}: {err}")
     for line in errors:
         log(f"error {line}")
     return errors

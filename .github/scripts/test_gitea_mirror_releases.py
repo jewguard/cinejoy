@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import gitea_mirror_releases as gm
+from signed_fixture import signed_files, signer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -16,25 +17,16 @@ def sha(n):
     return f"{n:040x}"
 
 
-def blob(tag, name):
-    return f"{tag}-{name}".encode("utf-8")
-
-
-def gh_release(n, draft=False, prerelease=False, bad=False):
+def gh_release(n, draft=False, prerelease=False, bad=False, signed=True):
     tag = f"v1.0.{n}"
-    names = ["cinejoy-android.apk", "cinejoy-windows.exe"]
-    assets = []
-    lines = []
-    for name in names:
-        data = blob(tag, name)
-        digest = hashlib.sha256(data).hexdigest()
-        lines.append(f"{digest}  {name}")
-        assets.append({"name": name, "size": len(data), "digest": f"sha256:{digest}", "browser_download_url": f"https://dl/{tag}/{name}"})
-    sums = ("\n".join(lines) + "\n").encode("utf-8")
+    files = signed_files(tag, signed)
     if bad:
-        sums = sums.replace(lines[0][:8].encode(), b"00000000")
-    assets.append({"name": "SHA256SUMS.txt", "size": len(sums), "browser_download_url": f"https://dl/{tag}/SHA256SUMS.txt", "data": sums})
+        files["cinejoy-windows.exe"] = b"changed after signing"
+    assets = [{"name": name, "size": len(data), "digest": f"sha256:{hashlib.sha256(data).hexdigest()}", "browser_download_url": f"https://dl/{tag}/{name}", "data": data} for name, data in files.items()]
     return {"tag_name": tag, "name": f"CineJoy {tag}", "body": f"notes {n}", "draft": draft, "prerelease": prerelease, "target_commitish": sha(n), "assets": assets}
+
+
+ALL = sorted(signed_files("any"))
 
 
 class FakeGitHub:
@@ -43,7 +35,7 @@ class FakeGitHub:
         self.files = {}
         for rel in releases:
             for asset in rel["assets"]:
-                self.files[asset["browser_download_url"]] = asset.get("data") or blob(rel["tag_name"], asset["name"])
+                self.files[asset["browser_download_url"]] = asset["data"]
 
     def releases(self):
         return self.list
@@ -65,9 +57,26 @@ class FakeGitea:
         self.created = []
         self.published = []
         self.breaks = {}
+        self.files = {}
+        self.clock = 0
+        for rel in self.rels:
+            rel["at"] = self.tick()
+
+    def tick(self):
+        self.clock += 1
+        return self.clock
 
     def releases(self):
         return [dict(r) for r in self.rels]
+
+    def hide(self, release_id):
+        self.release(release_id).update(draft=True, at=self.tick())
+
+    def mark(self, release_id, prerelease):
+        self.release(release_id)["prerelease"] = prerelease
+
+    def download(self, url):
+        return self.files[url]
 
     def release(self, release_id):
         return next(r for r in self.rels if r["id"] == release_id)
@@ -85,7 +94,7 @@ class FakeGitea:
 
     def create_release(self, payload):
         self.next_id += 1
-        rel = dict(payload, id=self.next_id, assets=[])
+        rel = dict(payload, id=self.next_id, assets=[], at=self.tick())
         self.rels.append(rel)
         self.created.append(payload["tag_name"])
         self.tags.setdefault(payload["tag_name"], payload["target_commitish"])
@@ -98,17 +107,23 @@ class FakeGitea:
             err, kept, times = trouble
             self.breaks[name] = (err, kept, times - 1) if times > 1 else None
             if kept:
-                rel["assets"].append({"name": name, "size": len(data)})
+                self.keep(rel, name, data)
             raise err
-        rel["assets"].append({"name": name, "size": len(data)})
+        self.keep(rel, name, data)
         return {"name": name, "size": len(data)}
+
+    def keep(self, rel, name, data):
+        url = f"https://mirror/{rel['id']}/{name}"
+        self.files[url] = data
+        rel["assets"].append({"name": name, "size": len(data), "browser_download_url": url})
 
     def delete_release(self, release_id):
         self.deleted.append(next(r["tag_name"] for r in self.rels if r["id"] == release_id))
         self.rels = [r for r in self.rels if r["id"] != release_id]
 
     def latest_tag(self):
-        return self.rels[-1]["tag_name"] if self.rels else None
+        offered = [r for r in self.rels if not r.get("draft") and not r.get("prerelease")]
+        return max(offered, key=lambda r: (r["at"], r["id"]))["tag_name"] if offered else None
 
 
 def mirror(numbers, releases=()):
@@ -125,19 +140,26 @@ class PlanTests(unittest.TestCase):
 
     def test_prune_only_older_than_kept(self):
         gitea = [{"id": 1, "tag_name": "v1.0.3"}, {"id": 2, "tag_name": "v1.0.12"}, {"id": 3, "tag_name": "v1.0.20"}, {"id": 4, "tag_name": "nightly"}, {"id": 5, "tag_name": "v1.0.2", "draft": True}]
-        out = gm.prune_list(gitea, {f"v1.0.{n}" for n in range(10, 20)})
+        out = gm.prune_list(gitea, {f"v1.0.{n}" for n in range(10, 20)}, 2)
         self.assertEqual([r["tag_name"] for r in out], ["v1.0.3"])
+
+    def test_prune_never_goes_below_what_the_mirror_should_keep(self):
+        gitea = [{"id": n, "tag_name": f"v1.0.{n}"} for n in range(1, 15)]
+        out = gm.prune_list(gitea, {"v1.0.14"}, 10)
+        self.assertEqual([r["tag_name"] for r in out], [f"v1.0.{n}" for n in range(1, 5)])
+        self.assertEqual(gm.prune_list(gitea, set(), 10), [])
 
 
 class SyncTests(unittest.TestCase):
     def run_sync(self, github, gitea, apply=True, prune=False, keep=10):
         lines = []
-        errors = gm.sync(github, gitea, keep, apply, prune, lines.append, sleep=lambda _: None)
+        errors = gm.sync(github, gitea, keep, apply, prune, lines.append, sleep=lambda _: None, key=signer().public)
         return errors, lines
 
     def test_dry_run_changes_nothing(self):
         gh = FakeGitHub([gh_release(n) for n in range(1, 13)])
-        gt = mirror(range(1, 13), [{"id": 1, "tag_name": "v1.0.1", "assets": []}])
+        gt = mirror(range(1, 12), [{"id": n, "tag_name": f"v1.0.{n}", "assets": []} for n in range(1, 12)])
+        gt.commits.add(sha(12))
         errors, lines = self.run_sync(gh, gt, apply=False)
         self.assertEqual(errors, [])
         self.assertEqual(gt.created, [])
@@ -146,12 +168,12 @@ class SyncTests(unittest.TestCase):
 
     def test_backfill_latest_ten_oldest_first_with_assets(self):
         gh = FakeGitHub([gh_release(n) for n in range(1, 13)])
-        gt = mirror(range(1, 13), [{"id": 1, "tag_name": "v1.0.5", "assets": [{"name": "cinejoy-android.apk", "size": len(blob("v1.0.5", "cinejoy-android.apk"))}]}])
+        gt = mirror(range(1, 13), [{"id": 1, "tag_name": "v1.0.5", "assets": [{"name": "cinejoy-android.apk", "size": len(signed_files("v1.0.5")["cinejoy-android.apk"])}]}])
         errors, _ = self.run_sync(gh, gt)
         self.assertEqual(errors, [])
         self.assertEqual(gt.created, [f"v1.0.{n}" for n in range(3, 13) if n != 5])
         for rel in gt.rels:
-            self.assertEqual(sorted(a["name"] for a in rel["assets"]), ["SHA256SUMS.txt", "cinejoy-android.apk", "cinejoy-windows.exe"])
+            self.assertEqual(sorted(a["name"] for a in rel["assets"]), ALL)
         self.assertEqual(gt.latest_tag(), "v1.0.12")
         self.assertEqual(gt.deleted, [])
 
@@ -183,8 +205,8 @@ class SyncTests(unittest.TestCase):
         gt.upload_asset = lambda rid, name, data: seen.append(gt.release(rid)["draft"]) or plain(rid, name, data)
         errors, _ = self.run_sync(gh, gt, keep=1)
         self.assertEqual(errors, [])
-        self.assertEqual(seen, [True, True, True])
-        self.assertEqual(gt.published, [("v1.0.1", 3)])
+        self.assertEqual(seen, [True] * len(ALL))
+        self.assertEqual(gt.published, [("v1.0.1", len(ALL))])
 
     def test_a_dropped_connection_is_retried_without_doubling_a_file(self):
         for kept in (False, True):
@@ -193,7 +215,7 @@ class SyncTests(unittest.TestCase):
             gt.breaks["cinejoy-windows.exe"] = (OSError("reset"), kept, 1)
             errors, _ = self.run_sync(gh, gt, keep=1)
             self.assertEqual(errors, [])
-            self.assertEqual(sorted(a["name"] for a in gt.rels[0]["assets"]), ["SHA256SUMS.txt", "cinejoy-android.apk", "cinejoy-windows.exe"])
+            self.assertEqual(sorted(a["name"] for a in gt.rels[0]["assets"]), ALL)
 
     def test_a_copy_that_keeps_failing_stays_hidden_and_the_next_run_finishes_it(self):
         gh = FakeGitHub([gh_release(1), gh_release(2)])
@@ -205,7 +227,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual([t for t, _ in gt.published], ["v1.0.2"])
         errors, _ = self.run_sync(gh, gt, keep=2)
         self.assertEqual(errors, [])
-        self.assertEqual(gt.published[-1], ("v1.0.1", 3))
+        self.assertEqual(gt.published[-1], ("v1.0.1", len(ALL)))
         self.assertEqual(gt.created, ["v1.0.1", "v1.0.2"])
 
     def test_a_refusal_is_not_retried(self):
@@ -220,8 +242,89 @@ class SyncTests(unittest.TestCase):
         gh = FakeGitHub([gh_release(1, bad=True)])
         gt = mirror([1])
         errors, _ = self.run_sync(gh, gt, keep=1)
-        self.assertTrue(any("SHA256SUMS" in e for e in errors))
+        self.assertTrue(any("cinejoy-windows.exe is not the file that was signed" in e for e in errors))
         self.assertEqual(gt.created, [])
+
+    def test_a_list_that_was_not_signed_uploads_nothing(self):
+        gh = FakeGitHub([gh_release(60, signed=False)])
+        gt = mirror([60])
+        errors, _ = self.run_sync(gh, gt)
+        self.assertTrue(any("v1.0.60 has no SHA256SUMS.txt.sig" in e for e in errors))
+        self.assertEqual(gt.created, [])
+        gh = FakeGitHub([gh_release(59, signed=False)])
+        gt = mirror([59])
+        self.assertEqual(self.run_sync(gh, gt)[0], [])
+
+    def test_a_signature_from_another_key_uploads_nothing(self):
+        gh = FakeGitHub([gh_release(70)])
+        gt = mirror([70])
+        errors = gm.sync(gh, gt, 10, True, True, lambda _: None, sleep=lambda _: None)
+        self.assertTrue(any("key pinned in the apps" in e for e in errors))
+        self.assertEqual(gt.created, [])
+
+    def test_a_release_without_a_list_uploads_nothing(self):
+        release = gh_release(70)
+        release["assets"] = [a for a in release["assets"] if not a["name"].startswith("SHA256SUMS")]
+        gt = mirror([70])
+        errors, _ = self.run_sync(FakeGitHub([release]), gt)
+        self.assertTrue(any("v1.0.70 has no SHA256SUMS.txt" in e for e in errors))
+        self.assertEqual(gt.created, [])
+
+    def test_a_release_taken_back_on_github_is_taken_back_here_and_can_return(self):
+        releases = [gh_release(n) for n in range(1, 13)]
+        gh = FakeGitHub(releases)
+        gt = mirror(range(1, 13))
+        self.run_sync(gh, gt, prune=True)
+        releases[-1]["prerelease"] = True
+        errors, lines = self.run_sync(gh, gt, apply=False)
+        self.assertEqual(gt.latest_tag(), "v1.0.12")
+        self.assertIn("would take back v1.0.12, GitHub no longer offers it", lines)
+        errors, _ = self.run_sync(gh, gt, prune=True)
+        self.assertEqual(errors, [])
+        self.assertEqual(gt.latest_tag(), "v1.0.11")
+        self.assertEqual(len(next(r for r in gt.rels if r["tag_name"] == "v1.0.12")["assets"]), len(ALL))
+        releases[-1]["prerelease"] = False
+        errors, _ = self.run_sync(gh, gt, prune=True)
+        self.assertEqual(errors, [])
+        self.assertEqual(gt.latest_tag(), "v1.0.12")
+
+    def test_a_newest_release_deleted_on_github_is_no_longer_offered_here(self):
+        releases = [gh_release(n) for n in range(1, 13)]
+        gt = mirror(range(1, 13))
+        self.run_sync(FakeGitHub(releases), gt)
+        errors, _ = self.run_sync(FakeGitHub(releases[:-1]), gt)
+        self.assertEqual(errors, [])
+        self.assertEqual(gt.latest_tag(), "v1.0.11")
+        self.assertIn("v1.0.12", [r["tag_name"] for r in gt.rels])
+
+    def test_losing_releases_on_github_does_not_empty_the_mirror(self):
+        releases = [gh_release(n) for n in range(1, 13)]
+        gt = mirror(range(1, 13))
+        self.run_sync(FakeGitHub(releases), gt, prune=True)
+        for left in (releases[-1:], []):
+            self.run_sync(FakeGitHub(left), gt, prune=True)
+            self.assertEqual(len(gt.rels), 10)
+            self.assertEqual(gt.latest_tag(), "v1.0.12")
+        self.assertEqual(gt.deleted, [])
+
+    def test_refilling_an_older_release_does_not_make_it_the_latest(self):
+        gh = FakeGitHub([gh_release(n) for n in range(1, 13)])
+        gt = mirror(range(1, 13))
+        self.run_sync(gh, gt)
+        gt.delete_release(next(r["id"] for r in gt.rels if r["tag_name"] == "v1.0.8"))
+        errors, _ = self.run_sync(gh, gt)
+        self.assertEqual(errors, [])
+        self.assertEqual(gt.latest_tag(), "v1.0.12")
+        self.assertFalse(any(r["draft"] for r in gt.rels))
+
+    def test_a_mirror_file_swapped_for_one_of_the_same_size_is_found(self):
+        gh = FakeGitHub([gh_release(1), gh_release(2)])
+        gt = mirror([1, 2])
+        self.run_sync(gh, gt)
+        url = next(u for u in gt.files if u.startswith(f"https://mirror/{gt.rels[-1]['id']}/") and u.endswith(".exe"))
+        gt.files[url] = b"x" * len(gt.files[url])
+        errors, _ = self.run_sync(gh, gt)
+        self.assertTrue(any("gives out a different cinejoy-windows.exe" in e for e in errors))
 
     def test_wrong_tag_commit_is_skipped(self):
         gh = FakeGitHub([gh_release(1)])
@@ -402,7 +505,9 @@ class WorkflowTests(unittest.TestCase):
         publish = text[text.index("\n  publish-release:"):text.index("\n  mirror-release:")]
         job = text[text.index("\n  mirror-release:"):]
         self.assertIn('gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune', job)
-        self.assertIn("needs: publish-release", job)
+        self.assertIn("needs.publish-release.result == 'success'", job)
+        self.assertIn("needs.release-plan.outputs.go == 'false'", job)
+        self.assertNotIn("exit 0", job)
         self.assertNotIn("gh release", job)
         self.assertNotIn("GITEA", publish)
         self.assertNotIn("contents: write", job)
@@ -412,7 +517,24 @@ class WorkflowTests(unittest.TestCase):
             text = handle.read()
         self.assertIn('      - "release/**"\n', text[:text.index("pull_request:")])
         publish = text[text.index("\n  publish-release:"):text.index("\n  mirror-release:")]
-        self.assertIn("github.ref == 'refs/heads/main'", publish)
+        self.assertIn("if: github.ref == 'refs/heads/main' && needs.release-plan.outputs.go == 'true'", publish)
+        practice = text[text.index("\n  practice-release:"):text.index("\n  publish-release:")]
+        self.assertIn("github.ref != 'refs/heads/main'", practice)
+        for word in ("secrets.STABLE", "GITEA", "environment:", "contents: write"):
+            self.assertNotIn(word, practice)
+
+    def test_every_push_to_main_starts_a_build(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "build-and-release.yml"), "r", encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("paths-ignore", text)
+
+    def test_the_mirror_is_checked_every_day_from_main_only(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "mirror.yml"), "r", encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("schedule:", text)
+        self.assertIn("if: github.ref == 'refs/heads/main'", text)
+        self.assertIn('--wait-for "${GITHUB_SHA}" --keep 10 --apply --prune', text)
+        self.assertNotIn("contents: write", text)
 
 
 class HttpTests(unittest.TestCase):
