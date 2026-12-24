@@ -319,7 +319,10 @@ jobs:
               ios/CineJoy/AdBlockerRules.swift \
               ios/CineJoy/StartupPolicy.swift \
               -o "${RUNNER_TEMP}/cinejoy-macos-tests"
-            "${RUNNER_TEMP}/cinejoy-macos-tests"
+            "${RUNNER_TEMP}/cinejoy-macos-tests" || {
+              lldb --batch -o run -k "thread backtrace all" -k quit -- "${RUNNER_TEMP}/cinejoy-macos-tests" 2>&1 | head -200
+              return 1
+            }
           }
           release_app() {
             command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
