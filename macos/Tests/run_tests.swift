@@ -56,6 +56,12 @@ func testClosingAWindowAnswersThePage() {
     popup.close()
     assertTrue(waitUntil(5) { page.title == "no" }, "a window that closes answers the question of its page")
     assertTrue(popup.window?.sheets.isEmpty == true, "no question is left behind")
+    page.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+    page.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+    page.closeAllMediaPresentations(completionHandler: nil)
+    var answered = false
+    page.evaluateJavaScript("1") { _, _ in answered = true }
+    assertTrue(waitUntil(5) { answered }, "the page still answers after its window closed and its videos were stopped")
 }
 
 @main
