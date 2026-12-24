@@ -205,6 +205,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorRetryStatusText: TextView
     private lateinit var errorRetryButton: Button
     private var exoPlayerController: CineJoyExoPlayerController? = null
+    private var urlAfterPlayer: String? = null
     private lateinit var chromeClient: CineJoyWebChromeClient
     private lateinit var updater: GitHubUpdater
     private lateinit var derivedUserAgent: String
@@ -868,6 +869,10 @@ class MainActivity : AppCompatActivity() {
             onStateChanged = { nativeActive ->
                 if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized) {
                     cinejoyWebView.visibility = if (nativeActive) View.GONE else View.VISIBLE
+                    if (!nativeActive) {
+                        urlAfterPlayer?.let { cinejoyWebView.loadUrl(it) }
+                        urlAfterPlayer = null
+                    }
                 }
                 syncOrientationForRoute(nativeActive || isOnWatchRoute())
                 enterFullscreenImmersiveMode()
@@ -1413,12 +1418,17 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             isFocusableInTouchMode = true
         }
+        val behindPlayer = exoPlayerController?.isVisible() == true
+        freshWebView.visibility = if (behindPlayer) View.GONE else View.VISIBLE
         rootContainer.addView(freshWebView, 0)
         isWatchSurfaceActive = false
         isWebVideoPlaying = false
         isWebInputFocused = false
         attachWebViewComponents(freshWebView)
-        freshWebView.loadUrl(urlToLoad)
+        urlAfterPlayer = urlToLoad.takeIf { behindPlayer }
+        if (!behindPlayer) {
+            freshWebView.loadUrl(urlToLoad)
+        }
     }
 
     private fun attachBrandedSplashOverlay(backgroundColor: Int) {

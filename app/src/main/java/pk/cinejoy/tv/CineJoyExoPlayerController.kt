@@ -219,6 +219,7 @@ class CineJoyExoPlayerController(
     private var resumeAfterForeground = false
     private var resumePlayWhenReady = true
     private var retryCount = 0
+    private var lastFailurePositionMs = 0L
     private var currentFitMode: String = "contain"
     private var forceDisableTunneling = false
     private var hasReachedReady = false
@@ -300,7 +301,6 @@ class CineJoyExoPlayerController(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 hasReachedReady = true
-                retryCount = 0
                 clearReconnecting()
             } else if (playbackState == Player.STATE_BUFFERING) {
                 mainHandler.removeCallbacks(slowBufferNotice)
@@ -336,9 +336,7 @@ class CineJoyExoPlayerController(
                 val url = activeUrl
                 if (!url.isNullOrBlank()) {
                     forceDisableTunneling = true
-                    if (hasReachedReady) {
-                        savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
-                    }
+                    savePosition()
                     resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                     return
@@ -371,14 +369,14 @@ class CineJoyExoPlayerController(
                 closePlayer()
                 return
             }
+            savePosition()
+            retryCount = PlaybackRetryPolicy.retryCountAfterFailure(retryCount, savedPositionMs, lastFailurePositionMs)
+            lastFailurePositionMs = savedPositionMs
             val delayMs = PlaybackRetryPolicy.delayMs(temporary, retryCount)
             if (delayMs < 0L) {
                 notifyFatalPlaybackError()
                 closePlayer()
                 return
-            }
-            if (hasReachedReady) {
-                savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
             }
             retryCount++
             cancelPendingRetry()
@@ -395,9 +393,7 @@ class CineJoyExoPlayerController(
                 if (temporary && current != null) {
                     current.prepare()
                 } else {
-                    if (hasReachedReady && current != null) {
-                        savedPositionMs = current.currentPosition.coerceAtLeast(0L)
-                    }
+                    savePosition()
                     resumePlayWhenReady = PlaybackRetryPolicy.playWhenReadyForRetry(exoPlayer?.playWhenReady, resumePlayWhenReady)
                     prepareAndPlay(url, activeHeaders, savedPositionMs)
                 }
@@ -436,6 +432,10 @@ class CineJoyExoPlayerController(
         if (waitingForNetwork) {
             retryNow()
         }
+    }
+
+    private fun savePosition() {
+        savedPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: savedPositionMs
     }
 
     private fun retryNow() {
@@ -520,8 +520,8 @@ class CineJoyExoPlayerController(
     fun closePlayer() {
         cancelPendingRetry()
         clearReconnecting()
-        val finalPosMs = (if (hasReachedReady) exoPlayer?.currentPosition else savedPositionMs)
-            ?.coerceAtLeast(0L) ?: savedPositionMs
+        savePosition()
+        val finalPosMs = savedPositionMs
         val wasActive = activeUrl != null || isVisible()
         activeUrl = null
         activeHeaders = emptyMap()
@@ -563,9 +563,7 @@ class CineJoyExoPlayerController(
         clearReconnecting()
         val player = exoPlayer
         if (player != null) {
-            if (hasReachedReady) {
-                savedPositionMs = player.currentPosition.coerceAtLeast(0L)
-            }
+            savePosition()
             resumeAfterForeground = activeUrl != null
             resumePlayWhenReady = player.playWhenReady
             releasePlayerInstance()
@@ -613,6 +611,7 @@ class CineJoyExoPlayerController(
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
                 player?.play()
+                retryNow()
                 playerView.showController()
                 return true
             }

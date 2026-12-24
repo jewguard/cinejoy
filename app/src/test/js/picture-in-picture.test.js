@@ -451,6 +451,21 @@ for (const rel of APPLE) {
         assert.deepEqual(shown(), ["Hidden"]);
     });
 
+    test("subtitles still show in the small window after the player in it was replaced in " + rel, () => {
+        const p = applePip(rel);
+        const shown = (v) => v.textTracks.filter((t) => t.mode === "showing").flatMap((t) => t.cues.map((c) => c.text));
+        p.ctx.toggleWebKitPip(p.video);
+        const next = { ...p.video, textTracks: [], __cjPipTrack: undefined, webkitPresentationMode: "inline" };
+        p.ctx.toggleWebKitPip(next);
+        assert.deepEqual(shown(next), ["First line"]);
+        assert.equal(p.watchers.length, 1);
+        p.page.text = "Second line";
+        p.change();
+        assert.deepEqual(shown(next), ["Second line"]);
+        p.ctx.toggleWebKitPip(next);
+        assert.equal(p.watchers.length, 0);
+    });
+
     test("the system small window opens only for a playing video and always closes in " + rel, () => {
         const { ctx, video } = applePip(rel);
         assert.equal(ctx.mayTogglePip(video), true);

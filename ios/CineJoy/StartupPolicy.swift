@@ -13,6 +13,18 @@ enum StartupPolicy {
     static func retryOnNetworkReturn(wasLost: Bool, errorVisible: Bool, errorFromNetwork: Bool) -> Bool {
         return wasLost && errorVisible && errorFromNetwork
     }
+
+    static let smallWindowOpenJS = "Array.prototype.some.call(document.querySelectorAll('video'), function(v) { return v.webkitPresentationMode === 'picture-in-picture'; })"
+
+    static func allowSmallWindow(in preferences: NSObject) {
+        if preferences.responds(to: Selector(("_setAllowsPictureInPictureMediaPlayback:"))) {
+            preferences.setValue(true, forKey: "allowsPictureInPictureMediaPlayback")
+        }
+    }
+
+    static func maySuspendMedia(isIdle: Bool, smallWindowOpen: Bool?) -> Bool {
+        return isIdle && smallWindowOpen != true
+    }
 }
 
 enum PlaybackRetryRule {

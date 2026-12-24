@@ -23,7 +23,7 @@ function block(rel) {
     const start = src.indexOf("window.__cinejoyAttachVideoStallRecovery = function");
     const end = src.indexOf("var manifestExtRe", start);
     assert.ok(start >= 0 && end > start, "reconnect block missing in " + rel);
-    return src.slice(start, end) + "\nwindow.__test = { trackFetch: trackFetch, netStart: netStart, netEnd: netEnd };";
+    return src.slice(start, end) + "\nwindow.__test = { trackFetch: trackFetch, netStart: netStart, netEnd: netEnd, isLoadMethod: isLoadMethod };";
 }
 
 function element(tag) {
@@ -235,6 +235,60 @@ for (const rel of COPIES) {
         assert.equal(answered.reloads, 0);
         answered.run(10000);
         assert.equal(answered.reloads, 1);
+    });
+
+    test("a page that keeps saving its place does not hold back the rescue in " + rel, () => {
+        const src = source(rel);
+        const at = src.indexOf("window.fetch = function(input, init) {");
+        const hook = src.slice(at, src.indexOf("};", at) + 2);
+        const w = makeWorld(rel);
+        const done = { then(ok) { ok(); } };
+        const ctx = { window: {}, routeFetch: () => done, trackFetch: w.api.trackFetch, isLoadMethod: w.api.isLoadMethod };
+        vm.runInNewContext(hook, ctx);
+        w.freeze();
+        for (let i = 0; i < 5 && !w.reloads; i++) {
+            ctx.window.fetch("https://cinejoy.pk/place", { method: "POST" });
+            ctx.window.fetch({ url: "https://cinejoy.pk/place", method: "put" });
+            w.run(5000);
+        }
+        assert.equal(w.reloads, 1);
+        for (const [method, counts] of [["", true], [undefined, true], ["get", true], ["HEAD", true], ["POST", false], ["DELETE", false]]) {
+            assert.equal(w.api.isLoadMethod(method), counts, String(method));
+        }
+        assert.match(src, /if \(isLoadMethod\(this\._cjMethod\)\) \{\s*this\._cjCounted = true;\s*netStart\(\);/);
+    });
+
+    test("a page that asks for something now and then still gets its rescue after two minutes in " + rel, () => {
+        const w = makeWorld(rel);
+        w.api.trackFetch({ then(ok) { ok(); } });
+        w.freeze();
+        for (let i = 0; i < 5; i++) {
+            w.run(20000);
+            w.api.trackFetch({ then(ok) { ok(); } });
+        }
+        assert.equal(w.reloads, 0);
+        w.run(40000);
+        assert.equal(w.reloads, 1);
+    });
+
+    test("a plain video file that stops loading is rescued too, a slow one is left alone in " + rel, () => {
+        const dead = makeWorld(rel);
+        dead.video.currentSrc = "https://cinejoy.pk/movie.mp4";
+        dead.freeze();
+        dead.run(44000);
+        assert.equal(dead.reloads, 0);
+        dead.run(3000);
+        assert.equal(dead.reloads, 1);
+        const slow = makeWorld(rel);
+        slow.video.currentSrc = "https://cinejoy.pk/movie.mp4";
+        slow.freeze();
+        for (let i = 0; i < 10; i++) {
+            slow.run(30000);
+            slow.video.fire("progress");
+        }
+        assert.equal(slow.reloads, 0);
+        slow.run(46000);
+        assert.equal(slow.reloads, 1);
     });
 
     test("no reload before the video ever played, while paused, on other pages or without the site in " + rel, () => {

@@ -237,6 +237,16 @@ LR"CJJS2(    })();
         }
     })();
 
+    var watchHosts = [
+        "https://api2.wing.st",
+        "https://subs2.wing.st",
+        "https://imdb2.wing.st",
+        "https://recaps.wing.st",
+        "https://trailers.wing.st",
+        "https://api.introdb.app",
+        "https://api.theintrodb.org"
+    ];
+
     (function injectPreconnectHints() {
         try {
             var target = document.head || document.documentElement;
@@ -260,17 +270,8 @@ LR"CJJS2(    })();
                 link.setAttribute("data-cj-preconnect", "1");
                 target.appendChild(link);
             }
-            var watchHosts = [
 )CJJS2",
-LR"CJJS3(                "https://api2.wing.st",
-                "https://subs2.wing.st",
-                "https://imdb2.wing.st",
-                "https://recaps.wing.st",
-                "https://trailers.wing.st",
-                "https://api.introdb.app",
-                "https://api.theintrodb.org"
-            ];
-            if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
+LR"CJJS3(            if (location.pathname && location.pathname.indexOf("/watch/") !== -1) {
                 for (var w = 0; w < watchHosts.length; w++) {
                     var wLink = document.createElement("link");
                     wLink.rel = "preconnect";
@@ -297,15 +298,6 @@ LR"CJJS3(                "https://api2.wing.st",
             if (!target || target.querySelector("link[data-cj-watch-preconnect='1']")) {
                 return;
             }
-            var watchHosts = [
-                "https://api2.wing.st",
-                "https://subs2.wing.st",
-                "https://imdb2.wing.st",
-                "https://recaps.wing.st",
-                "https://trailers.wing.st",
-                "https://api.introdb.app",
-                "https://api.theintrodb.org"
-            ];
             for (var w = 0; w < watchHosts.length; w++) {
                 var wLink = document.createElement("link");
                 wLink.rel = "preconnect";
@@ -493,10 +485,7 @@ LR"CJJS5(                    return;
                         if (tryNudgeGap(nowTime)) {
                             stallAttempts++;
                             clearStallTimer();
-                            var gp = vid.play();
-                            if (gp && typeof gp.catch === "function") {
-                                gp.catch(function() {});
-                            }
+                            playQuietly(vid);
                         }
                     } catch (eGap) {}
                 }, 1500);
@@ -525,10 +514,7 @@ LR"CJJS5(                    return;
                             vid.currentTime = nowTime + 0.05;
                             lastProgressTime = vid.currentTime || 0;
                         }
-                        var p = vid.play();
-                        if (p && typeof p.catch === "function") {
-                            p.catch(function() {});
-                        }
+                        playQuietly(vid);
                     } catch (eRec) {}
                 }, stallAttempts < 3 ? 2500 : 10000);
             }
@@ -555,6 +541,7 @@ LR"CJJS5(                    return;
             });
             var watchTimer = null;
             var frozenSince = 0;
+            var loadedAt = 0;
             function hasPlayed() {
                 return !!vid.played && vid.played.length > 0;
             }
@@ -567,6 +554,11 @@ LR"CJJS5(                    return;
                     watchTimer = null;
                     setReconnectNote("");
                 }
+            }
+            function loadingStopped(frozenMs) {
+                return String(vid.currentSrc || "").indexOf("blob:") === 0
+                    ? netQuietMs(frozenMs >= 120000) >= 12000
+                    : Date.now() - Math.max(loadedAt, frozenSince) >= 45000;
             }
             function onFreezeTick() {
                 if (!isFrozen()) {
@@ -582,7 +574,7 @@ LR"CJJS5(                    return;
                     setReconnectNote(offline ? "No connection. Reconnecting..." : "Reconnecting...");
 )CJJS5",
 LR"CJJS40(                }
-                if (!offline && hasPlayed() && frozenMs >= 20000 && netQuietMs() >= 12000 && String(vid.currentSrc || "").indexOf("blob:") === 0) {
+                if (!offline && hasPlayed() && frozenMs >= 20000 && loadingStopped(frozenMs)) {
                     revivePlayer(vid, isFrozen);
                 }
             }
@@ -593,6 +585,7 @@ LR"CJJS40(                }
                 }
             }
             ["waiting", "stalled"].forEach(function(name) { vid.addEventListener(name, startFreezeWatch); });
+            vid.addEventListener("progress", function() { loadedAt = Date.now(); });
             ["playing", "pause", "ended", "emptied", "error"].forEach(function(name) { vid.addEventListener(name, stopFreezeWatch); });
             if (vid.readyState > 0 && vid.readyState < 3 && !vid.paused) {
                 startFreezeWatch();
@@ -627,6 +620,15 @@ LR"CJJS30(            if (!window.__cjStallOnlineBound) {
     var netHoldUntil = 0;
     var plainFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
     var reviveBusy = false;
+    function playQuietly(vid) {
+        var started = vid.play();
+        if (started && typeof started.catch === "function") {
+            started.catch(function() {});
+        }
+    }
+    function isLoadMethod(method) {
+        return /^(GET|HEAD)$/i.test(method || "GET");
+    }
     function netStart() {
         netActive++;
         netQuietSince = Date.now();
@@ -643,10 +645,10 @@ LR"CJJS30(            if (!window.__cjStallOnlineBound) {
         pending.then(function() { netEnd(45000); }, function() { netEnd(0); });
         return pending;
     }
-    function netQuietMs() {
+    function netQuietMs(late) {
         var now = Date.now();
         var sinceMs = now - netQuietSince;
-        return ((netActive > 0 && sinceMs < 60000) || now < netHoldUntil) ? 0 : sinceMs;
+        return ((netActive > 0 && sinceMs < 60000) || (!late && now < netHoldUntil)) ? 0 : sinceMs;
     }
     function setReconnectNote(text) {
         try {
@@ -758,10 +760,7 @@ LR"CJJS41(                at: Date.now(),
                     if (Math.abs((vid.currentTime || 0) - target) > 2) {
                         vid.currentTime = target;
                     }
-                    var again = vid.play();
-                    if (again && typeof again.catch === "function") {
-                        again.catch(function() {});
-                    }
+                    playQuietly(vid);
                 }
                 var found = !info.sub || !!shownSubtitle(vid);
                 for (var i = 0; !found && vid.textTracks && i < vid.textTracks.length; i++) {
@@ -1383,6 +1382,9 @@ LR"CJJS11(                            : isGatewayRetryStatus(response.status);
                 return execAttempt(0);
             };
             window.fetch = function(input, init) {
+                if (!isLoadMethod((init && init.method) || (input && input.method))) {
+                    return routeFetch(input, init);
+                }
                 return trackFetch(routeFetch(input, init));
             };
         }
@@ -1582,8 +1584,10 @@ LR"CJJS13(                                if (delay >= 0) {
                     this._cjCountBound = true;
                     this.addEventListener("loadend", function() { endCount(this); });
                 }
-                this._cjCounted = true;
-                netStart();
+                if (isLoadMethod(this._cjMethod)) {
+                    this._cjCounted = true;
+                    netStart();
+                }
                 try {
                     return origXhrSend.apply(this, arguments);
                 } catch (eSend) {
@@ -2945,15 +2949,15 @@ LR"CJJS27(            if (contentReadySent) {
                             }
                         });
                         boundTrackMo.observe(vid, { childList: true, subtree: false });
-                        if (vid.parentElement) {
-                            boundParentMo = new MutationObserver(function() {
-                                if (!document.body || !document.body.contains(vid)) {
-                                    detachVideoObserver();
-                                    syncBodyObserver(location.pathname.indexOf("/watch/") !== -1);
-                                    scheduleImmediateRefresh();
-                                }
-                            });
-                            boundParentMo.observe(vid.parentElement, { childList: true, subtree: false });
+                        boundParentMo = new MutationObserver(function() {
+                            if (!document.body || !document.body.contains(vid)) {
+                                detachVideoObserver();
+                                syncBodyObserver(location.pathname.indexOf("/watch/") !== -1);
+                                scheduleImmediateRefresh();
+                            }
+                        });
+                        for (var up = vid.parentElement; up; up = up.parentElement) {
+                            boundParentMo.observe(up, { childList: true });
                         }
                     }
                 }

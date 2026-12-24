@@ -545,15 +545,15 @@ object PlatformWebEngine {
                             }
                         });
                         boundTrackMo.observe(vid, { childList: true, subtree: false });
-                        if (vid.parentElement) {
-                            boundParentMo = new MutationObserver(function() {
-                                if (!document.body || !document.body.contains(vid)) {
-                                    detachVideoObserver();
-                                    syncBodyObserver(isWatchRoute());
-                                    scheduleImmediateRefresh();
-                                }
-                            });
-                            boundParentMo.observe(vid.parentElement, { childList: true, subtree: false });
+                        boundParentMo = new MutationObserver(function() {
+                            if (!document.body || !document.body.contains(vid)) {
+                                detachVideoObserver();
+                                syncBodyObserver(isWatchRoute());
+                                scheduleImmediateRefresh();
+                            }
+                        });
+                        for (var up = vid.parentElement; up; up = up.parentElement) {
+                            boundParentMo.observe(up, { childList: true });
                         }
                     }
                 }

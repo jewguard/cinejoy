@@ -491,13 +491,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         }
     }
 
-    func windowDidMiniaturize(_ notification: Notification) {
-        webView.requestMediaPlaybackState { [weak self] state in
-            guard let self = self, self.window?.isMiniaturized == true else { return }
-            if state == .none || state == .paused {
-                self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+    private func suspendIdleMedia(while isHidden: @escaping (NSWindow) -> Bool) {
+        webView.evaluateJavaScript(StartupPolicy.smallWindowOpenJS) { [weak self] raw, _ in
+            self?.webView.requestMediaPlaybackState { [weak self] state in
+                guard let self = self, let win = self.window, isHidden(win) else { return }
+                if StartupPolicy.maySuspendMedia(isIdle: state == .none || state == .paused, smallWindowOpen: raw as? Bool) {
+                    self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+                }
             }
         }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        suspendIdleMedia { $0.isMiniaturized }
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
@@ -509,14 +515,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     func windowDidChangeOcclusionState(_ notification: Notification) {
         guard let win = window else { return }
         if !win.occlusionState.contains(.visible) {
-            webView.requestMediaPlaybackState { [weak self] state in
-                guard let self = self,
-                      let w = self.window,
-                      !w.occlusionState.contains(.visible) else { return }
-                if state == .none || state == .paused {
-                    self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-                }
-            }
+            suspendIdleMedia { !$0.occlusionState.contains(.visible) }
         } else if !win.isMiniaturized {
             webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         }
@@ -559,6 +558,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         config.websiteDataStore = .default()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
+        StartupPolicy.allowSmallWindow(in: config.preferences)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.applicationNameForUserAgent = dynamicMacSafariApplicationName()
 
