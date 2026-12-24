@@ -12,9 +12,16 @@ adb shell dumpsys package com.android.webview 2>/dev/null | grep -m1 versionName
 adb shell dumpsys package com.android.chrome 2>/dev/null | grep -m1 versionName
 adb shell input keyevent 82
 adb logcat -c
-for mode in again later crash; do
+for mode in font fontfixed; do
+  adb shell settings put system font_scale 1.0
   adb shell am force-stop probe.timers
   adb shell am start -n probe.timers/.Main --es mode "${mode}"
-  sleep 35
+  sleep 14
+  adb shell input keyevent 3
+  sleep 4
+  adb shell settings put system font_scale 1.3
+  sleep 2
+  adb shell am start -n probe.timers/.Main --es mode "${mode}"
+  sleep 16
 done
-adb logcat -d | grep -E "PROBE|FATAL|AndroidRuntime: (java|Caused)" | head -60
+adb logcat -d | grep -E "PROBE   |FATAL|AndroidRuntime: (java|Caused)" | head -60

@@ -17,6 +17,8 @@ public class Main extends Activity {
     String mode;
     WebView view;
     boolean gone;
+    static int windows;
+    boolean paused;
 
     void say(String text) {
         Log.i("PROBE", "api " + android.os.Build.VERSION.SDK_INT + " " + mode + " " + text);
@@ -72,6 +74,17 @@ public class Main extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         mode = getIntent().getStringExtra("mode");
+        if (mode.startsWith("font")) {
+            windows++;
+            view = make();
+            setContentView(view);
+            if (mode.equals("fontfixed")) {
+                view.resumeTimers();
+            }
+            view.loadDataWithBaseURL("https://probe.invalid/", PAGE, "text/html", "utf-8", null);
+            again();
+            return;
+        }
         open();
         handler.postDelayed(() -> count("first page", () -> {
             view.onPause();
@@ -95,5 +108,46 @@ public class Main extends Activity {
                 }
             });
         }), 6000);
+    }
+
+    void again() {
+        final int window = windows;
+        count("window " + window, () -> {
+            if (!isDestroyed()) {
+                again();
+            }
+        });
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (paused) {
+            paused = false;
+            view.resumeTimers();
+            view.onResume();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (mode.startsWith("font")) {
+            handler.postDelayed(() -> {
+                paused = true;
+                view.onPause();
+                view.pauseTimers();
+            }, 150);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mode.startsWith("font")) {
+            handler.removeCallbacksAndMessages(null);
+            view.loadUrl("about:blank");
+            view.destroy();
+        }
+        super.onDestroy();
     }
 }
