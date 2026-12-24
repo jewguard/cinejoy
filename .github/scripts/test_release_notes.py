@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from release_notes import MAX_ITEM_LEN, MAX_ITEMS, build_notes, main, plain, written_sections
+from release_notes import MAX_ITEM_LEN, MAX_ITEMS, build_notes, main, plain, short_item, written_sections
 
 NEXT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "NEXT_RELEASE.md")
 FOOTER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "RELEASE_NOTES.md")
@@ -36,6 +36,13 @@ class ReleaseNotesTest(unittest.TestCase):
         item = notes.splitlines()[1]
         self.assertLessEqual(len(item), 2 + 60 + 3)
         self.assertTrue(item.endswith("..."))
+
+    def test_names_keep_their_own_capitals(self):
+        self.assertEqual(short_item("iPhone videos stay paused"), "iPhone videos stay paused")
+        self.assertEqual(short_item("Fix macOS window title"), "macOS window title")
+        self.assertEqual(short_item("fix the splash"), "The splash")
+        written = written_sections("### Fixed\n- iPhone videos stay paused\n")
+        self.assertEqual(written["Fixed"], ["iPhone videos stay paused"])
 
     def test_nothing_to_list_uses_a_plain_line(self):
         self.assertEqual(build_notes([]), "### Fixed\n- Stability and playback improvements\n")

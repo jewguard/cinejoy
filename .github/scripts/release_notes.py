@@ -28,7 +28,8 @@ def short_item(text):
     clean = LEAD_WORD_RE.sub("", clean)
     if not clean:
         return ""
-    clean = clean[0].upper() + clean[1:]
+    if clean.split(" ", 1)[0].islower():
+        clean = clean[0].upper() + clean[1:]
     if len(clean) > MAX_ITEM_LEN:
         cut = clean[:MAX_ITEM_LEN].rsplit(" ", 1)[0]
         clean = cut.rstrip(" ,-") + "..."
