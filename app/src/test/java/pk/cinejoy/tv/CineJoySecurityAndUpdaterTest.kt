@@ -910,6 +910,7 @@ class CineJoySecurityAndUpdaterTest {
         var github: ByteArray? = null
         var gitea: ByteArray? = null
         val fetchedFiles = mutableListOf<String>()
+        var broken: (String) -> Boolean = { false }
         private val apk = "mock-signed-apk-payload".toByteArray()
         private val sums = (
             MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) } +
@@ -938,6 +939,9 @@ class CineJoySecurityAndUpdaterTest {
                 }
                 sumsPublicKey = Base64.getEncoder().encodeToString(key.public.encoded)
                 httpFetchExecutor = { url, _ ->
+                    if (broken(url)) {
+                        throw java.io.IOException("cut off")
+                    }
                     when {
                         url == GitHubUpdater.LATEST_RELEASE_URL ->
                             github?.let { HttpFetchResponse(200, emptyMap(), it) } ?: HttpFetchResponse(404)
@@ -1036,6 +1040,41 @@ class CineJoySecurityAndUpdaterTest {
         }
         updater.shutdown()
         restarted.shutdown()
+    }
+
+    @Test
+    fun updaterAsksTheMirrorWhenAGithubFileCannotBeFetched() {
+        for (file in listOf("SHA256SUMS.txt", "SHA256SUMS.txt.sig", "cinejoy-firestick.apk")) {
+            withUpdaterFeed { feed ->
+                feed.github = feed.release("v1.0.8", onGithub = true)
+                feed.gitea = feed.release("v1.0.8")
+                feed.broken = { it.startsWith("https://github.com/") && it.endsWith("/$file") }
+                val updater = feed.updater("1.0.6") { "1.0.8" }
+                val result = updater.checkForUpdateBlocking(manual = false)
+                assertEquals(file, UpdateCheckStatus.AVAILABLE, result.status)
+                assertEquals(file, UpdateSource.GITEA, result.source)
+                assertTrue(file, File(result.staged!!.apkPath).isFile)
+                feed.broken = { true }
+                assertEquals(file, UpdateCheckStatus.OFFLINE, updater.checkForUpdateBlocking(manual = true).status)
+                updater.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun updaterTellsTheScreenWhenAReadyUpdateIsWithdrawn() = withUpdaterFeed { feed ->
+        feed.github = feed.release("v1.0.8", onGithub = true)
+        val updater = feed.updater("1.0.6") { "1.0.8" }
+        assertFalse(updater.nothingIsReady(updater.checkForUpdateBlocking(manual = false)))
+        feed.github = null
+        feed.gitea = feed.release("v1.0.6")
+        assertFalse(updater.nothingIsReady(updater.checkForUpdateBlocking(manual = false)))
+        assertFalse(updater.nothingIsReady(UpdateCheckResult(UpdateCheckStatus.UP_TO_DATE, null, "Auto update disabled.")))
+        feed.gitea = null
+        assertFalse(updater.nothingIsReady(updater.checkForUpdateBlocking(manual = true)))
+        feed.github = feed.release("v1.0.6", onGithub = true)
+        assertTrue(updater.nothingIsReady(updater.checkForUpdateBlocking(manual = false)))
+        updater.shutdown()
     }
 
     @Test

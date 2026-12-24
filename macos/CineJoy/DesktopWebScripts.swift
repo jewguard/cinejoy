@@ -2492,7 +2492,7 @@ enum DesktopWebScripts {
             if (Object.prototype.hasOwnProperty.call(res, "latestVersion")) {
                 st.latestVersion = res.latestVersion ? String(res.latestVersion) : null;
             }
-            if (typeof res.source === "string") {
+            if (res.source && typeof res.source === "string") {
                 st.updateSource = res.source;
                 st.updateSourceLabel = formatUpdateSourceLabel(res.source, res.sourceLabel);
             }

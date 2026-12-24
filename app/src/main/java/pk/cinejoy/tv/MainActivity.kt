@@ -242,6 +242,7 @@ class MainActivity : AppCompatActivity() {
     private var blankWatchdogGeneration = 0L
     private var blankReloadAttemptedUrl: String? = null
     private var pendingUpdateBannerJson: String? = null
+    private var updateReachedPage = false
     private var updatePeriodicRunnable: Runnable? = null
     private var updaterScheduled = false
     private var needsWebViewRecreation = false
@@ -516,6 +517,7 @@ class MainActivity : AppCompatActivity() {
             if (!::cinejoyWebView.isInitialized) {
                 return@checkForUpdateDetailedAsync
             }
+            removeWithdrawnUpdateBanner(result)
             val currentUrl = cinejoyWebView.url ?: return@checkForUpdateDetailedAsync
             if (!AdBlockerFilter.isCineJoyHttpsUrl(currentUrl)) {
                 return@checkForUpdateDetailedAsync
@@ -917,8 +919,23 @@ class MainActivity : AppCompatActivity() {
             if (result.status == UpdateCheckStatus.AVAILABLE && result.staged != null) {
                 pendingUpdateBannerJson = result.staged.toBannerJson()
                 pushUpdateBannerIfReady()
+            } else if (removeWithdrawnUpdateBanner(result)) {
+                SpatialNavigationEngine.deliverUpdateCheckResult(cinejoyWebView, result.toResultJson())
             }
         }
+    }
+
+    private fun removeWithdrawnUpdateBanner(result: UpdateCheckResult): Boolean {
+        if (!updater.nothingIsReady(result)) {
+            return false
+        }
+        pendingUpdateBannerJson = null
+        if (!updateReachedPage || !::cinejoyWebView.isInitialized) {
+            return false
+        }
+        updateReachedPage = false
+        SpatialNavigationEngine.showUpdateBanner(cinejoyWebView, "null")
+        return true
     }
 
     private fun schedulePeriodicUpdateChecks() {
@@ -1205,6 +1222,7 @@ class MainActivity : AppCompatActivity() {
         if (!AdBlockerFilter.isCineJoyHttpsUrl(currentUrl)) {
             return
         }
+        updateReachedPage = true
         SpatialNavigationEngine.showUpdateBanner(cinejoyWebView, json)
     }
 

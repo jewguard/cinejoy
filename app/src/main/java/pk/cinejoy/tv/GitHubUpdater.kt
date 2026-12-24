@@ -20,6 +20,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.nio.file.Files
@@ -925,6 +926,10 @@ class GitHubUpdater(
         return result
     }
 
+    internal fun nothingIsReady(result: UpdateCheckResult): Boolean {
+        return result.status == UpdateCheckStatus.UP_TO_DATE && latestStaged == null
+    }
+
     private fun headerIgnoreCase(headers: Map<String, String>, targetKey: String): String? {
         for ((k, v) in headers) {
             if (k.equals(targetKey, ignoreCase = true)) {
@@ -1194,9 +1199,9 @@ class GitHubUpdater(
             return SourceAttemptOutcome(shouldFallbackToMirror = true, verificationFailed = true)
         }
 
-        val sumsText = downloadSmallText(sumsDownloadUrl, source)
+        val sumsText = nullWhenCutOff { downloadSmallText(sumsDownloadUrl, source) }
             ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
-        val sigText = downloadSmallText(sigDownloadUrl, source)
+        val sigText = nullWhenCutOff { downloadSmallText(sigDownloadUrl, source) }
             ?: return SourceAttemptOutcome(shouldFallbackToMirror = true)
         if (!StableSumsSignature.verify(sumsText, sigText, sumsPublicKey)) {
             return SourceAttemptOutcome(shouldFallbackToMirror = true, verificationFailed = true)
@@ -1217,7 +1222,7 @@ class GitHubUpdater(
             if (tempFile.exists()) {
                 tempFile.delete()
             }
-            val computedSha = downloadAndHash(apkDownloadUrl, tempFile, source) ?: run {
+            val computedSha = nullWhenCutOff { downloadAndHash(apkDownloadUrl, tempFile, source) } ?: run {
                 tempFile.delete()
                 return SourceAttemptOutcome(shouldFallbackToMirror = true)
             }
@@ -1312,6 +1317,17 @@ class GitHubUpdater(
                 lastCheckedAtMs = nowMs
             )
         )
+    }
+
+    private fun nullWhenCutOff(work: () -> String?): String? {
+        return try {
+            work()
+        } catch (error: IOException) {
+            if (isShutdown.get()) {
+                throw error
+            }
+            null
+        }
     }
 
     private fun fetchAndStageLatestDetailed(manual: Boolean): UpdateCheckResult {
