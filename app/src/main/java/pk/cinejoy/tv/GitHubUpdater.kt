@@ -155,6 +155,8 @@ class GitHubUpdater(
             return left.coerceIn(UPDATE_INITIAL_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS)
         }
         const val MANUAL_CHECK_COOLDOWN_MS = 12_000L
+        @Suppress("DEPRECATION")
+        const val ARCHIVE_SIGNER_FLAGS = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         private const val SHA256SUMS_NAME = "SHA256SUMS.txt"
         private const val MAX_METADATA_BYTES = 1024L * 1024L
         private const val MAX_DOWNLOAD_BYTES = 200L * 1024L * 1024L
@@ -1562,7 +1564,7 @@ class GitHubUpdater(
             val archiveVersionName: String?
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val installedInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, ARCHIVE_SIGNER_FLAGS)
                     ?: return false
                 if (archiveInfo.packageName != appContext.packageName) {
                     return false
