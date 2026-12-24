@@ -978,17 +978,17 @@ class GitHubUpdater(
         }
     }
 
-    private fun newerStagedUpdate(candidateVersion: String, source: UpdateSource): StagedUpdateInfo? {
+    private fun stagedUpdateNewerThan(mirrorVersion: String): StagedUpdateInfo? {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val staged = latestStaged ?: StagedUpdateInfo(
             version = prefs.getString(KEY_STAGED_VERSION, null) ?: return null,
             apkPath = prefs.getString(KEY_STAGED_PATH, null) ?: return null,
             sha256 = prefs.getString(KEY_STAGED_SHA, null) ?: return null,
             changelog = ChangelogSummary(emptyList(), emptyList(), emptyList()),
-            source = source
+            source = UpdateSource.GITEA
         )
         if (!isNewerVersion("v${staged.version}", currentVersion) ||
-            !isNewerVersion("v${staged.version}", candidateVersion)
+            !isNewerVersion("v${staged.version}", mirrorVersion)
         ) {
             return null
         }
@@ -1100,15 +1100,12 @@ class GitHubUpdater(
             return SourceAttemptOutcome(shouldFallbackToMirror = true)
         }
         val cleanTagVer = tagName.drop(1)
-        val newerStaged = newerStagedUpdate(cleanTagVer, source)
+        val newerStaged = if (isGithub) null else stagedUpdateNewerThan(cleanTagVer)
         if (newerStaged != null) {
             val nowMs = currentEpochMs()
             lastSource = source
             lastLatestVersion = newerStaged.version
             lastCheckedAtMs = nowMs
-            if (isGithub && !responseEtag.isNullOrBlank()) {
-                sessionEtag = responseEtag
-            }
             return SourceAttemptOutcome(
                 terminalResult = UpdateCheckResult(
                     status = UpdateCheckStatus.AVAILABLE,
@@ -1126,6 +1123,7 @@ class GitHubUpdater(
             lastSource = source
             lastLatestVersion = cleanTagVer
             lastCheckedAtMs = nowMs
+            clearStagedState()
             if (isGithub && !responseEtag.isNullOrBlank()) {
                 prefs.edit()
                     .putString(KEY_ETAG_VERSION, currentVersion)

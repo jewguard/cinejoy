@@ -1019,6 +1019,26 @@ class CineJoySecurityAndUpdaterTest {
     }
 
     @Test
+    fun updaterDropsAStagedUpdateThatGithubWithdrew() = withUpdaterFeed { feed ->
+        feed.github = feed.release("v1.0.8", onGithub = true)
+        val updater = feed.updater("1.0.6") { "1.0.8" }
+        val staged = updater.checkForUpdateBlocking(manual = false).staged!!
+        feed.github = feed.release("v1.0.6", onGithub = true)
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, updater.checkForUpdateBlocking(manual = false).status)
+        assertFalse(File(staged.apkPath).exists())
+        feed.github = null
+        feed.gitea = feed.release("v1.0.6")
+        val restarted = feed.updater("1.0.6") { "1.0.8" }
+        for (later in listOf(updater, restarted)) {
+            val result = later.checkForUpdateBlocking(manual = true)
+            assertEquals(UpdateCheckStatus.UP_TO_DATE, result.status)
+            assertNull(result.staged)
+        }
+        updater.shutdown()
+        restarted.shutdown()
+    }
+
+    @Test
     fun updaterNeverSaysUpToDateAfterAnUnsignedGithubRelease() = withUpdaterFeed { feed ->
         feed.github = feed.release("v1.0.8", onGithub = true, signed = false)
         feed.gitea = feed.release("v1.0.7")

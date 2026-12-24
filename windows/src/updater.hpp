@@ -1118,13 +1118,10 @@ inline std::optional<UpdateCheckOutcome> tryCheckAndStageFromSource(
         return std::nullopt;
     }
     const std::string cleanVersion = tagName.substr(1);
-    const bool stagedIsNewer = !alreadyStagedVersion.empty() &&
+    const bool stagedIsNewer = !isGithub && !alreadyStagedVersion.empty() &&
         updater::isNewerVersion("v" + alreadyStagedVersion, currentVersion) &&
         updater::isNewerVersion("v" + alreadyStagedVersion, cleanVersion);
     if (stagedIsNewer) {
-        if (isGithub && !responseEtag.empty() && cancelCtx) {
-            cancelCtx->setSessionEtag(responseEtag);
-        }
         return UpdateCheckOutcome{
             updater::UpdateCheckStatus::Available,
             std::nullopt,

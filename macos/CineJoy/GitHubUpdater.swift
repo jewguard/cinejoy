@@ -1447,14 +1447,12 @@ final class GitHubUpdater {
             return .fallbackToMirror
         }
         let cleanVersion = String(tagName.dropFirst())
-        if let existing = alreadyStaged,
+        if !isGithub,
+           let existing = alreadyStaged,
            Self.isNewerVersion(tag: "v" + existing.version, currentVersion: currentVersion),
            Self.isNewerVersion(tag: "v" + existing.version, currentVersion: cleanVersion),
            Self.isStagedUpdateIntact(existing, updatesRoot: updatesRoot) {
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-            if isGithub {
-                setSessionEtag(metaResult.etag)
-            }
             checkLock.lock()
             _lastSource = source
             _lastLatestVersion = existing.version

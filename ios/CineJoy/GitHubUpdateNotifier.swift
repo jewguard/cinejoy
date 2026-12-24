@@ -910,10 +910,11 @@ final class GitHubUpdateNotifier {
                     self.lock.lock()
                     let shownNotice = self.latestNotice
                     self.lock.unlock()
-                    if let kept = shownNotice,
+                    if !isGithub,
+                       let kept = shownNotice,
                        Self.isNewer(tag: "v" + kept.version, than: self.currentVersion),
                        Self.isNewer(tag: "v" + kept.version, than: cleanVer) {
-                        self.finishWithAvailableNotice(kept, source: source, responseEtag: nil)
+                        self.finishWithAvailableNotice(kept, source: .gitea, responseEtag: nil)
                         return
                     }
                     if !Self.isNewer(tag: tag, than: self.currentVersion) {
