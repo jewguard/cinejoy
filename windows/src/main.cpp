@@ -729,9 +729,21 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
     }
     DWORD style = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
     if (enable) {
+        MONITORINFO mi{sizeof(MONITORINFO)};
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            return;
+        }
         GetWindowPlacement(hwnd, &gState->savedPlacement);
         SetWindowLongW(hwnd, GWL_STYLE, (style & ~(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE)) | WS_POPUP | WS_VISIBLE);
-        cinejoy::window_modes::coverMonitor(hwnd, SWP_FRAMECHANGED);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            mi.rcMonitor.right - mi.rcMonitor.left,
+            mi.rcMonitor.bottom - mi.rcMonitor.top,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+        );
         gState->isBorderlessFullscreen = true;
         gState->pendingExitFullscreen = false;
     } else {
@@ -751,12 +763,6 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
         leavePageFullscreen();
     }
     resizeWebView();
-}
-
-void fitFullscreenToMonitor(HWND hwnd) {
-    if (gState && gState->isBorderlessFullscreen && !IsIconic(hwnd)) {
-        cinejoy::window_modes::coverMonitor(hwnd, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
 }
 
 void setPictureInPictureMode(HWND hwnd, bool enable) {
@@ -2793,7 +2799,6 @@ void handleRestoreFromMinimize() {
             gState->pendingExitFullscreen = false;
             setBorderlessFullscreen(gState->hwnd, false);
         }
-        fitFullscreenToMonitor(gState->hwnd);
         if (gState->webview) {
             if (gState->isWebViewSuspended) {
                 ComPtr<ICoreWebView2_3> wv3;
@@ -2896,9 +2901,6 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             resizeWebView();
             return 0;
         }
-        case WM_DISPLAYCHANGE:
-            fitFullscreenToMonitor(hwnd);
-            break;
         case WM_COMMAND:
             if (LOWORD(wParam) == kRetryButtonId) {
                 retryNavigationNow(hwnd);
