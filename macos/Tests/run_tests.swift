@@ -752,6 +752,56 @@ enum MacTestRunner {
             laggingUpdater.shutdown()
         }
 
+        for (target, backTag, manual) in [(targetApp, "v1.0.6", false), (targetApp, "v1.0.6", true), (readOnlyTarget, "v1.0.7", false), (readOnlyTarget, "v1.0.7", true)] {
+            let name = "case-withdrawn-\(backTag)-\(manual)"
+            var githubTag = "v1.0.8"
+            var githubNotModified = false
+            let withdrawnUpdater = GitHubUpdater(
+                currentVersion: "1.0.6",
+                updatesRootOverride: updatesRoot.appendingPathComponent(name, isDirectory: true),
+                targetBundleOverride: target,
+                mockTransport: { req in
+                    let abs = req.url?.absoluteString ?? ""
+                    if abs == GitHubUpdater.latestReleaseAPIURL.absoluteString {
+                        if githubNotModified {
+                            return MacFetchResult(statusCode: 304)
+                        }
+                        let payload = String(data: validGiteaPayload, encoding: .utf8)!
+                            .replacingOccurrences(of: "https://git.jewguard.dev/admin/cinejoy/", with: "https://github.com/jewguard/cinejoy/")
+                            .replacingOccurrences(of: "v1.0.8", with: githubTag)
+                        return MacFetchResult(statusCode: 200, data: payload.data(using: .utf8)!)
+                    }
+                    let same = abs
+                        .replacingOccurrences(of: "https://github.com/jewguard/cinejoy/", with: "https://git.jewguard.dev/admin/cinejoy/")
+                        .replacingOccurrences(of: "v1.0.7", with: "v1.0.8")
+                    if same == mirrorSumsURL {
+                        return MacFetchResult(statusCode: 200, data: validSumsData)
+                    }
+                    if same == mirrorSigURL {
+                        return MacFetchResult(statusCode: 200, data: validSigData)
+                    }
+                    if same == mirrorAssetURL {
+                        return MacFetchResult(statusCode: 200, data: archiveData)
+                    }
+                    return nil
+                }
+            )
+            withdrawnUpdater.sumsPublicKeyOverride = testPublicKey
+            assertEqual(runMacCheck(withdrawnUpdater, manual: false).staged?.version ?? "", "1.0.8", "macOS \(name) gets the release first")
+            withdrawnUpdater.armDeferredApply()
+            assertEqual(withdrawnUpdater.isDeferredApplyArmed, target == targetApp, "macOS \(name) installs when the app closes")
+            githubTag = backTag
+            let backRes = runMacCheck(withdrawnUpdater, manual: manual)
+            let kept = backTag == "v1.0.7" ? "1.0.7" : ""
+            assertEqual(withdrawnUpdater.stagedUpdate?.version ?? "", kept, "macOS \(name) lets go of a release GitHub took back")
+            assertTrue(!withdrawnUpdater.isDeferredApplyArmed, "macOS \(name) no longer installs it when the app closes")
+            assertEqual(backRes.status, kept.isEmpty ? .upToDate : .available, "macOS \(name) answers with what GitHub offers now")
+            githubNotModified = true
+            _ = runMacCheck(withdrawnUpdater, manual: false)
+            assertEqual(withdrawnUpdater.stagedUpdate?.version ?? "", kept, "macOS \(name) does not bring it back")
+            withdrawnUpdater.shutdown()
+        }
+
         let unsignedGithubPayload = String(data: unsignedGiteaPayload, encoding: .utf8)!
             .replacingOccurrences(of: "https://git.jewguard.dev/admin/cinejoy/", with: "https://github.com/jewguard/cinejoy/")
             .data(using: .utf8)!

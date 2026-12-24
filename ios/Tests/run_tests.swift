@@ -696,6 +696,39 @@ enum IOSTestRunner {
             laggingNotifier.cancel()
         }
 
+        func iosOnGithub(_ payload: Data) -> Data {
+            return String(data: payload, encoding: .utf8)!
+                .replacingOccurrences(of: "https://git.jewguard.dev/admin/cinejoy/", with: "https://github.com/jewguard/cinejoy/")
+                .data(using: .utf8)!
+        }
+        var iosGithubTag = "v1.0.8"
+        var iosGithubCode = 200
+        let withdrawnNotifier = GitHubUpdateNotifier(
+            currentVersion: "1.0.6",
+            defaults: iosOfflineDefs,
+            metadataFetcher: { req, completion in
+                let abs = req.url?.absoluteString ?? ""
+                if abs == GitHubUpdateNotifier.latestReleaseAPIURL.absoluteString {
+                    completion(iosGithubCode, iosGithubCode == 200 ? iosOnGithub(iosMirrorPayload(iosGithubTag)) : nil, "\"\(iosGithubTag)\"")
+                } else if abs == GitHubUpdateNotifier.latestGiteaReleaseAPIURL.absoluteString {
+                    completion(200, iosMirrorPayload("v1.0.6"), nil)
+                } else {
+                    completion(serveSigned(abs) == nil ? 0 : 200, serveSigned(abs), nil)
+                }
+            }
+        )
+        withdrawnNotifier.sumsPublicKeyOverride = iosTestPublicKey
+        assertEqual(runIOSCheck(withdrawnNotifier).status, .available, "iOS offers the release while GitHub does")
+        iosGithubTag = "v1.0.6"
+        assertEqual(runIOSCheck(withdrawnNotifier).status, .upToDate, "iOS follows GitHub when it takes a release back")
+        for code in [304, 404] {
+            iosGithubCode = code
+            let laterRes = runIOSCheck(withdrawnNotifier)
+            assertEqual(laterRes.status, .upToDate, "iOS does not offer a withdrawn release again after \(code)")
+            assertTrue(withdrawnNotifier.latestNotice == nil && withdrawnNotifier.lastAvailableReleaseURL == nil, "iOS forgets a withdrawn release after \(code)")
+        }
+        withdrawnNotifier.cancel()
+
         guard let vectorSigBytes = Data(base64Encoded: vectorSig) else {
             fatalError("vector")
         }
