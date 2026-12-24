@@ -506,7 +506,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         webView.evaluateJavaScript(StartupPolicy.smallWindowOpenJS) { [weak self] raw, _ in
             self?.webView.requestMediaPlaybackState { [weak self] state in
                 guard let self = self, let win = self.window, isHidden(win) else { return }
-                if StartupPolicy.maySuspendMedia(isIdle: state == .none || state == .paused, smallWindowOpen: raw as? Bool) {
+                let fullScreen = self.webView.fullscreenState != .notInFullscreen
+                if StartupPolicy.maySuspendMedia(isIdle: state == .none || state == .paused, smallWindowOpen: raw as? Bool, fullScreen: fullScreen) {
                     self.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
                 }
             }

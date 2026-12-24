@@ -22,8 +22,8 @@ enum StartupPolicy {
         }
     }
 
-    static func maySuspendMedia(isIdle: Bool, smallWindowOpen: Bool?) -> Bool {
-        return isIdle && smallWindowOpen != true
+    static func maySuspendMedia(isIdle: Bool, smallWindowOpen: Bool?, fullScreen: Bool) -> Bool {
+        return isIdle && smallWindowOpen != true && !fullScreen
     }
 }
 
