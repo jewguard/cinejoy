@@ -294,7 +294,7 @@ class CineJoySecurityAndUpdaterTest {
         assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.7", "1.0.7"))
         assertFalse(GitHubUpdater.isStrictlyNewerArchiveVersion(20L, 10L, "1.0.6", "1.0.7"))
         assertTrue(GitHubUpdater.isExpectedArchiveVersion("1.0.88", "1.0.88"))
-        for (wrong in listOf("1.0.87", "1.0.89", "1.0.8", "", null, "v1.0.88", "1.0.88-debug")) {
+        for (wrong in listOf("1.0.87", "1.0.89", "1.0.8", "", null, "1.0.88.1", "1.0.88-debug")) {
             assertFalse("$wrong", GitHubUpdater.isExpectedArchiveVersion(wrong, "1.0.88"))
         }
         assertFalse(GitHubUpdater.isExpectedArchiveVersion(null, null))

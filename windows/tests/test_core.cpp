@@ -655,13 +655,13 @@ int main() {
         const std::string pub = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEquE+PyN7oZhSDE8WZ0xeLv/S1MmyrPOm++CuvdPskJNIn8S4LFFpNpktphA7uciMcWr2GvCE5xP4ggF0qaHQ5Q==";
         const std::string sig = "MEYCIQD67wYJquvc8A9iDiFcBqciE9ojJI0B5GoW+ETOMJKv8gIhANmOKFWxK+hTOErtm6LEHTmUK7WlYMKC5p2fxBydQ38i";
         const char* names[] = {"cinejoy-firestick.apk", "cinejoy-android.apk", "cinejoy-ios.ipa", "cinejoy-macos-arm64.zip", "cinejoy-macos-arm64.dmg", "cinejoy-windows.exe"};
-        std::string sums;
+        std::string signedList;
         for (int i = 0; i < 6; ++i) {
-            sums += std::string(64, static_cast<char>('a' + i)) + "  " + names[i] + "\n";
+            signedList += std::string(64, static_cast<char>('a' + i)) + "  " + names[i] + "\n";
         }
-        std::string tampered = sums;
+        std::string tampered = signedList;
         tampered[0] = 'b';
-        auto releaseJson = [](const std::string& tag, bool github, bool withSignature) {
+        auto feedRelease = [](const std::string& tag, bool github, bool withSignature) {
             const std::string base = std::string(github ? "https://github.com/jewguard/cinejoy" : "https://git.jewguard.dev/admin/cinejoy") + "/releases/download/" + tag + "/";
             std::string json = "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"prerelease\":false,\"body\":\"\",\"assets\":[";
             json += "{\"name\":\"cinejoy-windows.exe\",\"browser_download_url\":\"" + base + "cinejoy-windows.exe\"},";
@@ -722,8 +722,8 @@ int main() {
             return wu::checkAndStageLatestDetailed(current, staged, &ctx, manual, {}, env);
         };
         const std::string owner(kSumsPublicKeyBase64);
-        const std::string newest = releaseJson("v1.0.8", false, true);
-        const std::string unsignedNewest = releaseJson("v1.0.8", false, false);
+        const std::string newest = feedRelease("v1.0.8", false, true);
+        const std::string unsignedNewest = feedRelease("v1.0.8", false, false);
 
         for (bool writable : {true, false}) {
             struct BadCase {
@@ -733,12 +733,12 @@ int main() {
                 std::string key;
             };
             const BadCase bad[] = {
-                {unsignedNewest, sums, sig, pub},
+                {unsignedNewest, signedList, sig, pub},
                 {newest, tampered, sig, pub},
-                {newest, sums + "\n", sig, pub},
-                {newest, sums, sig, owner},
-                {newest, sums, "bm90IGEgc2lnbmF0dXJl", pub},
-                {newest, sums, "", pub}
+                {newest, signedList + "\n", sig, pub},
+                {newest, signedList, sig, owner},
+                {newest, signedList, "bm90IGEgc2lnbmF0dXJl", pub},
+                {newest, signedList, "", pub}
             };
             for (const auto& c : bad) {
                 Feed feed{"", c.release, c.sums, c.sig, writable, "1.0.8"};
@@ -748,25 +748,25 @@ int main() {
             }
         }
         {
-            Feed feed{"", newest, sums, sig, false, "1.0.8"};
+            Feed feed{"", newest, signedList, sig, false, "1.0.8"};
             auto out = check(feed, "1.0.7", "", true, pub);
             expect(out.status == UpdateCheckStatus::Available && out.staged.has_value() && !out.staged->canApplyInPlace, "Windows offers a signed release as a download in a read-only folder");
             expect(feed.binaries == 0, "Windows downloads nothing for a read-only folder");
         }
         const std::filesystem::path stagedFile = root / L"cinejoy-v1.0.8.exe";
         {
-            Feed feed{"", newest, sums, sig, true, "1.0.7"};
+            Feed feed{"", newest, signedList, sig, true, "1.0.7"};
             auto out = check(feed, "1.0.6", "", true, pub);
             expect(out.status == UpdateCheckStatus::Error && !out.staged.has_value(), "Windows refuses an old signed build under a new version");
             expect(!std::filesystem::exists(stagedFile), "Windows deletes a build with the wrong version inside");
         }
         for (const char* older : {"v1.0.7", "v1.0.6", "v1.0.5"}) {
             for (bool manual : {true, false}) {
-                Feed feed{"", newest, sums, sig, true, "1.0.8"};
+                Feed feed{"", newest, signedList, sig, true, "1.0.8"};
                 auto first = check(feed, "1.0.6", "", false, pub);
                 expect(first.status == UpdateCheckStatus::Available && first.staged.has_value() && first.staged->canApplyInPlace, "Windows stages the newest signed release");
                 expect(std::filesystem::exists(stagedFile), "Windows keeps the staged file");
-                Feed lagging{"", releaseJson(older, false, true), sums, sig, true, std::string(older).substr(1)};
+                Feed lagging{"", feedRelease(older, false, true), signedList, sig, true, std::string(older).substr(1)};
                 auto second = check(lagging, "1.0.6", "1.0.8", manual, pub);
                 expect(second.status == UpdateCheckStatus::Available && !second.staged.has_value(), "Windows keeps the newer staged update when a source lags");
                 expect(second.latestVersion == "1.0.8", "Windows still names the newest version");
@@ -774,16 +774,16 @@ int main() {
             }
         }
         {
-            Feed feed{releaseJson("v1.0.8", true, false), releaseJson("v1.0.7", false, true), sums, sig, true, "1.0.8"};
+            Feed feed{feedRelease("v1.0.8", true, false), feedRelease("v1.0.7", false, true), signedList, sig, true, "1.0.8"};
             auto out = check(feed, "1.0.7", "", true, pub);
             expect(out.status == UpdateCheckStatus::Error && out.message == "Update verification failed.", "Windows never says up to date after an unsigned GitHub release");
             expect(out.source == UpdateSource::Github, "Windows names the source that failed");
-            Feed recovered{releaseJson("v1.0.8", true, false), newest, sums, sig, true, "1.0.8"};
+            Feed recovered{feedRelease("v1.0.8", true, false), newest, signedList, sig, true, "1.0.8"};
             auto good = check(recovered, "1.0.7", "", true, pub);
             expect(good.status == UpdateCheckStatus::Available && good.source == UpdateSource::Gitea, "Windows still takes a signed release from the mirror");
         }
         {
-            Feed feed{"", "", sums, sig, true, "1.0.8"};
+            Feed feed{"", "", signedList, sig, true, "1.0.8"};
             expect(check(feed, "1.0.7", "", true, pub).status == UpdateCheckStatus::Offline, "Windows says offline when no source answers");
         }
         std::error_code cleanEc;
@@ -809,15 +809,15 @@ int main() {
         for (size_t i = 0; i < sigBytes.size(); ++i) {
             auto flipped = sigBytes;
             flipped[i] ^= 0x01;
-            expect(!wu::verifySumsSignature(sums, toBase64(flipped), pub), "Windows refuses a signature with one changed bit");
+            expect(!wu::verifySumsSignature(signedList, toBase64(flipped), pub), "Windows refuses a signature with one changed bit");
         }
         auto longer = sigBytes;
         longer.push_back(0);
-        expect(!wu::verifySumsSignature(sums, toBase64(longer), pub), "Windows refuses a signature with a trailing byte");
+        expect(!wu::verifySumsSignature(signedList, toBase64(longer), pub), "Windows refuses a signature with a trailing byte");
         auto shorter = sigBytes;
         shorter.pop_back();
-        expect(!wu::verifySumsSignature(sums, toBase64(shorter), pub), "Windows refuses a cut signature");
-        expect(!wu::verifySumsSignature(sums, "MAYCAQACAQA=", pub), "Windows refuses a signature of zeros");
+        expect(!wu::verifySumsSignature(signedList, toBase64(shorter), pub), "Windows refuses a cut signature");
+        expect(!wu::verifySumsSignature(signedList, "MAYCAQACAQA=", pub), "Windows refuses a signature of zeros");
     }
 
     {
