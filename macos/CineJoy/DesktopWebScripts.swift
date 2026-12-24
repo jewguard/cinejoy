@@ -2892,7 +2892,7 @@ enum DesktopWebScripts {
                             message: "Update check timed out. Please try again."
                         });
                     }
-                }, 20000);
+                }, 60000);
                 syncAppUpdatesUI();
                 postBridgeMessage({ type: "checkForUpdatesNow" });
             });
@@ -3130,7 +3130,11 @@ enum DesktopWebScripts {
     };
 
     window.__cinejoyShowUpdateBanner = function(payload) {
-        window.__cinejoyUpdateBannerState.payload = payload;
+        var st = window.__cinejoyUpdateBannerState;
+        st.payload = payload;
+        if (payload && st.checkStatus !== "checking" && st.checkStatus !== "downloading") {
+            st.checkMessage = "";
+        }
         window.__cinejoyRenderUpdateBanner();
         syncAutoUpdateSettingsCard();
     };

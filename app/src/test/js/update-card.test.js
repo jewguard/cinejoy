@@ -84,3 +84,33 @@ test("an update that was taken back leaves the page", () => {
         assert.ok(ctx.synced >= 2, rel);
     }
 });
+
+test("a new update found later replaces the old answer in the settings", () => {
+    for (const rel of PLATFORMS) {
+        const ctx = page(rel);
+        const st = ctx.__cinejoyUpdateBannerState;
+        ctx.__cinejoyUpdateCheckResult({ status: "up_to_date", message: "You're up to date.", source: "github" });
+        assert.equal(st.checkMessage, "You're up to date.", rel);
+        ctx.__cinejoyShowUpdateBanner({ version: "1.0.9", mode: "apply" }, true);
+        assert.equal(st.checkMessage, "", rel);
+        for (const busy of ["checking", "downloading"]) {
+            st.checkStatus = busy;
+            st.checkMessage = "Working...";
+            ctx.__cinejoyShowUpdateBanner({ version: "1.0.9", mode: "apply" }, true);
+            assert.equal(st.checkMessage, "Working...", rel + " " + busy);
+        }
+    }
+});
+
+test("the page waits longer than both update servers together can take", () => {
+    const slowest = { github: 18, tries: 2, mirror: 18 };
+    const least = (slowest.github * slowest.tries + slowest.mirror) * 1000;
+    for (const rel of PLATFORMS) {
+        const src = fs.readFileSync(path.join(repoRoot, rel), "utf8");
+        const limit = /message: "Update check timed out\. Please try again\."\s*\}\);\s*\}\s*\}, (\d+)\);/.exec(src);
+        assert.ok(limit, rel);
+        assert.ok(Number(limit[1]) > least, rel + " gives up after " + limit[1]);
+    }
+    const updater = fs.readFileSync(path.join(repoRoot, "app/src/main/java/pk/cinejoy/tv/GitHubUpdater.kt"), "utf8");
+    assert.ok(updater.includes(".callTimeout(" + slowest.github + ", TimeUnit.SECONDS)"));
+});

@@ -2969,7 +2969,7 @@ enum CineJoyWebScripts {
                             message: "Update check timed out. Please try again."
                         });
                     }
-                }, 20000);
+                }, 60000);
                 syncAppUpdatesUI();
                 postBridgeMessage({ type: "checkForUpdatesNow" });
             });
@@ -3198,7 +3198,11 @@ enum CineJoyWebScripts {
     };
 
     window.__cinejoyShowUpdateBanner = function(payload) {
-        window.__cinejoyUpdateBannerState.payload = payload;
+        var st = window.__cinejoyUpdateBannerState;
+        st.payload = payload;
+        if (payload && st.checkStatus !== "checking" && st.checkStatus !== "downloading") {
+            st.checkMessage = "";
+        }
         window.__cinejoyRenderUpdateBanner();
     };
 
@@ -3338,11 +3342,15 @@ enum CineJoyWebScripts {
 
     function hideHud() {
         clearTimer();
-        if (!isWatchRoute() || hasActiveDialog()) {
+        if (!isWatchRoute()) {
             return;
         }
         var vid = document.querySelector("video");
         if (!isVideoActivelyPlayable(vid) || vid.paused) {
+            return;
+        }
+        if (hasActiveDialog()) {
+            hudTimer = setTimeout(hideHud, HUD_AUTO_HIDE_MS);
             return;
         }
         markHudChrome();
@@ -3351,7 +3359,7 @@ enum CineJoyWebScripts {
 
     function scheduleHide() {
         clearTimer();
-        if (fingerDown || !isWatchRoute() || hasActiveDialog()) {
+        if (fingerDown || !isWatchRoute()) {
             return;
         }
         var vid = document.querySelector("video");

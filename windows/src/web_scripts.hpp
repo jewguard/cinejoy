@@ -2532,7 +2532,7 @@ LR"CJJS24(                if (checkBtn.getAttribute("data-cj-apply-btn") === "1"
                             message: "Update check timed out. Please try again."
                         });
                     }
-                }, 20000);
+                }, 60000);
                 syncAppUpdatesUI();
                 postNative({ type: "checkForUpdatesNow" });
             });
@@ -2776,7 +2776,11 @@ LR"CJJS26(                st.dismissedVersion = payload.version;
     };
 
     window.__cinejoyShowUpdateBanner = function(payload) {
-        window.__cinejoyUpdateBannerState.payload = payload;
+        var st = window.__cinejoyUpdateBannerState;
+        st.payload = payload;
+        if (payload && st.checkStatus !== "checking" && st.checkStatus !== "downloading") {
+            st.checkMessage = "";
+        }
         window.__cinejoyRenderUpdateBanner();
         syncAutoUpdateSettingsCard();
     };

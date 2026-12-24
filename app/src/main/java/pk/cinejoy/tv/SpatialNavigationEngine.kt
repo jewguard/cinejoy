@@ -2775,7 +2775,7 @@ object SpatialNavigationEngine {
                             message: "Update check timed out. Please try again."
                         });
                     }
-                }, 20000);
+                }, 60000);
                 syncAppUpdatesUI();
                 try {
                     if (!postNativeAction("checkForUpdatesNow") && window.__cinejoyNative && window.__cinejoyNative.checkForUpdatesNow) {
@@ -3043,7 +3043,11 @@ object SpatialNavigationEngine {
     };
 
     window.__cinejoyShowUpdateBanner = function(payload, isBottomCenter) {
-        window.__cinejoyUpdateBannerState.payload = payload;
+        var st = window.__cinejoyUpdateBannerState;
+        st.payload = payload;
+        if (payload && st.checkStatus !== "checking" && st.checkStatus !== "downloading") {
+            st.checkMessage = "";
+        }
         window.__cinejoyUpdateBannerState.isBottomCenter = !!isBottomCenter;
         window.__cinejoyRenderUpdateBanner();
     };
