@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 SHOT = re.compile(r"^cinejoy-ios-screenshot-\d+\.png$")
-INPUTS = ["ios", ".github/scripts/ios_screenshots.sh", ".github/scripts/altstore_source.py"]
+INPUTS = ["ios", ".github/scripts/ios_screenshots.sh", ".github/scripts/picture_colors.py"]
 SMALL_PRINT = re.compile(r"^ios/Tests/")
 MAX_BYTES = 20 * 1024 * 1024
 

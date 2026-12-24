@@ -35,6 +35,11 @@ for runtime, devices in sorted(data.items(), reverse=True):
 fi
 test -n "${UDID}"
 
+full_picture() {
+  sips -s format bmp "$1" --out "${1%.png}.bmp" > /dev/null || return 1
+  python3 "${SCRIPT_DIR}/picture_colors.py" "${1%.png}.bmp"
+}
+
 SECONDS=0
 xcodebuild build \
   -project ios/CineJoy.xcodeproj \
@@ -44,6 +49,7 @@ xcodebuild build \
   -destination "generic/platform=iOS Simulator" \
   -derivedDataPath "${DERIVED}" \
   CODE_SIGNING_ALLOWED=NO \
+  MARKETING_VERSION="${APP_VERSION:-1.0.99999}" \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=YES > "${RUNNER_TEMP:-/tmp}/ios-sim-build.log" 2>&1 || { tail -n 60 "${RUNNER_TEMP:-/tmp}/ios-sim-build.log"; exit 1; }
 
@@ -59,13 +65,15 @@ xcrun simctl status_bar "${UDID}" override --time "9:41" --batteryState charged 
 xcrun simctl install "${UDID}" "${APP_PATH}"
 xcrun simctl launch "${UDID}" "${BUNDLE_ID}"
 
+echo "app opened after ${SECONDS} s"
+
 SHOT="${OUT_DIR}/cinejoy-ios-screenshot-1.png"
 DEADLINE=$(( $(date +%s) + WAIT_SECONDS ))
 GOOD=0
 sleep 15
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
   xcrun simctl io "${UDID}" screenshot --type=png "${SHOT}" >/dev/null 2>&1 || true
-  if [ -s "${SHOT}" ] && python3 "${SCRIPT_DIR}/altstore_source.py" check-screenshot "${SHOT}"; then
+  if [ -s "${SHOT}" ] && full_picture "${SHOT}"; then
     GOOD=1
     echo "good picture after ${SECONDS} s"
     break
@@ -77,11 +85,12 @@ if [ "${GOOD}" = "1" ]; then
   sleep 8
   LATER="${OUT_DIR}/later.png"
   xcrun simctl io "${UDID}" screenshot --type=png "${LATER}" >/dev/null 2>&1 || true
-  if [ -s "${LATER}" ] && python3 "${SCRIPT_DIR}/altstore_source.py" check-screenshot "${LATER}"; then
+  if [ -s "${LATER}" ] && full_picture "${LATER}"; then
     mv "${LATER}" "${SHOT}"
   fi
   rm -f "${LATER}"
 fi
+rm -f "${OUT_DIR}"/*.bmp
 
 [ -n "${GITHUB_ACTIONS:-}" ] || xcrun simctl shutdown "${UDID}" || true
 
