@@ -200,24 +200,21 @@ jobs:
           path: ${{ runner.temp }}/dist/cinejoy-${{ matrix.app }}.apk
 
   build-android:
-    if: always()
-    needs:
-      - test-android
-      - lint-android
-      - app-android
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Every Android part must have passed
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Every Android part must pass
         env:
-          TESTS: ${{ needs.test-android.result }}
-          LINT: ${{ needs.lint-android.result }}
-          APPS: ${{ needs.app-android.result }}
-        run: |
-          echo "tests ${TESTS}, lint ${LINT}, apps ${APPS}"
-          test "${TESTS}" = "success"
-          test "${LINT}" = "success"
-          test "${APPS}" = "success"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/wait_for_jobs.py test-android lint-android "app-android (firestick)" "app-android (android)"
 
   build-ios:
     runs-on: macos-15
