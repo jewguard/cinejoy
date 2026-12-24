@@ -1325,7 +1325,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             lastFailedURL = Self.homeURL
             dismissSplash()
             showErrorOverlay(
-                message: "The page renderer stopped repeatedly. Press Retry Now to reload.",
+                message: "The page stopped several times.",
                 allowAutoRetry: false
             )
             return

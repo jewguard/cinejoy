@@ -1378,7 +1378,7 @@ class MainActivity : AppCompatActivity() {
                 if (crashRecoveryCount > MAX_WEBVIEW_CRASH_RECOVERIES) {
                     needsWebViewRecreation = true
                     CineJoyApplication.clearRecoveryUrl(this)
-                    showNativeErrorOverlay("The page renderer stopped repeatedly. Press Retry Now to reload.", CineJoyApplication.HOME_URL)
+                    showNativeErrorOverlay("The page stopped several times.", CineJoyApplication.HOME_URL)
                 } else {
                     needsWebViewRecreation = true
                 }
@@ -1393,7 +1393,7 @@ class MainActivity : AppCompatActivity() {
             if (crashRecoveryCount > MAX_WEBVIEW_CRASH_RECOVERIES) {
                 needsWebViewRecreation = true
                 CineJoyApplication.clearRecoveryUrl(this)
-                showNativeErrorOverlay("The page renderer stopped repeatedly. Press Retry Now to reload.", CineJoyApplication.HOME_URL)
+                showNativeErrorOverlay("The page stopped several times.", CineJoyApplication.HOME_URL)
                 return@runOnUiThread
             }
             recreateWebView(CineJoyApplication.consumeRecoveryUrl(this))

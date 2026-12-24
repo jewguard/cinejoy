@@ -2100,7 +2100,7 @@ void handleMainProcessFailed(HWND hwnd, ICoreWebView2ProcessFailedEventArgs* arg
 
     if (gState->crashRecoveryCount > kMaxWebViewCrashRecoveries) {
         gState->needsWebViewRecreation = true;
-        showErrorOverlay(kHomeUrl, L"The renderer stopped repeatedly. Press Retry Now to reload.", false);
+        showErrorOverlay(kHomeUrl, L"The page stopped several times.", false);
         return;
     }
 

@@ -1117,7 +1117,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             dismissSplashOverlay()
             lastFailedURL = CrashGuard.homeURL
             showErrorOverlay(
-                message: "The page renderer stopped repeatedly. Tap Retry Now to reload.",
+                message: "The page stopped several times.",
                 retryURL: CrashGuard.homeURL,
                 allowAutoRetry: false
             )
