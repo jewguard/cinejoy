@@ -299,7 +299,7 @@ index 6380f4a..434db17 100644
          if (url.isNullOrBlank() || url == "about:blank") {
              return "External page"
 diff --git a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
-index 1eee33f..dea27ae 100644
+index 1eee33f..61d7b41 100644
 --- a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
 +++ b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
 @@ -19,11 +19,13 @@ import android.net.ConnectivityManager
@@ -434,12 +434,13 @@ index 1eee33f..dea27ae 100644
                  errorRetryStatusText.text = "Press Retry Now to try again, or Back to go back"
                  errorOverlay.visibility = View.VISIBLE
                  errorRetryButton.requestFocus()
-@@ -1300,19 +1338,78 @@ class MainActivity : AppCompatActivity() {
+@@ -1300,19 +1338,79 @@ class MainActivity : AppCompatActivity() {
  
      private fun backOutOfNativeErrorOverlay() {
          cancelErrorRetryTimer()
 -        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
-+        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && SpatialNavigationEngine.canGoBack(cinejoyWebView)) {
++        val homeFailedToo = forgetHistoryAtHome && isHomeUrl(lastFailedUrl)
++        if (!homeFailedToo && !isWebViewDestroyed && ::cinejoyWebView.isInitialized && SpatialNavigationEngine.canGoBack(cinejoyWebView)) {
              hideErrorOverlay()
              failedNavAttempts = 0
              cinejoyWebView.stopLoading()
@@ -521,7 +522,7 @@ index 1eee33f..dea27ae 100644
      }
  
      private fun navigateBackPastErrorPage() {
-@@ -1324,15 +1421,28 @@ class MainActivity : AppCompatActivity() {
+@@ -1324,15 +1422,28 @@ class MainActivity : AppCompatActivity() {
          val steps = SpatialNavigationEngine.backStepsPastCurrent(wv)
          if (steps < 0) {
              wv.stopLoading()
@@ -556,7 +557,7 @@ index 1eee33f..dea27ae 100644
          }
      }
  
-@@ -2232,11 +2342,7 @@ class MainActivity : AppCompatActivity() {
+@@ -2232,11 +2343,7 @@ class MainActivity : AppCompatActivity() {
                      },
                      onErrorPage = { navigateBackPastErrorPage() }
                  ) {

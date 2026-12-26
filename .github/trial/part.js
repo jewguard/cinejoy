@@ -47,6 +47,63 @@ async function back() {
   }
   if (front() === "app open") { tab = await connect(); await press(tab, "BACK", "last", 4); }
 }
+const ringText = async (tab) => ((await tab.js(`(document.querySelector(".cinejoy-tv-focus")||{}).innerText`)) || "").trim().replace(/\s+/g, " ");
+async function toCard(tab, label) {
+  for (let i = 0; i < 14; i++) {
+    const ring = await ringText(tab);
+    if (/ \d{4} \d\.\d$/.test(ring)) return ring;
+    adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN");
+    await wait(900);
+  }
+  return null;
+}
+function why() {
+  say("exit", adb("shell", "dumpsys", "activity", "exit-info", "pk.cinejoy.tv").split("\n").filter((l) => /reason|description|timestamp|importance/.test(l)).slice(0, 8).join(" | "));
+  say("activity log", adb("logcat", "-d", "-b", "events", "-v", "time").split("\n").filter((l) => /cinejoy/.test(l) && /wm_|am_/.test(l)).slice(-14).join(" || ").slice(0, 3000));
+  say("crash log", adb("logcat", "-d", "-b", "crash", "-v", "time").split("\n").slice(0, 40).join(" || ").slice(0, 3000));
+}
+async function home() {
+  setup("tv", "pk.cinejoy.tv");
+  for (let turn = 1; turn <= 3; turn++) {
+    adb("logcat", "-c");
+    const tab = await launch(HOME);
+    await follow(tab, turn + " home opens", 12);
+    say(turn, "card", await toCard(tab));
+    if (!/ \d{4} \d\.\d$/.test(await ringText(tab))) continue;
+    await press(tab, "DPAD_CENTER", turn + " card", 6);
+    say(await NATIVE(tab));
+    await press(tab, "BACK", turn + " title page", 9);
+    say(await NATIVE(tab));
+    if (front() !== "app open") { why(); continue; }
+    if (turn === 1) { await press(tab, "BACK", turn + " home", 4); continue; }
+    say(turn, "second card", await toCard(tab));
+    if (!/ \d{4} \d\.\d$/.test(await ringText(tab))) continue;
+    await press(tab, "DPAD_CENTER", turn + " second card", 6);
+    say(await NATIVE(tab));
+    await press(tab, "BACK", turn + " second title page", 6);
+    if (front() !== "app open") why();
+  }
+}
+async function lost() {
+  setup("tv", "pk.cinejoy.tv");
+  const tab = await launch(HOME);
+  await wait(12000);
+  say("card", await toCard(tab));
+  await press(tab, "DPAD_CENTER", "card", 6);
+  say(await NATIVE(tab));
+  if (/^\/watch/.test(await tab.js("location.pathname"))) return;
+  adb("shell", "svc", "wifi", "disable");
+  adb("shell", "svc", "data", "disable");
+  await wait(2500);
+  await tab.js("setTimeout(function(){location.reload()},50)");
+  await wait(5000);
+  const what = () => front() + " " + (front() === "app open" ? screenTexts().map((t) => t.text).join(" / ").slice(0, 330) : top());
+  say("offline", what());
+  for (let i = 0; i < 5 && front() === "app open"; i++) { adb("shell", "input", "keyevent", "KEYCODE_BACK"); await wait(5000); say("offline back", what()); }
+  adb("shell", "svc", "wifi", "enable");
+  adb("shell", "svc", "data", "enable");
+  await wait(3000);
+}
 async function phoneback() {
   setup("phone", "pk.cinejoy.mobile");
   let tab = await launch(NO_SOURCE_PAGE);
@@ -125,4 +182,4 @@ async function phone() {
     say("after import", top(), await tab.js(`JSON.stringify([/Evening/.test(document.body.innerText),document.body.innerText.slice(0,200)])`));
   }
 }
-({ back, phone, phoneback, offline })[part]().then(() => process.exit(0), (e) => { console.log("RESULT failed", e.stack); process.exit(1); });
+({ back, phone, phoneback, offline, home, lost })[part]().then(() => process.exit(0), (e) => { console.log("RESULT failed", e.stack); process.exit(1); });

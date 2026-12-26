@@ -48,11 +48,10 @@ jobs:
       fail-fast: false
       matrix:
         api: [34]
-        part: [back, phone, phoneback, offline]
+        part: [home, lost, offline]
         code: [old, new]
-        include:
-          - { api: 35, part: back, code: old }
-          - { api: 35, part: back, code: new }
+        exclude:
+          - { part: offline, code: old }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
