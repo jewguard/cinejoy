@@ -1,8 +1,61 @@
+diff --git a/app/src/android/java/pk/cinejoy/tv/PlatformWebEngine.kt b/app/src/android/java/pk/cinejoy/tv/PlatformWebEngine.kt
+index 7bc57f5..0b92c63 100644
+--- a/app/src/android/java/pk/cinejoy/tv/PlatformWebEngine.kt
++++ b/app/src/android/java/pk/cinejoy/tv/PlatformWebEngine.kt
+@@ -567,6 +567,8 @@ object PlatformWebEngine {
+                 }
+             } else {
+                 reportVideoState();
++                clearTimer();
++                document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
+             }
+         } else {
+             detachVideoObserver();
+@@ -853,12 +855,27 @@ object PlatformWebEngine {
+         return box;
+     }
+ 
++    function pipNeedsPage() {
++        var vid = document.querySelector("video");
++        if (vid && !vid.error) {
++            return false;
++        }
++        return Array.prototype.some.call(document.querySelectorAll("button, a"), function(el) {
++            return /^\s*(go back|try again|retry|go home|back to home)\s*$/i.test(el.textContent || "");
++        });
++    }
++
+     function layoutPip() {
+         var docEl = document.documentElement;
+-        if (!docEl || !docEl.classList.contains(PIP_CLASS)) {
++        if (!docEl || !pipMo) {
+             return;
+         }
+         try {
++            if (pipNeedsPage()) {
++                docEl.classList.remove(PIP_CLASS);
++                return;
++            }
++            docEl.classList.add(PIP_CLASS);
+             var w = window.innerWidth;
+             var h = window.innerHeight;
+             var vid = document.querySelector("video:not([data-cj-pip])");
 diff --git a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
-index 9c2e6fe..030f971 100644
+index 9c2e6fe..de4068a 100644
 --- a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
 +++ b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
-@@ -536,6 +536,23 @@ object PlatformWebEngine {
+@@ -311,6 +311,10 @@ object PlatformWebEngine {
+         return !!(el && el.closest && el.closest(".header-row, .mobile-nav-bar"));
+     }
+ 
++    function isPageFrame(el) {
++        return isInHeaderBar(el) || !!(el && el.closest && el.closest("footer"));
++    }
++
+     function isTextInputControl(el) {
+         if (!el) {
+             return false;
+@@ -536,6 +540,23 @@ object PlatformWebEngine {
          return document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
      }
  
@@ -26,7 +79,7 @@ index 9c2e6fe..030f971 100644
      var SEEK_REPEAT_MIN_GAP_MS = 300;
  
      function shouldDispatchDirectionalSeek(isRepeat, nowMs) {
-@@ -1141,6 +1158,8 @@ object PlatformWebEngine {
+@@ -1141,6 +1162,8 @@ object PlatformWebEngine {
      function syncWatchPageState() {
          if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
              detachBoundVideo();
@@ -35,7 +88,16 @@ index 9c2e6fe..030f971 100644
          }
          var onWatch = isWatchRoute();
          if (window.__cinejoyRenderUpdateBanner) {
-@@ -2466,7 +2485,7 @@ object PlatformWebEngine {
+@@ -2255,7 +2278,7 @@ object PlatformWebEngine {
+         }
+ 
+         var initial = pickInitialEntry(activeOverlay);
+-        if (initial) {
++        if (initial && (activeOverlay || isWatchRoute() || !isPageFrame(initial.el))) {
+             applyFocus(initial.el, activeOverlay);
+             return true;
+         }
+@@ -2466,7 +2489,7 @@ object PlatformWebEngine {
          }
  
          if (isWatchRoute()) {
@@ -44,7 +106,7 @@ index 9c2e6fe..030f971 100644
                  var hudWasVisible = isHudVisible();
                  showPlayerControls(true);
                  if (!hudWasVisible) {
-@@ -2837,7 +2856,13 @@ object PlatformWebEngine {
+@@ -2837,7 +2860,13 @@ object PlatformWebEngine {
                  return "focused";
              }
          }
@@ -59,7 +121,25 @@ index 9c2e6fe..030f971 100644
              var hudWasVisible = isHudVisible();
              var watchOverlay = okOverlay;
              if (!hudWasVisible && !watchOverlay) {
-@@ -3440,6 +3465,7 @@ object PlatformWebEngine {
+@@ -3193,7 +3222,7 @@ object PlatformWebEngine {
+         var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
+         var needsWatchMount = isWatchRoute() && (!state.boundVideoRef || !findNativeSeekControl());
+         var inTransition = Date.now() < (state.overlayTransitionUntil || 0);
+-        var focusLost = !!state.currentElement && !(document.body && document.body.contains(state.currentElement));
++        var focusLost = state.currentElement ? !(document.body && document.body.contains(state.currentElement)) : !isWatchRoute();
+         var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost;
+         if (shouldObserve) {
+             installObserver();
+@@ -3323,7 +3352,7 @@ object PlatformWebEngine {
+             if (item.el === activeEl || isTextInputControl(item.el)) {
+                 continue;
+             }
+-            if (item.el.matches && item.el.matches('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"]') && item.top >= minTop) {
++            if (item.el.matches && item.el.matches('a[href*="/movie/"], a[href*="/tv/"], a[href*="/series/"], a[href*="/watch/"]') && item.top >= minTop) {
+                 if (item.top < bestResultTop) {
+                     bestResultTop = item.top;
+                     firstResult = item.el;
+@@ -3440,6 +3469,7 @@ object PlatformWebEngine {
          var nextPath = location.pathname || "";
          if (nextPath !== state.lastPathname) {
              state.lastPathname = nextPath;
@@ -67,11 +147,79 @@ index 9c2e6fe..030f971 100644
              markOverlayTransition();
              scheduleImmediateRefresh();
          } else {
+diff --git a/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt b/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt
+index 6380f4a..434db17 100644
+--- a/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt
++++ b/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt
+@@ -26,6 +26,7 @@ import android.webkit.JsResult
+ import android.webkit.PermissionRequest
+ import android.webkit.RenderProcessGoneDetail
+ import android.webkit.SslErrorHandler
++import android.webkit.ValueCallback
+ import android.webkit.WebChromeClient
+ import android.webkit.WebResourceRequest
+ import android.webkit.WebResourceResponse
+@@ -43,7 +44,8 @@ class CineJoyWebChromeClient(
+     private val derivedUserAgent: String,
+     private val fullscreenContainer: ViewGroup? = null,
+     private val onFullscreenChanged: (Boolean) -> Unit = {},
+-    private val onFlushCookies: () -> Unit = {}
++    private val onFlushCookies: () -> Unit = {},
++    private val onChooseFile: (ValueCallback<Array<Uri>>, Boolean) -> Boolean = { _, _ -> false }
+ ) : WebChromeClient() {
+ 
+     companion object {
+@@ -68,6 +70,15 @@ class CineJoyWebChromeClient(
+ 
+     fun isCustomViewActive(): Boolean = customView != null
+ 
++    override fun onShowFileChooser(
++        webView: WebView?,
++        filePathCallback: ValueCallback<Array<Uri>>?,
++        fileChooserParams: FileChooserParams?
++    ): Boolean {
++        val callback = filePathCallback ?: return false
++        return onChooseFile(callback, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
++    }
++
+     private fun extractDisplayHost(url: String?): String {
+         if (url.isNullOrBlank() || url == "about:blank") {
+             return "External page"
 diff --git a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
-index 1eee33f..adc529f 100644
+index 1eee33f..a32582e 100644
 --- a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
 +++ b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
-@@ -105,6 +105,11 @@ class MainActivity : AppCompatActivity() {
+@@ -19,11 +19,13 @@ import android.net.ConnectivityManager
+ import android.net.Network
+ import android.net.NetworkCapabilities
+ import android.net.NetworkRequest
++import android.net.Uri
+ import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.SystemClock
++import android.util.Base64
+ import android.util.Rational
+ import android.view.Display
+ import android.view.Gravity
+@@ -37,6 +39,7 @@ import android.view.WindowManager
+ import android.view.inputmethod.InputMethodManager
+ import android.webkit.CookieManager
+ import android.webkit.JavascriptInterface
++import android.webkit.ValueCallback
+ import android.webkit.WebSettings
+ import android.webkit.WebView
+ import android.webkit.WebViewClient
+@@ -46,6 +49,7 @@ import android.widget.ImageView
+ import android.widget.LinearLayout
+ import android.widget.TextView
+ import androidx.activity.OnBackPressedCallback
++import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.annotation.OptIn
+ import androidx.annotation.RequiresApi
+ import androidx.appcompat.app.AlertDialog
+@@ -105,6 +109,15 @@ class MainActivity : AppCompatActivity() {
              return isExoPlaying || (isOnWatchRoute && isWebVideoPlaying)
          }
  
@@ -80,18 +228,50 @@ index 1eee33f..adc529f 100644
 +            return page == CineJoyApplication.HOME_URL || page == "https://www.cinejoy.pk"
 +        }
 +
++        fun safeFileName(name: String?): String {
++            return name.orEmpty().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim(' ', '.').take(80).ifBlank { "cinejoy" }
++        }
++
          fun shouldKeepSplash(pageCommitted: Boolean, errorVisible: Boolean): Boolean {
              return !pageCommitted && !errorVisible
          }
-@@ -206,6 +211,7 @@ class MainActivity : AppCompatActivity() {
+@@ -206,6 +219,23 @@ class MainActivity : AppCompatActivity() {
      private lateinit var errorRetryButton: Button
      private var exoPlayerController: CineJoyExoPlayerController? = null
      private var urlAfterPlayer: String? = null
 +    private var forgetHistoryAtHome = false
++    private var fileToSave: ByteArray? = null
++    private val fileSaver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
++        val bytes = fileToSave
++        fileToSave = null
++        val target = result.data?.data
++        if (result.resultCode == RESULT_OK && target != null) {
++            writeFile(target, bytes)
++        }
++    }
++    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
++    private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
++        val data = result.data.takeIf { result.resultCode == RESULT_OK }
++        val clip = data?.clipData
++        val picked = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOf(data?.data)
++        answerFileChooser(picked.filterNotNull().filter { it.scheme == "content" })
++    }
      private lateinit var chromeClient: CineJoyWebChromeClient
      private lateinit var updater: GitHubUpdater
      private lateinit var derivedUserAgent: String
-@@ -835,11 +841,7 @@ class MainActivity : AppCompatActivity() {
+@@ -372,6 +402,11 @@ class MainActivity : AppCompatActivity() {
+                     navigateBackPastErrorPage()
+                 }
+             }
++            "saveFile" -> {
++                if (hasRecentNativeUserGesture()) {
++                    saveFile(obj?.optString("name", ""), obj?.optString("mime", ""), obj?.optString("data", ""))
++                }
++            }
+             "applyUpdateNow" -> {
+                 if (!hasRecentNativeUserGesture()) {
+                     resetWebApplyState()
+@@ -835,11 +870,7 @@ class MainActivity : AppCompatActivity() {
                              },
                              onErrorPage = { navigateBackPastErrorPage() }
                          ) {
@@ -104,7 +284,17 @@ index 1eee33f..adc529f 100644
                          }
                      } else {
                          finish()
-@@ -1021,6 +1023,12 @@ class MainActivity : AppCompatActivity() {
+@@ -980,7 +1011,8 @@ class MainActivity : AppCompatActivity() {
+             },
+             onFlushCookies = {
+                 flushCookiesAsync()
+-            }
++            },
++            onChooseFile = { callback, multiple -> chooseFile(callback, multiple) }
+         )
+ 
+         targetWebView.webViewClient = CineJoyWebViewClient(
+@@ -1021,6 +1053,12 @@ class MainActivity : AppCompatActivity() {
              onPageReady = { webView, url ->
                  isMainFrameCommitted = true
                  hideErrorOverlay()
@@ -117,7 +307,96 @@ index 1eee33f..adc529f 100644
                  failedNavAttempts = 0
                  isWebInputFocused = false
                  val onWatch = url.contains("/watch/")
-@@ -1327,12 +1335,25 @@ class MainActivity : AppCompatActivity() {
+@@ -1239,11 +1277,11 @@ class MainActivity : AppCompatActivity() {
+             }
+             errorMessageText.text = message.ifBlank { "Network unavailable" }
+             cancelErrorRetryTimer()
+-            if (needsWebViewRecreation || !autoRetry) {
++            if (needsWebViewRecreation) {
+                 errorRetryStatusText.text = "Press Retry Now to reload"
+                 errorOverlay.visibility = View.VISIBLE
+                 errorRetryButton.requestFocus()
+-            } else if (failedNavAttempts >= MAX_AUTO_RETRIES) {
++            } else if (!autoRetry || failedNavAttempts >= MAX_AUTO_RETRIES) {
+                 errorRetryStatusText.text = "Press Retry Now to try again, or Back to go back"
+                 errorOverlay.visibility = View.VISIBLE
+                 errorRetryButton.requestFocus()
+@@ -1310,9 +1348,73 @@ class MainActivity : AppCompatActivity() {
+             } else {
+                 cinejoyWebView.goBack()
+             }
+-        } else {
++        } else if (isWebViewDestroyed || !::cinejoyWebView.isInitialized || needsWebViewRecreation || isHomeUrl(lastFailedUrl)) {
+             finish()
++        } else {
++            lastFailedUrl = CineJoyApplication.HOME_URL
++            errorRetryStatusText.text = "Opening the home page..."
++            startOverAtHome()
++        }
++    }
++
++    private fun chooseFile(callback: ValueCallback<Array<Uri>>, multiple: Boolean): Boolean {
++        answerFileChooser(emptyList())
++        fileChooserCallback = callback
++        val pick = Intent(Intent.ACTION_GET_CONTENT)
++            .addCategory(Intent.CATEGORY_OPENABLE)
++            .setType("*/*")
++            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
++            .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
++        try {
++            filePicker.launch(pick)
++        } catch (_: Throwable) {
++            answerFileChooser(emptyList())
++            showNotice("This device has no app to pick a file with.")
+         }
++        return true
++    }
++
++    private fun showNotice(text: String) {
++        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
++    }
++
++    private fun saveFile(name: String?, mime: String?, data: String?) {
++        fileToSave = try {
++            Base64.decode(data.orEmpty(), Base64.DEFAULT)
++        } catch (_: IllegalArgumentException) {
++            return
++        }
++        val pick = Intent(Intent.ACTION_CREATE_DOCUMENT)
++            .addCategory(Intent.CATEGORY_OPENABLE)
++            .setType(mime.orEmpty().substringBefore(';').trim().ifBlank { "application/octet-stream" })
++            .putExtra(Intent.EXTRA_TITLE, safeFileName(name))
++            .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
++        try {
++            fileSaver.launch(pick)
++        } catch (_: Throwable) {
++            fileToSave = null
++            showNotice("This device has no app to save a file with.")
++        }
++    }
++
++    private fun writeFile(target: Uri, bytes: ByteArray?) {
++        Thread({
++            val saved = try {
++                contentResolver.openOutputStream(target, "wt")?.use { out ->
++                    out.write(bytes ?: throw IllegalStateException())
++                    true
++                } ?: false
++            } catch (_: Throwable) {
++                false
++            }
++            runOnUiThread { showNotice(if (saved) "File saved." else "The file could not be saved.") }
++        }, "CineJoySaveFile").start()
++    }
++
++    private fun answerFileChooser(files: List<Uri>) {
++        val callback = fileChooserCallback ?: return
++        fileChooserCallback = null
++        callback.onReceiveValue(files.toTypedArray().takeIf { it.isNotEmpty() })
+     }
+ 
+     private fun navigateBackPastErrorPage() {
+@@ -1327,12 +1429,25 @@ class MainActivity : AppCompatActivity() {
              wv.goBackOrForward(steps)
              return
          }
@@ -148,7 +427,7 @@ index 1eee33f..adc529f 100644
          }
      }
  
-@@ -2232,11 +2253,7 @@ class MainActivity : AppCompatActivity() {
+@@ -2232,11 +2347,7 @@ class MainActivity : AppCompatActivity() {
                      },
                      onErrorPage = { navigateBackPastErrorPage() }
                  ) {
@@ -162,7 +441,7 @@ index 1eee33f..adc529f 100644
              }
          }
 diff --git a/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt b/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
-index 9dc3c70..2c5e896 100644
+index 9dc3c70..3c27d6b 100644
 --- a/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
 +++ b/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
 @@ -107,7 +107,8 @@ object SpatialNavigationEngine {
@@ -197,3 +476,59 @@ index 9dc3c70..2c5e896 100644
      }
      function onErrorPageClick(ev) {
          var t = ev && ev.target;
+@@ -188,6 +195,55 @@ object SpatialNavigationEngine {
+         document.addEventListener("click", onErrorPageClick, true);
+     } catch (eErrHook) {}
+ 
++    var SAVE_MAX_BYTES = 4000000;
++    var recentFiles = [];
++    function saveFileLink(link) {
++        var href = link && link.hasAttribute && link.hasAttribute("download") ? String(link.href || "") : "";
++        for (var i = recentFiles.length - 1; href && i >= 0; i--) {
++            if (recentFiles[i].url === href) {
++                var file = recentFiles[i].file;
++                var reader = new FileReader();
++                reader.onload = function() {
++                    postNativeAction("saveFile", {
++                        name: String(link.getAttribute("download") || ""),
++                        mime: String(file.type || ""),
++                        data: String(reader.result || "").split(",")[1] || ""
++                    });
++                };
++                reader.readAsDataURL(file);
++                return true;
++            }
++        }
++        return false;
++    }
++    try {
++        if (window.__cinejoyBridge && window.URL && typeof URL.createObjectURL === "function") {
++            var makeObjectUrl = URL.createObjectURL;
++            URL.createObjectURL = function(source) {
++                var url = makeObjectUrl.apply(URL, arguments);
++                if (source instanceof Blob && source.size <= SAVE_MAX_BYTES) {
++                    recentFiles.push({ url: url, file: source });
++                    if (recentFiles.length > 3) {
++                        recentFiles.shift();
++                    }
++                }
++                return url;
++            };
++            var plainClick = HTMLElement.prototype.click;
++            HTMLAnchorElement.prototype.click = function() {
++                if (!saveFileLink(this)) {
++                    plainClick.call(this);
++                }
++            };
++            document.addEventListener("click", function(ev) {
++                var link = ev.target && ev.target.closest ? ev.target.closest("a[download]") : null;
++                if (link && saveFileLink(link)) {
++                    ev.preventDefault();
++                }
++            }, true);
++        }
++    } catch (eSaveHook) {}
++
+     (function() {
+         var moduleErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
+         function extractErrorMessage(event) {

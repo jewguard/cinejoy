@@ -44,7 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 30]
+        api: [34]
+        part: [back, crawl, phone]
+        code: [old, new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -73,9 +75,9 @@ jobs:
           for turn in $(seq 1 80); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 3; done
           adb shell dumpsys webviewupdate | grep -i "current webview" || true
           node --version
-          timeout 800 node .github/trial/device.js
+          timeout 600 node .github/trial/part.js ${{ matrix.part }} ${{ matrix.code }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pictures-${{ matrix.api }}
+          name: pictures-${{ matrix.part }}-${{ matrix.code }}
           path: pictures
