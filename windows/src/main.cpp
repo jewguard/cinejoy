@@ -2588,7 +2588,10 @@ bool handleErrorOverlayKey(MSG& msg) {
         return false;
     }
     if (msg.wParam == VK_RETURN) {
-        SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
+        bool stillHeld = (msg.lParam & (1LL << 30)) != 0;
+        if (!stillHeld) {
+            SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
+        }
         return true;
     }
     return msg.wParam == VK_TAB && IsDialogMessageW(gState->errorOverlayHwnd, &msg);

@@ -298,6 +298,7 @@ object PlatformWebEngine {
         inputRestoreMo: null,
         lastDirectionalSeekAt: 0,
         pageOpenedAt: Date.now(),
+        waitingSince: 0,
         startSpot: null,
         cameBack: false,
         leftFrom: {}
@@ -555,6 +556,16 @@ object PlatformWebEngine {
             return !findNativeSeekControl() && !findNativePlayPauseButton();
         }
         return !isVideoActivelyPlayable(vid) && typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage();
+    }
+
+    var PLAYER_WAIT_MS = 10000;
+
+    function isPlayerOnItsWay() {
+        return Date.now() - state.waitingSince < PLAYER_WAIT_MS && !(typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage());
+    }
+
+    function isPopUp(overlay) {
+        return !!overlay && !!overlay.matches && overlay.matches('.preview, .add-menu, .login-backdrop, .menu-panel, .settings-popover, .server-panel, #cinejoy-update-card, [role="dialog"], [aria-modal="true"], [role="menu"]');
     }
 
     function holdChoices() {
@@ -1166,6 +1177,7 @@ object PlatformWebEngine {
     function syncWatchPageState() {
         if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
             detachBoundVideo();
+            state.waitingSince = Date.now();
             reportVideoPlaying(false);
             resetHudAutoHide();
         }
@@ -2341,6 +2353,7 @@ object PlatformWebEngine {
 
     function notePageOpened(cameBack) {
         state.pageOpenedAt = Date.now();
+        state.waitingSince = state.pageOpenedAt;
         state.startSpot = null;
         state.cameBack = cameBack;
         setTimeout(refresh, START_WAIT_MS + 100);
@@ -2519,6 +2532,7 @@ object PlatformWebEngine {
     function move(direction, isRepeat) {
         state.lastMoveAt = Date.now();
         state.startSpot = null;
+        state.waitingSince = 0;
         reconcileInputFocus(false);
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
@@ -2925,7 +2939,7 @@ object PlatformWebEngine {
         }
         var playerMissing = isPlayerMissing();
         if (playerMissing) {
-            if (!okOverlay && Date.now() < (state.choiceReadyAt || 0)) {
+            if (!isPopUp(okOverlay) && (Date.now() < (state.choiceReadyAt || 0) || isPlayerOnItsWay())) {
                 return "none";
             }
             holdChoices();

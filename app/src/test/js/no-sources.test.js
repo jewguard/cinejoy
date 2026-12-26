@@ -100,7 +100,8 @@ function remote(options) {
         currentElement: back,
         spatialMap: [{ el: back }, { el: again }],
         hudHidden: !!o.hudHidden,
-        choiceReadyAt: o.readyAt || 0
+        choiceReadyAt: o.readyAt || 0,
+        waitingSince: o.waitingSince === undefined ? o.now : o.waitingSince
     };
     const ctx = {
         state,
@@ -115,7 +116,7 @@ function remote(options) {
         location: { pathname: o.watch ? "/watch/movie/1" : "/movie/1" },
         setTimeout: () => 0,
         reconcileInputFocus() {},
-        findActiveOverlay: () => null,
+        findActiveOverlay: () => o.overlay || null,
         activeEndChoiceAnchor: () => null,
         isWatchRoute: () => o.watch,
         findActiveVideo: () => o.video,
@@ -131,7 +132,7 @@ function remote(options) {
         isTextInputControl: () => false,
         isTurnstileElement: () => false,
         isCoveredByOverlay: () => false,
-        isInOverlayScope: () => false,
+        isInOverlayScope: () => !!o.overlay,
         markOverlayTransition() {},
         ensureFocus: () => true,
         scanElements: () => state.spatialMap,
@@ -142,8 +143,8 @@ function remote(options) {
         applyFocus: (el) => { state.currentElement = el; }
     };
     vm.createContext(ctx);
-    vm.runInContext("var CHOICE_SETTLE_MS = 1200;", ctx);
-    for (const name of ["isPlayerMissing()", "holdChoices()"]) {
+    vm.runInContext("var CHOICE_SETTLE_MS = 1200; var PLAYER_WAIT_MS = 10000;", ctx);
+    for (const name of ["isPlayerMissing()", "isPlayerOnItsWay()", "isPopUp(overlay)", "holdChoices()"]) {
         vm.runInContext(block(src, "function " + name, true), ctx);
     }
     for (const name of ["move(direction, isRepeat)", "activateOrTap(isEnterKey)"]) {
@@ -182,6 +183,41 @@ test("Fire TV: a second quick OK never presses Go Back by accident", () => {
     r.ctx.activateOrTap(false);
     assert.deepEqual(r.calls, ["press Go Back"], "a double press counts once");
     assert.ok(block(read(FIRE_TV), "function handleSpaNavigationChange(").includes("holdChoices();"));
+});
+
+test("Fire TV: OK while a movie is still loading does not press Go Back", () => {
+    const r = remote({ error: false });
+    r.wait(1500);
+    r.ctx.activateOrTap(false);
+    r.wait(3000);
+    r.ctx.activateOrTap(false);
+    assert.deepEqual(r.calls, []);
+    r.wait(6000);
+    r.ctx.activateOrTap(false);
+    assert.deepEqual(r.calls, ["press Go Back"], "a page that stays empty never locks the remote");
+    const cover = remote({ error: false, overlay: { matches: () => false } });
+    cover.wait(1500);
+    cover.ctx.activateOrTap(false);
+    assert.deepEqual(cover.calls, [], "the loading page covers the whole screen");
+    const popUp = remote({ error: false, overlay: { matches: (sel) => sel.includes('[role="dialog"]') } });
+    popUp.ctx.activateOrTap(false);
+    assert.deepEqual(popUp.calls, ["press Go Back"], "a pop-up answers at once");
+    const chosen = remote({ error: false });
+    chosen.ctx.move("right", false);
+    chosen.ctx.activateOrTap(false);
+    assert.deepEqual(chosen.calls, ["press Try Again"], "an arrow first means it was meant");
+    const src = read(FIRE_TV);
+    assert.match(block(src, "function notePageOpened(cameBack)"), /state\.waitingSince = state\.pageOpenedAt;/);
+    assert.match(block(src, "function syncWatchPageState()"), /detachBoundVideo\(\);\s*state\.waitingSince = Date\.now\(\);/, "a change of player counts as loading too");
+});
+
+test("Android and Fire TV: only the home page that was asked for makes the app forget the way back", () => {
+    assert.match(read(MAIN), /if \(forgetHistoryAtHome && isHomeUrl\(url\)\) \{\s*forgetHistoryAtHome = false\s*if \(isHomeUrl\(webView\.url\)\) \{\s*webView\.clearHistory\(\)/);
+});
+
+test("Windows: holding Enter on the error screen counts once", () => {
+    const key = block(read("windows/src/main.cpp"), "bool handleErrorOverlayKey(MSG& msg)");
+    assert.match(key, /msg\.lParam & \(1LL << 30\)[\s\S]*if \(!stillHeld\) \{\s*SendMessageW\(msg\.hwnd, BM_CLICK/);
 });
 
 test("Fire TV: a real player keeps its own remote handling", () => {
@@ -314,7 +350,7 @@ test("Android and Fire TV: Back on a watch page with no history goes home instea
     assert.ok(block(main, "private fun navigateBackPastErrorPage()").includes("startOverAtHome()"));
     assert.match(block(main, "private fun startOverAtHome()"), /forgetHistoryAtHome = true[\s\S]*loadUrl\(CineJoyApplication\.HOME_URL\)/);
     const ready = main.slice(main.indexOf("onPageReady = {"), main.indexOf("failedNavAttempts = 0", main.indexOf("onPageReady = {")));
-    assert.match(ready, /if \(isHomeUrl\(url\)\) \{\s*webView\.clearHistory\(\)/);
+    assert.match(ready, /isHomeUrl\(url\)[\s\S]*webView\.clearHistory\(\)/);
 });
 
 test("a page that will not load always has a way out besides trying the same page again", () => {

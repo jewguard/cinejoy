@@ -30,7 +30,7 @@ class StartupAndBackTest {
             assertFalse(script.lineSequence().any { it.startsWith(" ") || it.startsWith("//") })
         }
         assertTrue(SpatialNavigationEngine.buildCoreScript(token).length < 100_000)
-        val platformBudget = if (PlatformWebEngine.IS_TV_ENGINE) 99_000 else 19_500
+        val platformBudget = if (PlatformWebEngine.IS_TV_ENGINE) 100_000 else 19_500
         assertTrue(PlatformWebEngine.buildScript(token).length < platformBudget)
     }
 

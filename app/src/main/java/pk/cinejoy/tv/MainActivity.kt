@@ -1053,9 +1053,9 @@ class MainActivity : AppCompatActivity() {
             onPageReady = { webView, url ->
                 isMainFrameCommitted = true
                 hideErrorOverlay()
-                if (forgetHistoryAtHome) {
+                if (forgetHistoryAtHome && isHomeUrl(url)) {
                     forgetHistoryAtHome = false
-                    if (isHomeUrl(url)) {
+                    if (isHomeUrl(webView.url)) {
                         webView.clearHistory()
                     }
                 }
