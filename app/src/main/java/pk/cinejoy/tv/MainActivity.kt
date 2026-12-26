@@ -1338,7 +1338,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun backOutOfNativeErrorOverlay() {
         cancelErrorRetryTimer()
-        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && SpatialNavigationEngine.canGoBack(cinejoyWebView)) {
+        val homeFailedToo = forgetHistoryAtHome && isHomeUrl(lastFailedUrl)
+        if (!homeFailedToo && !isWebViewDestroyed && ::cinejoyWebView.isInitialized && SpatialNavigationEngine.canGoBack(cinejoyWebView)) {
             hideErrorOverlay()
             failedNavAttempts = 0
             cinejoyWebView.stopLoading()

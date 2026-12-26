@@ -1,6 +1,4 @@
 ### Fixed
 - Fire TV no longer freezes when a movie has no sources
-- Back on Fire TV goes to the last page
-- Fire TV pages open at the top
-- Import and export of lists works in the apps
-- A page that will not load has a way home
+- Back on Fire TV goes back instead of closing the app
+- You can import and export lists in the apps

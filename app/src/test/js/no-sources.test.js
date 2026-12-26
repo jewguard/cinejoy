@@ -319,7 +319,7 @@ test("Android and Fire TV: Back on a watch page with no history goes home instea
 
 test("a page that will not load always has a way out besides trying the same page again", () => {
     const back = block(read(MAIN), "private fun backOutOfNativeErrorOverlay()");
-    assert.ok(back.indexOf("canGoBack(") < back.indexOf("isHomeUrl(lastFailedUrl)"));
+    assert.ok(back.indexOf("canGoBack(") < back.indexOf("needsWebViewRecreation || isHomeUrl(lastFailedUrl)"));
     assert.match(back, /isHomeUrl\(lastFailedUrl\)\) \{\s*finish\(\)\s*\} else \{[\s\S]*startOverAtHome\(\)/);
     for (const rel of ["ios/CineJoy/CineJoyViewController.swift", "macos/CineJoy/MainWindowController.swift"]) {
         const src = read(rel);
@@ -417,12 +417,12 @@ function firstFocus(items, route) {
     const clock = { now: 50000 };
     const scrolls = [];
     const make = (name) => {
-        const el = { name, tagName: name === "Horror" ? "A" : "BUTTON", innerText: name, getAttribute: () => null };
+        const el = { name, tagName: name === "Horror" ? "A" : "BUTTON", innerText: name, href: "https://cinejoy.pk/" + name, getAttribute: () => null };
         const kinds = { header: ".header-row", footer: "footer", news: "aside" };
         el.closest = (sel) => (sel.includes(kinds[name.split(" ")[0]] || "none") ? el : null);
         return el;
     };
-    const state = { spatialMap: [], currentElement: null, lastBrowseElement: null, pageOpenedAt: clock.now, startSpot: null, cameBack: false };
+    const state = { spatialMap: [], currentElement: null, lastBrowseElement: null, pageOpenedAt: clock.now, startSpot: null, cameBack: false, leftFrom: {} };
     const ctx = {
         state, Math,
         Date: { now: () => clock.now },
@@ -442,7 +442,7 @@ function firstFocus(items, route) {
     };
     vm.createContext(ctx);
     for (const line of src.match(/^ +var START_\w+ = \d+;$/gm) || []) vm.runInContext(line, ctx);
-    for (const name of ["isInHeaderBar(el)", "isPageFrame(el)", "pickInitialEntry(activeOverlay)", "ensureFocus(knownOverlay)", "mayImproveStart()", "improveStart(activeOverlay)"]) {
+    for (const name of ["isInHeaderBar(el)", "isPageFrame(el)", "findPressedLink()", "pickInitialEntry(activeOverlay)", "ensureFocus(knownOverlay)", "mayImproveStart()", "improveStart(activeOverlay)"]) {
         vm.runInContext(block(src, "function " + name, true), ctx);
     }
     const seen = new Map();
@@ -505,6 +505,33 @@ test("Fire TV: home goes to the top once the big picture is there, unless a key 
     for (const name of ["move(direction, isRepeat)", "activateOrTap(isEnterKey)"]) {
         assert.ok(block(read(FIRE_TV), "function " + name).includes("state.startSpot = null;"), name);
     }
+});
+
+test("Fire TV: Back returns to the title that was opened, also when its row loads late", () => {
+    const early = [["header home", 20, 100], ["Netflix", 300, 60]];
+    const full = [["header home", 20, 100], ["Info", 20, 200], ["Netflix", 300, 60], ["Second", 600, 60], ["Third", 600, 200]];
+    const now = firstFocus(full);
+    now.state.cameBack = true;
+    now.state.leftFrom["/"] = "https://cinejoy.pk/Third";
+    assert.equal(now.look(), "Third");
+    assert.equal(now.improve(), "Third");
+    const late = firstFocus(early);
+    late.state.cameBack = true;
+    late.state.leftFrom["/"] = "https://cinejoy.pk/Third";
+    assert.equal(late.look(), "Netflix");
+    assert.equal(late.improve(), "Netflix");
+    late.show(full);
+    assert.equal(late.improve(), "Third");
+    assert.deepEqual(late.scrolls, []);
+    const fresh = firstFocus(full);
+    fresh.state.leftFrom["/"] = "https://cinejoy.pk/Third";
+    assert.equal(fresh.look(), "Netflix", "a page opened again from a link starts at its top");
+});
+
+test("Android and Fire TV: with no internet, Back tries home once and then leaves", () => {
+    const back = block(read(MAIN), "private fun backOutOfNativeErrorOverlay()");
+    assert.match(back, /val homeFailedToo = forgetHistoryAtHome && isHomeUrl\(lastFailedUrl\)\s*if \(!homeFailedToo && [^\n]*canGoBack\(/);
+    assert.match(block(read(MAIN), "private fun startOverAtHome()"), /forgetHistoryAtHome = true/);
 });
 
 test("Fire TV: Down from the search box also stops at shows", () => {

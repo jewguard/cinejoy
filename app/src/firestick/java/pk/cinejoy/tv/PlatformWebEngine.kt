@@ -299,7 +299,8 @@ object PlatformWebEngine {
         lastDirectionalSeekAt: 0,
         pageOpenedAt: Date.now(),
         startSpot: null,
-        cameBack: false
+        cameBack: false,
+        leftFrom: {}
     };
 
     function isWatchRoute() {
@@ -2097,6 +2098,10 @@ object PlatformWebEngine {
                 }
             }
         }
+        var pressed = findPressedLink();
+        if (pressed) {
+            return pressed;
+        }
         var vh = window.innerHeight || 720;
         var vw = window.innerWidth || 1280;
         if (/^\/(movie|series|tv)\//.test(location.pathname)) {
@@ -2291,7 +2296,7 @@ object PlatformWebEngine {
         var initial = pickInitialEntry(activeOverlay);
         if (initial && (activeOverlay || isWatchRoute() || !isPageFrame(initial.el) || Date.now() - state.pageOpenedAt >= START_WAIT_MS)) {
             applyFocus(initial.el, activeOverlay);
-            state.startSpot = activeOverlay || isWatchRoute() || state.cameBack ? null : initial.el;
+            state.startSpot = activeOverlay || isWatchRoute() || (state.cameBack && (findPressedLink() || !state.leftFrom[location.pathname])) ? null : initial.el;
             return true;
         }
         return false;
@@ -2299,6 +2304,16 @@ object PlatformWebEngine {
 
     var START_WAIT_MS = 4000;
     var START_WATCH_MS = 20000;
+
+    function findPressedLink() {
+        var href = state.cameBack && state.leftFrom[location.pathname];
+        for (var i = 0; href && i < state.spatialMap.length; i++) {
+            if (state.spatialMap[i].el.href === href && !isPageFrame(state.spatialMap[i].el)) {
+                return state.spatialMap[i];
+            }
+        }
+        return null;
+    }
 
     function mayImproveStart() {
         return !!state.startSpot && state.startSpot === state.currentElement && !isWatchRoute() && Date.now() - state.pageOpenedAt < START_WATCH_MS;
@@ -2313,11 +2328,13 @@ object PlatformWebEngine {
         state.spatialMap = shown.map(function(item) {
             return { el: item.el, top: item.top + y, bottom: item.bottom + y, left: item.left, right: item.right };
         });
-        var pick = pickInitialEntry(null);
+        var pick = state.cameBack ? findPressedLink() : pickInitialEntry(null);
         state.spatialMap = shown;
         if (pick && pick.el !== state.startSpot && !isPageFrame(pick.el)) {
-            scrollWindowNow(0);
-            state.startSpot = pick.el;
+            if (!state.cameBack) {
+                scrollWindowNow(0);
+            }
+            state.startSpot = state.cameBack ? null : pick.el;
             applyFocus(pick.el, null);
         }
     }
@@ -3516,8 +3533,12 @@ object PlatformWebEngine {
     function handleSpaNavigationChange(ev) {
         var nextPath = location.pathname || "";
         if (nextPath !== state.lastPathname) {
+            var cameBack = !!ev && ev.type === "popstate";
+            if (!cameBack) {
+                state.leftFrom[state.lastPathname] = (state.currentElement && state.currentElement.href) || "";
+            }
             state.lastPathname = nextPath;
-            notePageOpened(!!ev && ev.type === "popstate");
+            notePageOpened(cameBack);
             holdChoices();
             markOverlayTransition();
             scheduleImmediateRefresh();
