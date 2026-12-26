@@ -239,3 +239,32 @@ test("Fire TV: a button that wants a file asks for a real press", () => {
 test("Fire TV: the Close of something else on the page is never pressed for a window over the page", () => {
     assert.match(fn(TV, "findOverlayCloseButton"), /overlay\.parentElement && window\.getComputedStyle\(overlay\)\.position !== "fixed"/);
 });
+
+test("Fire TV: Back on Shorts goes to the page before it and not through the arrow on the page", () => {
+    const back = fn(TV, "dismissActiveOverlay");
+    assert.match(back, /overlay\.classList\.contains\("shorts-root"\)\) \{\s*return "none";/);
+    assert.ok(back.indexOf("shorts-root") < back.indexOf("findOverlayCloseButton(overlay)"));
+});
+
+test("Fire TV and Mac: search presses the button in the bar and reloads nothing", () => {
+    const search = fn(TV, "jumpToQuickNav");
+    assert.ok(search.indexOf('button[aria-label="Search"]') > 0 && search.indexOf('button[aria-label="Search"]') < search.indexOf('location.assign("/search")'));
+    const swift = /openSearchJS = "((?:[^"\\]|\\.)*)"/.exec(read("macos/CineJoy/MainWindowController.swift"))[1].replace(/\\(["\\])/g, "$1");
+    const pressed = [];
+    const box = { focus: () => pressed.push("typing"), select() {}, disabled: false };
+    let field = null;
+    const button = (width) => ({ getBoundingClientRect: () => ({ width }), click: () => { pressed.push("button " + width); field = box; } });
+    const timers = [];
+    const answer = vm.runInNewContext(swift, {
+        location: { pathname: "/movies", assign: (to) => pressed.push("reload " + to) },
+        document: {
+            querySelector: (sel) => (/input/.test(sel) ? field : null),
+            querySelectorAll: () => [button(0), button(40)]
+        },
+        setInterval: (f) => timers.push(f),
+        clearInterval() {}
+    });
+    assert.equal(answer, "clicked");
+    timers[0]();
+    assert.deepEqual(pressed, ["button 40", "typing"]);
+});

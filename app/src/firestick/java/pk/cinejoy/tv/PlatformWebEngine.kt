@@ -3335,6 +3335,9 @@ object PlatformWebEngine {
         }
 
         var overlay = findActiveOverlay(vw, vh);
+        if (overlay && overlay.classList.contains("shorts-root")) {
+            return "none";
+        }
         if (overlay) {
             var closeBtn = findOverlayCloseButton(overlay);
             if (closeBtn) {
