@@ -1,3 +1,3 @@
 ### Fixed
 - Trailers, recaps and Shorts play and Trakt sign in opens
-- Back closes every menu and window, and Fire TV reaches every setting
+- Back closes every menu, Fire TV reaches every setting
