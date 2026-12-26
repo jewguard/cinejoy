@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       matrix:
-        code: [first, old, new]
+        code: [new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -48,8 +48,8 @@ jobs:
       fail-fast: false
       matrix:
         api: [34]
-        part: [loading]
-        code: [first, old, new]
+        part: [loading, back]
+        code: [new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

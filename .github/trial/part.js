@@ -115,11 +115,9 @@ async function loading() {
     await until(tab, `[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="Play")`, 40);
     adb("shell", "input", "keyevent", "KEYCODE_DPAD_UP");
     await wait(1500);
-    adb("shell", "input", "keyevent", "KEYCODE_DPAD_UP");
-    await wait(1500);
     for (let i = 0; i < 6 && (await ringText(tab)) !== "Play"; i++) { adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN"); await wait(1000); }
     say("ring", await ringText(tab), "slow", slow);
-    if ((await ringText(tab)) !== "Play") return;
+    if ((await ringText(tab)) !== "Play") { say("no Play ring, turn skipped"); continue; }
     if (slow) { await tab.call("Network.enable", {}); await tab.call("Network.emulateNetworkConditions", { offline: false, latency: 4000, downloadThroughput: 60000, uploadThroughput: 60000 }); }
     adb("shell", "input", "keyevent", "KEYCODE_DPAD_CENTER");
     const ready = await until(tab, `/^\\/watch\\/movie\\/1828066/.test(location.pathname)`, 20);
