@@ -1,0 +1,199 @@
+diff --git a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
+index 9c2e6fe..030f971 100644
+--- a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
++++ b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
+@@ -536,6 +536,23 @@ object PlatformWebEngine {
+         return document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
+     }
+ 
++    var CHOICE_SETTLE_MS = 1200;
++
++    function isPlayerMissing() {
++        if (!isWatchRoute()) {
++            return false;
++        }
++        var vid = findActiveVideo();
++        if (!vid) {
++            return !findNativeSeekControl() && !findNativePlayPauseButton();
++        }
++        return !isVideoActivelyPlayable(vid) && typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage();
++    }
++
++    function holdChoices() {
++        state.choiceReadyAt = Date.now() + CHOICE_SETTLE_MS;
++    }
++
+     var SEEK_REPEAT_MIN_GAP_MS = 300;
+ 
+     function shouldDispatchDirectionalSeek(isRepeat, nowMs) {
+@@ -1141,6 +1158,8 @@ object PlatformWebEngine {
+     function syncWatchPageState() {
+         if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
+             detachBoundVideo();
++            reportVideoPlaying(false);
++            resetHudAutoHide();
+         }
+         var onWatch = isWatchRoute();
+         if (window.__cinejoyRenderUpdateBanner) {
+@@ -2466,7 +2485,7 @@ object PlatformWebEngine {
+         }
+ 
+         if (isWatchRoute()) {
+-            if (!activeOverlayNow) {
++            if (!activeOverlayNow && !isPlayerMissing()) {
+                 var hudWasVisible = isHudVisible();
+                 showPlayerControls(true);
+                 if (!hudWasVisible) {
+@@ -2837,7 +2856,13 @@ object PlatformWebEngine {
+                 return "focused";
+             }
+         }
+-        if (isWatchRoute()) {
++        var playerMissing = isPlayerMissing();
++        if (playerMissing) {
++            if (!okOverlay && Date.now() < (state.choiceReadyAt || 0)) {
++                return "none";
++            }
++            holdChoices();
++        } else if (isWatchRoute()) {
+             var hudWasVisible = isHudVisible();
+             var watchOverlay = okOverlay;
+             if (!hudWasVisible && !watchOverlay) {
+@@ -3440,6 +3465,7 @@ object PlatformWebEngine {
+         var nextPath = location.pathname || "";
+         if (nextPath !== state.lastPathname) {
+             state.lastPathname = nextPath;
++            holdChoices();
+             markOverlayTransition();
+             scheduleImmediateRefresh();
+         } else {
+diff --git a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
+index 1eee33f..adc529f 100644
+--- a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
++++ b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
+@@ -105,6 +105,11 @@ class MainActivity : AppCompatActivity() {
+             return isExoPlaying || (isOnWatchRoute && isWebVideoPlaying)
+         }
+ 
++        fun isHomeUrl(url: String?): Boolean {
++            val page = url.orEmpty().substringBefore('#').substringBefore('?').trimEnd('/')
++            return page == CineJoyApplication.HOME_URL || page == "https://www.cinejoy.pk"
++        }
++
+         fun shouldKeepSplash(pageCommitted: Boolean, errorVisible: Boolean): Boolean {
+             return !pageCommitted && !errorVisible
+         }
+@@ -206,6 +211,7 @@ class MainActivity : AppCompatActivity() {
+     private lateinit var errorRetryButton: Button
+     private var exoPlayerController: CineJoyExoPlayerController? = null
+     private var urlAfterPlayer: String? = null
++    private var forgetHistoryAtHome = false
+     private lateinit var chromeClient: CineJoyWebChromeClient
+     private lateinit var updater: GitHubUpdater
+     private lateinit var derivedUserAgent: String
+@@ -835,11 +841,7 @@ class MainActivity : AppCompatActivity() {
+                             },
+                             onErrorPage = { navigateBackPastErrorPage() }
+                         ) {
+-                            if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
+-                                SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
+-                            } else {
+-                                finish()
+-                            }
++                            goBackHomeOrLeave()
+                         }
+                     } else {
+                         finish()
+@@ -1021,6 +1023,12 @@ class MainActivity : AppCompatActivity() {
+             onPageReady = { webView, url ->
+                 isMainFrameCommitted = true
+                 hideErrorOverlay()
++                if (forgetHistoryAtHome) {
++                    forgetHistoryAtHome = false
++                    if (isHomeUrl(url)) {
++                        webView.clearHistory()
++                    }
++                }
+                 failedNavAttempts = 0
+                 isWebInputFocused = false
+                 val onWatch = url.contains("/watch/")
+@@ -1327,12 +1335,25 @@ class MainActivity : AppCompatActivity() {
+             wv.goBackOrForward(steps)
+             return
+         }
+-        val current = wv.url.orEmpty().trimEnd('/')
+-        if (current != CineJoyApplication.HOME_URL.trimEnd('/') && current != "https://www.cinejoy.pk") {
+-            wv.stopLoading()
+-            wv.loadUrl(CineJoyApplication.HOME_URL)
+-        } else {
++        if (isHomeUrl(wv.url)) {
+             finish()
++        } else {
++            startOverAtHome()
++        }
++    }
++
++    private fun startOverAtHome() {
++        forgetHistoryAtHome = true
++        cinejoyWebView.stopLoading()
++        cinejoyWebView.loadUrl(CineJoyApplication.HOME_URL)
++    }
++
++    private fun goBackHomeOrLeave() {
++        when {
++            isWebViewDestroyed || !::cinejoyWebView.isInitialized -> finish()
++            cinejoyWebView.canGoBack() -> SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
++            isOnWatchRoute() -> startOverAtHome()
++            else -> finish()
+         }
+     }
+ 
+@@ -2232,11 +2253,7 @@ class MainActivity : AppCompatActivity() {
+                     },
+                     onErrorPage = { navigateBackPastErrorPage() }
+                 ) {
+-                    if (!isWebViewDestroyed && cinejoyWebView.canGoBack()) {
+-                        SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
+-                    } else {
+-                        finish()
+-                    }
++                    goBackHomeOrLeave()
+                 }
+             }
+         }
+diff --git a/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt b/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
+index 9dc3c70..2c5e896 100644
+--- a/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
++++ b/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
+@@ -107,7 +107,8 @@ object SpatialNavigationEngine {
+     }
+ 
+     var ERROR_PAGE_ACTION_RE = /^(go back|try again|retry|go home|back to home)$/i;
+-    var ERROR_PAGE_TEXT_RE = /(oops|could ?n[o']?t find|page not found|something went wrong|server error|failed to load)/i;
++    var ERROR_PAGE_TEXT_RE = /(oops|could ?n[o'\u2019]?t find|page not found|something went wrong|server error|failed to load)/i;
++    var WATCH_EMPTY_TEXT_RE = /(has ?n[o'\u2019]?t (?:been )?released|not released|no sources?\b|no streams?\b)/i;
+     var ERROR_PAGE_MAX_TEXT = 4000;
+     var ERROR_RETRY_MIN_GAP_MS = 1500;
+     var lastErrorRetryAt = 0;
+@@ -121,6 +122,9 @@ object SpatialNavigationEngine {
+     function isErrorPageAction(el) {
+         return !!el && ERROR_PAGE_ACTION_RE.test(errorPageActionLabel(el));
+     }
++    function isEmptyWatchPage() {
++        return String(location.pathname || "").indexOf("/watch/") !== -1 && !document.querySelector("video");
++    }
+     function isErrorPageNow() {
+         var body = document.body;
+         if (!body || !body.querySelectorAll) {
+@@ -139,7 +143,10 @@ object SpatialNavigationEngine {
+             return false;
+         }
+         var text = String(body.innerText || body.textContent || "");
+-        return text.length <= ERROR_PAGE_MAX_TEXT && ERROR_PAGE_TEXT_RE.test(text);
++        if (text.length > ERROR_PAGE_MAX_TEXT) {
++            return false;
++        }
++        return ERROR_PAGE_TEXT_RE.test(text) || (isEmptyWatchPage() && WATCH_EMPTY_TEXT_RE.test(text));
+     }
+     function onErrorPageClick(ev) {
+         var t = ev && ev.target;

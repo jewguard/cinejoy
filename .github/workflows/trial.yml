@@ -1,0 +1,81 @@
+name: Trial
+
+on:
+  push:
+    branches:
+      - trial/no-sources
+
+permissions:
+  contents: read
+
+jobs:
+  apps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        code: [old, new]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+      - run: |
+          if [ "${{ matrix.code }}" = new ]; then git apply .github/trial/new.patch; fi
+          sed -i 's/^        val splashScreen = installSplashScreen()$/        WebView.setWebContentsDebuggingEnabled(true)\n&/' app/src/main/java/pk/cinejoy/tv/MainActivity.kt
+          grep -q setWebContentsDebuggingEnabled app/src/main/java/pk/cinejoy/tv/MainActivity.kt
+          bash .github/scripts/gradle.sh assembleFirestickDebug assembleAndroidDebug
+          mkdir -p apps
+          cp app/build/outputs/apk/firestick/debug/app-firestick-debug.apk apps/tv-${{ matrix.code }}.apk
+          cp app/build/outputs/apk/android/debug/app-android-debug.apk apps/phone-${{ matrix.code }}.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apps-${{ matrix.code }}
+          path: apps/*.apk
+
+  device:
+    needs: apps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 30]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: apps-*
+          merge-multiple: true
+          path: apps
+      - env:
+          IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          SDK="${ANDROID_HOME}"
+          export ANDROID_AVD_HOME="${HOME}/.android/avd"
+          mkdir -p "${ANDROID_AVD_HOME}"
+          TOOLS="${SDK}/cmdline-tools/latest/bin"
+          "${TOOLS}/sdkmanager" --install emulator platform-tools "${IMAGE}" > /dev/null
+          echo no | "${TOOLS}/avdmanager" create avd -n probe -k "${IMAGE}" --force
+          "${SDK}/emulator/emulator" -avd probe -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 3072 > emulator.log 2>&1 &
+          export PATH="${SDK}/platform-tools:${PATH}"
+          timeout 240 adb wait-for-device
+          for turn in $(seq 1 80); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 3; done
+          adb shell dumpsys webviewupdate | grep -i "current webview" || true
+          node --version
+          timeout 800 node .github/trial/device.js
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pictures-${{ matrix.api }}
+          path: pictures
