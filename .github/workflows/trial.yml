@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - trial/no-sources
+    paths:
+      - .github/trial/*.js
+      - .github/trial/new.patch
 
 permissions:
   contents: read

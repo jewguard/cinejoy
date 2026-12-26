@@ -1,0 +1,26 @@
+name: Trial Mac
+
+on:
+  push:
+    branches:
+      - trial/no-sources
+    paths:
+      - .github/trial/mac/**
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git apply .github/trial/mac/mac.patch
+          mkdir -p build
+          cp .github/trial/mac/save.swift build/main.swift
+          swiftc -framework AppKit -framework WebKit build/main.swift ios/CineJoy/PageDownloads.swift ios/CineJoy/AdBlockerRules.swift -o build/save
+          ./build/save
