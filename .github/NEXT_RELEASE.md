@@ -1,2 +1,3 @@
 ### Fixed
-- OK on Fire TV no longer leaves a movie that is loading
+- Trailers, recaps and Shorts play and Trakt sign in opens
+- Back closes every menu and window, and Fire TV reaches every setting
