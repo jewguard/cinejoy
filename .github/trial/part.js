@@ -96,13 +96,17 @@ async function lost() {
   adb("shell", "svc", "data", "disable");
   await wait(2500);
   await tab.js("setTimeout(function(){location.reload()},50)");
-  await wait(5000);
   const what = () => front() + " " + (front() === "app open" ? screenTexts().map((t) => t.text).join(" / ").slice(0, 330) : top());
-  say("offline", what());
+  for (let i = 0; i < 4; i++) {
+    await wait(3500);
+    say("offline", what());
+    say("page", await tab.js(`JSON.stringify([location.href.slice(0,60),document.title,(document.body||{}).innerText?document.body.innerText.length:0,document.readyState,!!navigator.serviceWorker&&!!navigator.serviceWorker.controller])`));
+  }
   for (let i = 0; i < 5 && front() === "app open"; i++) { adb("shell", "input", "keyevent", "KEYCODE_BACK"); await wait(5000); say("offline back", what()); }
   adb("shell", "svc", "wifi", "enable");
   adb("shell", "svc", "data", "enable");
   await wait(3000);
+  if (front() !== "app open") why();
 }
 async function phoneback() {
   setup("phone", "pk.cinejoy.mobile");

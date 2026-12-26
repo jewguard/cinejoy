@@ -41,10 +41,10 @@ index 7bc57f5..0b92c63 100644
              var h = window.innerHeight;
              var vid = document.querySelector("video:not([data-cj-pip])");
 diff --git a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
-index 9c2e6fe..a5fc6ba 100644
+index 9c2e6fe..3797c74 100644
 --- a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
 +++ b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
-@@ -296,7 +296,10 @@ object PlatformWebEngine {
+@@ -296,7 +296,11 @@ object PlatformWebEngine {
          escapeProbe: null,
          lastTextInput: null,
          inputRestoreMo: null,
@@ -52,11 +52,12 @@ index 9c2e6fe..a5fc6ba 100644
 +        lastDirectionalSeekAt: 0,
 +        pageOpenedAt: Date.now(),
 +        startSpot: null,
-+        cameBack: false
++        cameBack: false,
++        leftFrom: {}
      };
  
      function isWatchRoute() {
-@@ -311,6 +314,10 @@ object PlatformWebEngine {
+@@ -311,6 +315,10 @@ object PlatformWebEngine {
          return !!(el && el.closest && el.closest(".header-row, .mobile-nav-bar"));
      }
  
@@ -67,7 +68,7 @@ index 9c2e6fe..a5fc6ba 100644
      function isTextInputControl(el) {
          if (!el) {
              return false;
-@@ -536,6 +543,23 @@ object PlatformWebEngine {
+@@ -536,6 +544,23 @@ object PlatformWebEngine {
          return document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
      }
  
@@ -91,7 +92,7 @@ index 9c2e6fe..a5fc6ba 100644
      var SEEK_REPEAT_MIN_GAP_MS = 300;
  
      function shouldDispatchDirectionalSeek(isRepeat, nowMs) {
-@@ -1141,6 +1165,8 @@ object PlatformWebEngine {
+@@ -1141,6 +1166,8 @@ object PlatformWebEngine {
      function syncWatchPageState() {
          if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
              detachBoundVideo();
@@ -100,8 +101,14 @@ index 9c2e6fe..a5fc6ba 100644
          }
          var onWatch = isWatchRoute();
          if (window.__cinejoyRenderUpdateBanner) {
-@@ -2073,11 +2099,19 @@ object PlatformWebEngine {
+@@ -2071,13 +2098,25 @@ object PlatformWebEngine {
+                 }
+             }
          }
++        var pressed = findPressedLink();
++        if (pressed) {
++            return pressed;
++        }
          var vh = window.innerHeight || 720;
          var vw = window.innerWidth || 1280;
 +        if (/^\/(movie|series|tv)\//.test(location.pathname)) {
@@ -121,14 +128,14 @@ index 9c2e6fe..a5fc6ba 100644
                  continue;
              }
              var inView = item.bottom > 80 && item.top < vh && item.right > 0 && item.left < vw;
-@@ -2255,13 +2289,46 @@ object PlatformWebEngine {
+@@ -2255,13 +2294,58 @@ object PlatformWebEngine {
          }
  
          var initial = pickInitialEntry(activeOverlay);
 -        if (initial) {
 +        if (initial && (activeOverlay || isWatchRoute() || !isPageFrame(initial.el) || Date.now() - state.pageOpenedAt >= START_WAIT_MS)) {
              applyFocus(initial.el, activeOverlay);
-+            state.startSpot = activeOverlay || isWatchRoute() || state.cameBack ? null : initial.el;
++            state.startSpot = activeOverlay || isWatchRoute() || (state.cameBack && (findPressedLink() || !state.leftFrom[location.pathname])) ? null : initial.el;
              return true;
          }
          return false;
@@ -136,6 +143,16 @@ index 9c2e6fe..a5fc6ba 100644
  
 +    var START_WAIT_MS = 4000;
 +    var START_WATCH_MS = 20000;
++
++    function findPressedLink() {
++        var href = state.cameBack && state.leftFrom[location.pathname];
++        for (var i = 0; href && i < state.spatialMap.length; i++) {
++            if (state.spatialMap[i].el.href === href && !isPageFrame(state.spatialMap[i].el)) {
++                return state.spatialMap[i];
++            }
++        }
++        return null;
++    }
 +
 +    function mayImproveStart() {
 +        return !!state.startSpot && state.startSpot === state.currentElement && !isWatchRoute() && Date.now() - state.pageOpenedAt < START_WATCH_MS;
@@ -150,11 +167,13 @@ index 9c2e6fe..a5fc6ba 100644
 +        state.spatialMap = shown.map(function(item) {
 +            return { el: item.el, top: item.top + y, bottom: item.bottom + y, left: item.left, right: item.right };
 +        });
-+        var pick = pickInitialEntry(null);
++        var pick = state.cameBack ? findPressedLink() : pickInitialEntry(null);
 +        state.spatialMap = shown;
 +        if (pick && pick.el !== state.startSpot && !isPageFrame(pick.el)) {
-+            scrollWindowNow(0);
-+            state.startSpot = pick.el;
++            if (!state.cameBack) {
++                scrollWindowNow(0);
++            }
++            state.startSpot = state.cameBack ? null : pick.el;
 +            applyFocus(pick.el, null);
 +        }
 +    }
@@ -169,7 +188,7 @@ index 9c2e6fe..a5fc6ba 100644
      function findHorizontalScroller(el) {
          var cur = el ? el.parentElement : null;
          while (cur && cur !== document.body && cur !== document.documentElement) {
-@@ -2434,6 +2501,7 @@ object PlatformWebEngine {
+@@ -2434,6 +2518,7 @@ object PlatformWebEngine {
  
      function move(direction, isRepeat) {
          state.lastMoveAt = Date.now();
@@ -177,7 +196,7 @@ index 9c2e6fe..a5fc6ba 100644
          reconcileInputFocus(false);
          var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
          var vh = window.innerHeight || document.documentElement.clientHeight || 720;
-@@ -2466,7 +2534,7 @@ object PlatformWebEngine {
+@@ -2466,7 +2551,7 @@ object PlatformWebEngine {
          }
  
          if (isWatchRoute()) {
@@ -186,7 +205,7 @@ index 9c2e6fe..a5fc6ba 100644
                  var hudWasVisible = isHudVisible();
                  showPlayerControls(true);
                  if (!hudWasVisible) {
-@@ -2805,6 +2873,7 @@ object PlatformWebEngine {
+@@ -2805,6 +2890,7 @@ object PlatformWebEngine {
      }
  
      function activateOrTap(isEnterKey) {
@@ -194,7 +213,7 @@ index 9c2e6fe..a5fc6ba 100644
          var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
          var vh = window.innerHeight || document.documentElement.clientHeight || 720;
          var okOverlay = findActiveOverlay(vw, vh);
-@@ -2837,7 +2906,13 @@ object PlatformWebEngine {
+@@ -2837,7 +2923,13 @@ object PlatformWebEngine {
                  return "focused";
              }
          }
@@ -209,7 +228,7 @@ index 9c2e6fe..a5fc6ba 100644
              var hudWasVisible = isHudVisible();
              var watchOverlay = okOverlay;
              if (!hudWasVisible && !watchOverlay) {
-@@ -3193,8 +3268,8 @@ object PlatformWebEngine {
+@@ -3193,8 +3285,8 @@ object PlatformWebEngine {
          var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
          var needsWatchMount = isWatchRoute() && (!state.boundVideoRef || !findNativeSeekControl());
          var inTransition = Date.now() < (state.overlayTransitionUntil || 0);
@@ -220,7 +239,7 @@ index 9c2e6fe..a5fc6ba 100644
          if (shouldObserve) {
              installObserver();
          } else {
-@@ -3267,6 +3342,8 @@ object PlatformWebEngine {
+@@ -3267,6 +3359,8 @@ object PlatformWebEngine {
                          !document.body.contains(state.currentElement) ||
                          (overlay && !isInOverlayScope(overlay, state.currentElement))) {
                          ensureFocus(overlay);
@@ -229,7 +248,7 @@ index 9c2e6fe..a5fc6ba 100644
                      }
                  }
                  emitContentReadyOnce();
-@@ -3323,7 +3400,7 @@ object PlatformWebEngine {
+@@ -3323,7 +3417,7 @@ object PlatformWebEngine {
              if (item.el === activeEl || isTextInputControl(item.el)) {
                  continue;
              }
@@ -238,7 +257,7 @@ index 9c2e6fe..a5fc6ba 100644
                  if (item.top < bestResultTop) {
                      bestResultTop = item.top;
                      firstResult = item.el;
-@@ -3436,10 +3513,12 @@ object PlatformWebEngine {
+@@ -3436,10 +3530,16 @@ object PlatformWebEngine {
          }
      }
  
@@ -246,13 +265,17 @@ index 9c2e6fe..a5fc6ba 100644
 +    function handleSpaNavigationChange(ev) {
          var nextPath = location.pathname || "";
          if (nextPath !== state.lastPathname) {
++            var cameBack = !!ev && ev.type === "popstate";
++            if (!cameBack) {
++                state.leftFrom[state.lastPathname] = (state.currentElement && state.currentElement.href) || "";
++            }
              state.lastPathname = nextPath;
-+            notePageOpened(!!ev && ev.type === "popstate");
++            notePageOpened(cameBack);
 +            holdChoices();
              markOverlayTransition();
              scheduleImmediateRefresh();
          } else {
-@@ -3521,6 +3600,7 @@ object PlatformWebEngine {
+@@ -3521,6 +3621,7 @@ object PlatformWebEngine {
          }
      } catch (eResume) {}
  
