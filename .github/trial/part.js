@@ -108,6 +108,52 @@ async function lost() {
   await wait(3000);
   if (front() !== "app open") why();
 }
+async function loading() {
+  setup("tv", "pk.cinejoy.tv");
+  for (const slow of [false, true]) {
+    const tab = await launch(NO_SOURCE_PAGE);
+    await until(tab, `[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="Play")`, 40);
+    await wait(5000);
+    say("ring", await ringText(tab), "slow", slow);
+    if (slow) { await tab.call("Network.enable", {}); await tab.call("Network.emulateNetworkConditions", { offline: false, latency: 4000, downloadThroughput: 60000, uploadThroughput: 60000 }); }
+    adb("shell", "input", "keyevent", "KEYCODE_DPAD_CENTER");
+    const ready = await until(tab, `/^\\/watch\\/movie\\/1828066/.test(location.pathname)`, 20);
+    for (const ms of [1500, 1300]) {
+      await wait(ms);
+      say("watch page", ready, "message up", await tab.js(TEXT("/couldn.t find/i")), "ring", await ringText(tab), "video", await tab.js("!!document.querySelector('video')"));
+      await press(tab, "DPAD_CENTER", "second OK", 2);
+      if (!(await atWatch(tab))) break;
+    }
+    if (await atWatch(tab)) {
+      say("no source", await until(tab, TEXT("/couldn.t find/i"), 60));
+      await wait(1500);
+      await press(tab, "DPAD_CENTER", "OK on Go Back", 4);
+    }
+  }
+}
+async function crawl() {
+  setup("tv", "pk.cinejoy.tv");
+  const tab = await launch(HOME);
+  await until(tab, `document.querySelectorAll('a[href^="/provider"]').length>0`, 40);
+  await wait(5000);
+  const links = JSON.parse(await tab.js(`JSON.stringify([...new Set([...document.querySelectorAll("a[href]")].map(a=>a.getAttribute("href")).filter(h=>/^\\/[a-z]/.test(h)&&!/^\\/(watch|chat|movie\\/|series\\/|tv\\/)/.test(h)))].slice(0,40))`));
+  say("links", links.join(" "));
+  const kinds = new Set();
+  for (const link of links) {
+    const kind = link.split("/")[1];
+    if (kinds.has(kind) || kinds.size >= 12) continue;
+    kinds.add(kind);
+    await tab.js(`document.querySelector('a[href="${link}"]').click()`);
+    await wait(4500);
+    const there = await tab.js("location.pathname+location.search");
+    const steps = await history(tab);
+    adb("shell", "input", "keyevent", "KEYCODE_BACK");
+    await wait(3500);
+    say(link, "opened", there, steps, "| Back:", front(), front() === "app open" ? await tab.js("location.pathname") : "", "ring", front() === "app open" ? await ringText(tab) : "");
+    if (front() !== "app open") break;
+    if ((await tab.js("location.pathname")) !== "/") { adb("shell", "input", "keyevent", "KEYCODE_BACK"); await wait(3000); say("  one more Back:", front(), front() === "app open" ? await tab.js("location.pathname") : ""); }
+  }
+}
 async function phoneback() {
   setup("phone", "pk.cinejoy.mobile");
   let tab = await launch(NO_SOURCE_PAGE);
@@ -186,4 +232,4 @@ async function phone() {
     say("after import", top(), await tab.js(`JSON.stringify([/Evening/.test(document.body.innerText),document.body.innerText.slice(0,200)])`));
   }
 }
-({ back, phone, phoneback, offline, home, lost })[part]().then(() => process.exit(0), (e) => { console.log("RESULT failed", e.stack); process.exit(1); });
+({ back, phone, phoneback, offline, home, lost, loading, crawl })[part]().then(() => process.exit(0), (e) => { console.log("RESULT failed", e.stack); process.exit(1); });
