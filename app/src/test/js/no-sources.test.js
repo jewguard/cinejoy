@@ -98,7 +98,7 @@ function remote(options) {
     const again = button("Try Again");
     const state = {
         currentElement: back,
-        spatialMap: [{ el: back }, { el: again }],
+        spatialMap: o.onlyBack ? [{ el: back }] : [{ el: back }, { el: again }],
         hudHidden: !!o.hudHidden,
         choiceReadyAt: o.readyAt || 0,
         waitingSince: o.waitingSince === undefined ? o.now : o.waitingSince
@@ -144,7 +144,7 @@ function remote(options) {
     };
     vm.createContext(ctx);
     vm.runInContext("var CHOICE_SETTLE_MS = 1200; var PLAYER_WAIT_MS = 30000;", ctx);
-    for (const name of ["isPlayerMissing()", "isPlayerOnItsWay()", "isPopUp(overlay)", "holdChoices()"]) {
+    for (const name of ["isPlayerMissing()", "isWayOut(item)", "isPlayerOnItsWay(overlay)", "isPopUp(overlay)", "holdChoices()"]) {
         vm.runInContext(block(src, "function " + name, true), ctx);
     }
     for (const name of ["move(direction, isRepeat)", "activateOrTap(isEnterKey)"]) {
@@ -186,7 +186,7 @@ test("Fire TV: a second quick OK never presses Go Back by accident", () => {
 });
 
 test("Fire TV: OK while a movie is still loading does not press Go Back", () => {
-    const r = remote({ error: false });
+    const r = remote({ error: false, onlyBack: true });
     r.wait(1500);
     r.ctx.activateOrTap(false);
     r.wait(3000);
@@ -195,17 +195,21 @@ test("Fire TV: OK while a movie is still loading does not press Go Back", () => 
     r.wait(26000);
     r.ctx.activateOrTap(false);
     assert.deepEqual(r.calls, ["press Go Back"], "a page that stays empty never locks the remote");
-    const cover = remote({ error: false, overlay: { matches: () => false } });
+    const cover = remote({ error: false, onlyBack: true, overlay: { matches: () => false } });
     cover.wait(1500);
     cover.ctx.activateOrTap(false);
     assert.deepEqual(cover.calls, [], "the loading page covers the whole screen");
-    const popUp = remote({ error: false, overlay: { matches: (sel) => sel.includes('[role="dialog"]') } });
+    const popUp = remote({ error: false, onlyBack: true, overlay: { matches: (sel) => sel.includes('[role="dialog"]') } });
     popUp.ctx.activateOrTap(false);
     assert.deepEqual(popUp.calls, ["press Go Back"], "a pop-up answers at once");
-    const chosen = remote({ error: false });
-    chosen.ctx.move("right", false);
+    const chosen = remote({ error: false, onlyBack: true });
+    chosen.ctx.move("left", false);
     chosen.ctx.activateOrTap(false);
-    assert.deepEqual(chosen.calls, ["press Try Again"], "an arrow first means it was meant");
+    assert.deepEqual(chosen.calls, ["press Go Back"], "an arrow first means it was meant");
+    const message = remote({ error: false, overlay: { matches: () => false } });
+    message.state.currentElement = message.again;
+    message.ctx.activateOrTap(false);
+    assert.deepEqual(message.calls, ["press Try Again"], "a message nobody knows still answers at once when it has more than a way out");
     const src = read(FIRE_TV);
     assert.match(block(src, "function notePageOpened(cameBack)"), /state\.waitingSince = state\.pageOpenedAt;/);
     assert.match(block(src, "function syncWatchPageState()"), /detachBoundVideo\(\);\s*state\.waitingSince = Date\.now\(\);/, "a change of player counts as loading too");

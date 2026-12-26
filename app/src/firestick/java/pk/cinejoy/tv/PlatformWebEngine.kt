@@ -560,8 +560,15 @@ object PlatformWebEngine {
 
     var PLAYER_WAIT_MS = 30000;
 
-    function isPlayerOnItsWay() {
-        return Date.now() - state.waitingSince < PLAYER_WAIT_MS && !(typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage());
+    function isWayOut(item) {
+        return /^\s*(go back|back|go home|back to home)\s*$/i.test(item.el.getAttribute("aria-label") || item.el.innerText || "");
+    }
+
+    function isPlayerOnItsWay(overlay) {
+        if (Date.now() - state.waitingSince >= PLAYER_WAIT_MS || (typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage())) {
+            return false;
+        }
+        return scanElements(false, overlay).every(isWayOut);
     }
 
     function isPopUp(overlay) {
@@ -2939,7 +2946,7 @@ object PlatformWebEngine {
         }
         var playerMissing = isPlayerMissing();
         if (playerMissing) {
-            if (!isPopUp(okOverlay) && (Date.now() < (state.choiceReadyAt || 0) || isPlayerOnItsWay())) {
+            if (!isPopUp(okOverlay) && (Date.now() < (state.choiceReadyAt || 0) || isPlayerOnItsWay(okOverlay))) {
                 return "none";
             }
             holdChoices();
