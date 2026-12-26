@@ -41,21 +41,33 @@ index 7bc57f5..0b92c63 100644
              var h = window.innerHeight;
              var vid = document.querySelector("video:not([data-cj-pip])");
 diff --git a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
-index 9c2e6fe..de4068a 100644
+index 9c2e6fe..a5fc6ba 100644
 --- a/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
 +++ b/app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt
-@@ -311,6 +311,10 @@ object PlatformWebEngine {
+@@ -296,7 +296,10 @@ object PlatformWebEngine {
+         escapeProbe: null,
+         lastTextInput: null,
+         inputRestoreMo: null,
+-        lastDirectionalSeekAt: 0
++        lastDirectionalSeekAt: 0,
++        pageOpenedAt: Date.now(),
++        startSpot: null,
++        cameBack: false
+     };
+ 
+     function isWatchRoute() {
+@@ -311,6 +314,10 @@ object PlatformWebEngine {
          return !!(el && el.closest && el.closest(".header-row, .mobile-nav-bar"));
      }
  
 +    function isPageFrame(el) {
-+        return isInHeaderBar(el) || !!(el && el.closest && el.closest("footer"));
++        return isInHeaderBar(el) || !!(el && el.closest && el.closest("footer, aside"));
 +    }
 +
      function isTextInputControl(el) {
          if (!el) {
              return false;
-@@ -536,6 +540,23 @@ object PlatformWebEngine {
+@@ -536,6 +543,23 @@ object PlatformWebEngine {
          return document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
      }
  
@@ -79,7 +91,7 @@ index 9c2e6fe..de4068a 100644
      var SEEK_REPEAT_MIN_GAP_MS = 300;
  
      function shouldDispatchDirectionalSeek(isRepeat, nowMs) {
-@@ -1141,6 +1162,8 @@ object PlatformWebEngine {
+@@ -1141,6 +1165,8 @@ object PlatformWebEngine {
      function syncWatchPageState() {
          if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
              detachBoundVideo();
@@ -88,16 +100,84 @@ index 9c2e6fe..de4068a 100644
          }
          var onWatch = isWatchRoute();
          if (window.__cinejoyRenderUpdateBanner) {
-@@ -2255,7 +2278,7 @@ object PlatformWebEngine {
+@@ -2073,11 +2099,19 @@ object PlatformWebEngine {
+         }
+         var vh = window.innerHeight || 720;
+         var vw = window.innerWidth || 1280;
++        if (/^\/(movie|series|tv)\//.test(location.pathname)) {
++            for (var pl = 0; pl < state.spatialMap.length; pl++) {
++                var playItem = state.spatialMap[pl];
++                if (playItem.el.tagName === "BUTTON" && playItem.bottom > 80 && playItem.top < vh && /^\s*(play|resume|continue)\b/i.test(playItem.el.innerText || "")) {
++                    return playItem;
++                }
++            }
++        }
+         var best = state.spatialMap[0];
+         var bestScore = 1e12;
+         for (var i = 0; i < state.spatialMap.length; i++) {
+             var item = state.spatialMap[i];
+-            if (isInHeaderBar(item.el) || (item.el.closest && item.el.closest("#cinejoy-update-card"))) {
++            if (isPageFrame(item.el) || (item.el.closest && item.el.closest("#cinejoy-update-card"))) {
+                 continue;
+             }
+             var inView = item.bottom > 80 && item.top < vh && item.right > 0 && item.left < vw;
+@@ -2255,13 +2289,46 @@ object PlatformWebEngine {
          }
  
          var initial = pickInitialEntry(activeOverlay);
 -        if (initial) {
-+        if (initial && (activeOverlay || isWatchRoute() || !isPageFrame(initial.el))) {
++        if (initial && (activeOverlay || isWatchRoute() || !isPageFrame(initial.el) || Date.now() - state.pageOpenedAt >= START_WAIT_MS)) {
              applyFocus(initial.el, activeOverlay);
++            state.startSpot = activeOverlay || isWatchRoute() || state.cameBack ? null : initial.el;
              return true;
          }
-@@ -2466,7 +2489,7 @@ object PlatformWebEngine {
+         return false;
+     }
+ 
++    var START_WAIT_MS = 4000;
++    var START_WATCH_MS = 20000;
++
++    function mayImproveStart() {
++        return !!state.startSpot && state.startSpot === state.currentElement && !isWatchRoute() && Date.now() - state.pageOpenedAt < START_WATCH_MS;
++    }
++
++    function improveStart(activeOverlay) {
++        if (activeOverlay || !mayImproveStart()) {
++            return;
++        }
++        var y = window.pageYOffset || 0;
++        var shown = scanElements(false, null);
++        state.spatialMap = shown.map(function(item) {
++            return { el: item.el, top: item.top + y, bottom: item.bottom + y, left: item.left, right: item.right };
++        });
++        var pick = pickInitialEntry(null);
++        state.spatialMap = shown;
++        if (pick && pick.el !== state.startSpot && !isPageFrame(pick.el)) {
++            scrollWindowNow(0);
++            state.startSpot = pick.el;
++            applyFocus(pick.el, null);
++        }
++    }
++
++    function notePageOpened(cameBack) {
++        state.pageOpenedAt = Date.now();
++        state.startSpot = null;
++        state.cameBack = cameBack;
++        setTimeout(refresh, START_WAIT_MS + 100);
++    }
++
+     function findHorizontalScroller(el) {
+         var cur = el ? el.parentElement : null;
+         while (cur && cur !== document.body && cur !== document.documentElement) {
+@@ -2434,6 +2501,7 @@ object PlatformWebEngine {
+ 
+     function move(direction, isRepeat) {
+         state.lastMoveAt = Date.now();
++        state.startSpot = null;
+         reconcileInputFocus(false);
+         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+@@ -2466,7 +2534,7 @@ object PlatformWebEngine {
          }
  
          if (isWatchRoute()) {
@@ -106,7 +186,15 @@ index 9c2e6fe..de4068a 100644
                  var hudWasVisible = isHudVisible();
                  showPlayerControls(true);
                  if (!hudWasVisible) {
-@@ -2837,7 +2860,13 @@ object PlatformWebEngine {
+@@ -2805,6 +2873,7 @@ object PlatformWebEngine {
+     }
+ 
+     function activateOrTap(isEnterKey) {
++        state.startSpot = null;
+         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
+         var okOverlay = findActiveOverlay(vw, vh);
+@@ -2837,7 +2906,13 @@ object PlatformWebEngine {
                  return "focused";
              }
          }
@@ -121,16 +209,27 @@ index 9c2e6fe..de4068a 100644
              var hudWasVisible = isHudVisible();
              var watchOverlay = okOverlay;
              if (!hudWasVisible && !watchOverlay) {
-@@ -3193,7 +3222,7 @@ object PlatformWebEngine {
+@@ -3193,8 +3268,8 @@ object PlatformWebEngine {
          var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
          var needsWatchMount = isWatchRoute() && (!state.boundVideoRef || !findNativeSeekControl());
          var inTransition = Date.now() < (state.overlayTransitionUntil || 0);
 -        var focusLost = !!state.currentElement && !(document.body && document.body.contains(state.currentElement));
+-        var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost;
 +        var focusLost = state.currentElement ? !(document.body && document.body.contains(state.currentElement)) : !isWatchRoute();
-         var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost;
++        var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost || mayImproveStart();
          if (shouldObserve) {
              installObserver();
-@@ -3323,7 +3352,7 @@ object PlatformWebEngine {
+         } else {
+@@ -3267,6 +3342,8 @@ object PlatformWebEngine {
+                         !document.body.contains(state.currentElement) ||
+                         (overlay && !isInOverlayScope(overlay, state.currentElement))) {
+                         ensureFocus(overlay);
++                    } else {
++                        improveStart(overlay);
+                     }
+                 }
+                 emitContentReadyOnce();
+@@ -3323,7 +3400,7 @@ object PlatformWebEngine {
              if (item.el === activeEl || isTextInputControl(item.el)) {
                  continue;
              }
@@ -139,14 +238,28 @@ index 9c2e6fe..de4068a 100644
                  if (item.top < bestResultTop) {
                      bestResultTop = item.top;
                      firstResult = item.el;
-@@ -3440,6 +3469,7 @@ object PlatformWebEngine {
+@@ -3436,10 +3513,12 @@ object PlatformWebEngine {
+         }
+     }
+ 
+-    function handleSpaNavigationChange() {
++    function handleSpaNavigationChange(ev) {
          var nextPath = location.pathname || "";
          if (nextPath !== state.lastPathname) {
              state.lastPathname = nextPath;
++            notePageOpened(!!ev && ev.type === "popstate");
 +            holdChoices();
              markOverlayTransition();
              scheduleImmediateRefresh();
          } else {
+@@ -3521,6 +3600,7 @@ object PlatformWebEngine {
+         }
+     } catch (eResume) {}
+ 
++    notePageOpened(false);
+     refresh();
+ })("__CJ_BRIDGE_TOKEN__");
+ """
 diff --git a/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt b/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt
 index 6380f4a..434db17 100644
 --- a/app/src/main/java/pk/cinejoy/tv/CineJoyWebChromeClient.kt
@@ -186,7 +299,7 @@ index 6380f4a..434db17 100644
          if (url.isNullOrBlank() || url == "about:blank") {
              return "External page"
 diff --git a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
-index 1eee33f..a32582e 100644
+index 1eee33f..dea27ae 100644
 --- a/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
 +++ b/app/src/main/java/pk/cinejoy/tv/MainActivity.kt
 @@ -19,11 +19,13 @@ import android.net.ConnectivityManager
@@ -321,11 +434,23 @@ index 1eee33f..a32582e 100644
                  errorRetryStatusText.text = "Press Retry Now to try again, or Back to go back"
                  errorOverlay.visibility = View.VISIBLE
                  errorRetryButton.requestFocus()
-@@ -1310,9 +1348,73 @@ class MainActivity : AppCompatActivity() {
-             } else {
-                 cinejoyWebView.goBack()
-             }
+@@ -1300,19 +1338,78 @@ class MainActivity : AppCompatActivity() {
+ 
+     private fun backOutOfNativeErrorOverlay() {
+         cancelErrorRetryTimer()
+-        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
++        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && SpatialNavigationEngine.canGoBack(cinejoyWebView)) {
+             hideErrorOverlay()
+             failedNavAttempts = 0
+             cinejoyWebView.stopLoading()
+-            val steps = SpatialNavigationEngine.backStepsPastCurrent(cinejoyWebView)
+-            if (steps < 0) {
+-                cinejoyWebView.goBackOrForward(steps)
+-            } else {
+-                cinejoyWebView.goBack()
+-            }
 -        } else {
++            SpatialNavigationEngine.goBack(cinejoyWebView, SpatialNavigationEngine.backStepsPastCurrent(cinejoyWebView))
 +        } else if (isWebViewDestroyed || !::cinejoyWebView.isInitialized || needsWebViewRecreation || isHomeUrl(lastFailedUrl)) {
              finish()
 +        } else {
@@ -396,8 +521,12 @@ index 1eee33f..a32582e 100644
      }
  
      private fun navigateBackPastErrorPage() {
-@@ -1327,12 +1429,25 @@ class MainActivity : AppCompatActivity() {
-             wv.goBackOrForward(steps)
+@@ -1324,15 +1421,28 @@ class MainActivity : AppCompatActivity() {
+         val steps = SpatialNavigationEngine.backStepsPastCurrent(wv)
+         if (steps < 0) {
+             wv.stopLoading()
+-            wv.goBackOrForward(steps)
++            SpatialNavigationEngine.goBack(wv, steps)
              return
          }
 -        val current = wv.url.orEmpty().trimEnd('/')
@@ -421,13 +550,13 @@ index 1eee33f..a32582e 100644
 +    private fun goBackHomeOrLeave() {
 +        when {
 +            isWebViewDestroyed || !::cinejoyWebView.isInitialized -> finish()
-+            cinejoyWebView.canGoBack() -> SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
++            SpatialNavigationEngine.canGoBack(cinejoyWebView) -> SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
 +            isOnWatchRoute() -> startOverAtHome()
 +            else -> finish()
          }
      }
  
-@@ -2232,11 +2347,7 @@ class MainActivity : AppCompatActivity() {
+@@ -2232,11 +2342,7 @@ class MainActivity : AppCompatActivity() {
                      },
                      onErrorPage = { navigateBackPastErrorPage() }
                  ) {
@@ -441,7 +570,7 @@ index 1eee33f..a32582e 100644
              }
          }
 diff --git a/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt b/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
-index 9dc3c70..3c27d6b 100644
+index 9dc3c70..a6ef13d 100644
 --- a/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
 +++ b/app/src/main/java/pk/cinejoy/tv/SpatialNavigationEngine.kt
 @@ -107,7 +107,8 @@ object SpatialNavigationEngine {
@@ -532,3 +661,32 @@ index 9dc3c70..3c27d6b 100644
      (function() {
          var moduleErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
          function extractErrorMessage(event) {
+@@ -3422,12 +3478,26 @@ object SpatialNavigationEngine {
+         return backStepsPastCurrent(urls, list.currentIndex)
+     }
+ 
++    fun canGoBack(webView: WebView): Boolean {
++        return webView.canGoBack() || backStepsPastCurrent(webView) < 0
++    }
++
++    fun goBack(webView: WebView, chosenSteps: Int = 0) {
++        val steps = if (chosenSteps < 0) chosenSteps else backStepsPastCurrent(webView)
++        val webViewMayGoBack = webView.canGoBack()
++        when {
++            steps < 0 && (PlatformWebEngine.IS_TV_ENGINE || !webViewMayGoBack) -> safeEvaluateJs(webView, "history.go($steps)")
++            chosenSteps < 0 -> webView.goBackOrForward(chosenSteps)
++            webViewMayGoBack -> webView.goBack()
++        }
++    }
++
+     fun navigateBackCleanly(webView: WebView) {
+         runOnUiImmediate(webView) {
+             safeEvaluateJs(webView, PlatformWebEngine.navigateBackCleanlyScript()) {
+                 webView.postDelayed({
+-                    if (webView.isAttachedToWindow && webView.canGoBack()) {
+-                        webView.goBack()
++                    if (webView.isAttachedToWindow) {
++                        goBack(webView)
+                     }
+                 }, 90L)
+             }

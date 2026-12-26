@@ -10,66 +10,84 @@ function setup(kind, name) {
   say("====", part, code, adb("install", "-g", "apps/" + kind + "-" + code + ".apk").trim().split("\n").pop());
 }
 const history = async (tab) => { const m = await tab.call("Page.getNavigationHistory", {}); return m.result && m.result.result ? "" : JSON.stringify(m.result ? { i: m.result.currentIndex, e: (m.result.entries || []).map((e) => e.url.replace(HOME, "")) } : m); };
+const NATIVE = async (tab) => (await history(tab)) + " gesture " + (await tab.js("navigator.userActivation?navigator.userActivation.hasBeenActive:null"));
+const atWatch = async (tab) => /^\/watch\/movie\/1828066/.test(await tab.js("location.pathname"));
+async function play(tab) {
+  const ring = ((await tab.js(`(document.querySelector(".cinejoy-tv-focus")||{}).innerText`)) || "").trim();
+  if (ring === "Play" && /1828066/.test(await tab.js("location.pathname"))) await press(tab, "DPAD_CENTER", "OK on Play", 2);
+  else { say("ring is on", ring, "so a script click"); await tab.js(`/1828066/.test(location.pathname)&&[...document.querySelectorAll("button")].find(b=>b.innerText.trim()==="Play").click()`); }
+  say("no source", await until(tab, TEXT("/couldn.t find/i"), 60), await NATIVE(tab));
+  await wait(1600);
+}
 async function back() {
   setup("tv", "pk.cinejoy.tv");
-  let tab = await launch(NO_SOURCE_PAGE);
-  await follow(tab, "movie page opens", 9);
-  await shotOf(tab, "movie-" + code);
-  for (let i = 0; i < 14; i++) { if ((await tab.js(`(document.querySelector(".cinejoy-tv-focus")||{}).innerText`) || "").trim() === "Play") break; await press(tab, "DPAD_UP", "find Play", 0.9); }
-  await press(tab, "DPAD_CENTER", "Play", 2);
-  if (!/watch/.test(await tab.js("location.pathname"))) { say("used a script click"); await tab.js(`[...document.querySelectorAll("button")].find(b=>b.innerText.trim()==="Play").click()`); }
-  say("no source", await until(tab, TEXT("/couldn.t find/i"), 60), await history(tab));
-  await wait(1500);
-  await press(tab, "BACK", "no source", 5);
-  say("history", await history(tab));
-  if (/watch/.test(await tab.js("location.pathname"))) {
-    await tab.js("history.back()");
-    await follow(tab, "history.back from the page", 4);
-    say("history", await history(tab));
-  }
-  if (/watch/.test(await tab.js("location.pathname"))) {
-    await tab.js(`(function(){var b=[...document.querySelectorAll("button")].find(b=>b.innerText.trim()==="Go Back");var k=Object.keys(b).find(k=>k.indexOf("__reactProps")===0);b[k].onClick({preventDefault(){},stopPropagation(){}})})()`);
-    await follow(tab, "the site's own Go Back", 4);
-    say("history", await history(tab));
-  }
-  await shotOf(tab, "end-" + code);
-}
-async function crawl() {
-  setup("tv", "pk.cinejoy.tv");
   let tab = await launch(HOME);
-  await follow(tab, "home opens", 9);
-  await shotOf(tab, "home-" + code);
-  for (const k of ["DPAD_DOWN", "DPAD_DOWN", "DPAD_RIGHT"]) await press(tab, k, "home", 1);
+  await follow(tab, "home opens", 14);
+  await press(tab, "DPAD_DOWN", "home", 2);
+  for (let i = 0; i < 6 && !/\d\.\d$/.test((await tab.js(`(document.querySelector(".cinejoy-tv-focus")||{}).innerText`) || "").trim()); i++) await press(tab, "DPAD_DOWN", "home", 1);
   await press(tab, "DPAD_CENTER", "home card", 7);
-  await shotOf(tab, "card-" + code);
-  await press(tab, "BACK", "card page", 4);
-  for (const [name, url, keys] of [
-    ["empty lists", "/lists", ["DPAD_DOWN", "DPAD_RIGHT", "DPAD_UP", "DPAD_UP"]],
-    ["page that does not exist", "/movie/999999999", ["DPAD_DOWN", "DPAD_RIGHT", "DPAD_CENTER"]],
-    ["wrong address", "/nothing-here", ["DPAD_DOWN", "DPAD_RIGHT", "DPAD_CENTER"]],
-    ["settings", "/settings", ["DPAD_DOWN", "DPAD_DOWN", "DPAD_RIGHT", "DPAD_DOWN"]]
-  ]) {
-    tab = await launch(HOME + url);
-    if (!tab) { say(name, "has no page", front(), screenTexts().map((t) => t.text).join(" / ")); continue; }
-    await follow(tab, name + " opens", 6);
-    await shotOf(tab, name.replace(/ /g, "") + "-" + code);
-    for (const k of keys) await press(tab, k, name, 1);
-    await press(tab, "BACK", name, 4);
-    if (front() === "app open") await press(tab, "BACK", name + " second", 3);
+  say("before Back", await NATIVE(tab));
+  await press(tab, "BACK", "movie page from home", 5);
+  if (front() === "app open") { say("after Back", await NATIVE(tab)); await press(tab, "BACK", "home again", 4); }
+  tab = await launch(NO_SOURCE_PAGE);
+  await until(tab, `[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="Play")`, 40);
+  await follow(tab, "movie page opens", 4);
+  await play(tab);
+  await press(tab, "BACK", "no source", 5);
+  say("after Back", await NATIVE(tab));
+  if (await atWatch(tab)) { await tab.js("history.go(-1)"); await follow(tab, "history.go from the page", 4); }
+  if (/^\/movie\/1828066/.test(await tab.js("location.pathname"))) {
+    await wait(1500);
+    await play(tab);
+    if (await atWatch(tab)) {
+      await press(tab, "DPAD_CENTER", "OK on Go Back", 5);
+      say("after Go Back", await NATIVE(tab));
+      await press(tab, "BACK", "movie page", 4);
+    }
   }
-  tab = await launch(HOME + "/search");
-  await follow(tab, "search opens", 5);
-  await tab.js(`document.querySelector("input").focus()`);
-  adb("shell", "input", "text", "zzqqxxyyzz");
-  await follow(tab, "nothing found", 5);
-  await shotOf(tab, "nothingfound-" + code);
-  for (const k of ["DPAD_DOWN", "DPAD_DOWN", "DPAD_UP", "DPAD_UP", "BACK", "BACK"]) await press(tab, k, "nothing found", 1.5);
-  if (front() === "app open") { tab = await launch(HOME + "/search"); await wait(4000); await tab.js(`document.querySelector("input").focus()`); adb("shell", "input", "text", "office"); await wait(5000); say("results", await tab.js(`JSON.stringify([...document.querySelectorAll("main a[href*='/movie/'],main a[href*='/series/'],a[href*='/movie/'],a[href*='/series/']")].slice(0,6).map(a=>a.getAttribute("href").slice(0,26)))`)); await press(tab, "DPAD_DOWN", "results", 1.5); await press(tab, "DPAD_UP", "results", 1.5); }
+  if (front() === "app open") { tab = await connect(); await press(tab, "BACK", "last", 4); }
+}
+async function phoneback() {
+  setup("phone", "pk.cinejoy.mobile");
+  let tab = await launch(NO_SOURCE_PAGE);
+  await until(tab, `[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="Play")`, 40);
+  await wait(2000);
+  for (const way of ["key", "button"]) {
+    await tapOn(tab, "play");
+    if (!(await atWatch(tab))) { say("not on the player page", await tab.js("location.pathname")); break; }
+    say("no source", await until(tab, TEXT("/couldn.t find/i"), 60), await NATIVE(tab));
+    await wait(1500);
+    if (way === "key") adb("shell", "input", "keyevent", "KEYCODE_BACK"); else await tapOn(tab, "go back");
+    await follow(tab, "phone back with the " + way, 4);
+    await wait(1500);
+  }
+  await press(tab, "BACK", "movie page", 3);
+}
+async function offline() {
+  for (const [kind, name] of [["phone", "pk.cinejoy.mobile"], ["tv", "pk.cinejoy.tv"]]) {
+    setup(kind, name);
+    let tab = await launch(HOME + "/movie/1828066");
+    await wait(4000);
+    adb("shell", "svc", "wifi", "disable");
+    adb("shell", "svc", "data", "disable");
+    await wait(2500);
+    adb("shell", "am", "force-stop", name);
+    require("./lib.js").setLast(HOME + "/movie/1828066");
+    adb("logcat", "-c");
+    say(adb("shell", "am", "start", "-W", "-n", name + "/pk.cinejoy.tv.MainActivity").replace(/\s+/g, " "));
+    for (let i = 0; i < 5; i++) { await wait(2000); say("offline", front(), front() === "app open" ? screenTexts().map((t) => t.text).join(" / ") : top()); }
+    say("log", adb("logcat", "-d", "-v", "brief").split("\n").filter((l) => /AndroidRuntime|cinejoy|ActivityTaskManager/i.test(l)).slice(-25).join(" || ").slice(0, 3500));
+    for (let i = 0; i < 3 && front() === "app open"; i++) { adb("shell", "input", "keyevent", "KEYCODE_BACK"); await wait(3500); say("offline back", front(), front() === "app open" ? screenTexts().map((t) => t.text).join(" / ") : top()); }
+    adb("shell", "svc", "wifi", "enable");
+    adb("shell", "svc", "data", "enable");
+    await wait(4000);
+  }
 }
 async function phone() {
   setup("phone", "pk.cinejoy.mobile");
   let tab = await launch(HOME + "/lists");
-  await wait(6000);
+  say("lists open", await until(tab, `[...document.querySelectorAll("button")].some(b=>/import a file/i.test(b.innerText))`, 40));
+  await wait(2000);
   say("file inputs", await tab.js(`JSON.stringify([...document.querySelectorAll("input[type=file]")].map(i=>[i.accept,i.multiple]))`));
   await tapOn(tab, "import a file");
   say("import opens", top());
@@ -93,27 +111,18 @@ async function phone() {
     const name = (adb("shell", "ls", "/sdcard/Download").trim().split("\n")[0] || "").trim();
     say("content", adb("shell", "head", "-c", "300", "/sdcard/Download/" + name));
     tab = await connect();
-    await tab.js("localStorage.clear()");
-    tab = await launch(HOME + "/lists");
-    await wait(6000);
-    say("lists cleared", await tab.js(`!/Evening/.test(document.body.innerText)`));
+    await tapOn(tab, "more");
+    await tapOn(tab, "delete list");
+    await tapOn(tab, "delete");
+    await wait(1500);
+    say("list gone", await tab.js(`!/Nothing in Evening/.test(document.body.innerText)`));
     await tapOn(tab, "import a file");
     say("import opens", top());
     await wait(1500);
-    say("picker", screenTexts().map((t) => t.text).slice(0, 12).join(" / "));
-    say("picked", tapText(new RegExp(name.slice(0, 8).replace(/[^a-z0-9]/gi, "."), "i")));
-    await wait(4000);
-    say("after import", top(), await tab.js(`JSON.stringify([/Evening/.test(document.body.innerText),document.body.innerText.slice(0,300)])`));
+    say("picker", screenTexts().map((t) => t.text).slice(0, 14).join(" / "));
+    say("picked", tapText(/cinejoy-lists/i));
+    await wait(5000);
+    say("after import", top(), await tab.js(`JSON.stringify([/Evening/.test(document.body.innerText),document.body.innerText.slice(0,200)])`));
   }
-  adb("shell", "svc", "wifi", "disable");
-  adb("shell", "svc", "data", "disable");
-  await wait(2500);
-  use("pk.cinejoy.mobile");
-  adb("shell", "am", "force-stop", "pk.cinejoy.mobile");
-  require("./lib.js").setLast(HOME + "/movie/1828066");
-  adb("shell", "am", "start", "-W", "-n", "pk.cinejoy.mobile/pk.cinejoy.tv.MainActivity");
-  await wait(9000);
-  say("offline", front(), screenTexts().map((t) => t.text).join(" / "));
-  for (let i = 0; i < 2 && front() === "app open"; i++) { adb("shell", "input", "keyevent", "KEYCODE_BACK"); await wait(3500); say("offline back", front(), front() === "app open" ? screenTexts().map((t) => t.text).join(" / ") : ""); }
 }
-({ back, crawl, phone })[part]().then(() => process.exit(0), (e) => { console.log("RESULT failed", e.stack); process.exit(1); });
+({ back, phone, phoneback, offline })[part]().then(() => process.exit(0), (e) => { console.log("RESULT failed", e.stack); process.exit(1); });
