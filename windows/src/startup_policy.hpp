@@ -18,14 +18,16 @@ inline constexpr uintptr_t kUpdatePeriodicTimerId = 103;
 inline constexpr uintptr_t kSplashTimeoutTimerId = 104;
 inline constexpr uintptr_t kBlankWatchdogTimerId = 105;
 inline constexpr uintptr_t kNetworkReturnTimerId = 106;
+inline constexpr uintptr_t kDownloadNoteTimerId = 107;
 
-inline constexpr std::array<uintptr_t, 6> kTimerIds = {
+inline constexpr std::array<uintptr_t, 7> kTimerIds = {
     kErrorRetryTimerId,
     kUpdateInitialTimerId,
     kUpdatePeriodicTimerId,
     kSplashTimeoutTimerId,
     kBlankWatchdogTimerId,
-    kNetworkReturnTimerId
+    kNetworkReturnTimerId,
+    kDownloadNoteTimerId
 };
 
 constexpr bool timerIdsAreUnique() {

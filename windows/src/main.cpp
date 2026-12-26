@@ -51,6 +51,8 @@ using cinejoy::startup::kUpdatePeriodicTimerId;
 using cinejoy::startup::kSplashTimeoutTimerId;
 using cinejoy::startup::kBlankWatchdogTimerId;
 using cinejoy::startup::kNetworkReturnTimerId;
+using cinejoy::startup::kDownloadNoteTimerId;
+constexpr UINT kDownloadNoteMs = 8000u;
 constexpr UINT kBlankWatchdogDelayMs = 12000u;
 constexpr uint64_t kCrashWindowMs = 30000ULL;
 constexpr int kMaxWebViewCrashRecoveries = 3;
@@ -276,6 +278,7 @@ struct AppState {
     EventRegistrationToken sourceChangedToken{};
     EventRegistrationToken contentLoadingToken{};
     EventRegistrationToken domContentLoadedToken{};
+    EventRegistrationToken downloadNoteToken{};
     std::string currentBridgeToken;
     std::string currentMainFrameSource;
     uint64_t lastNativeUserInputTickMs = 0;
@@ -790,10 +793,24 @@ void setBorderlessFullscreen(HWND hwnd, bool enable) {
     resizeWebView();
 }
 
+void hideDownloadNote() {
+    if (!gState) return;
+    if (gState->hwnd) {
+        KillTimer(gState->hwnd, kDownloadNoteTimerId);
+    }
+#ifdef __ICoreWebView2_9_INTERFACE_DEFINED__
+    ComPtr<ICoreWebView2_9> webview9;
+    if (gState->webview && SUCCEEDED(gState->webview.As(&webview9)) && webview9) {
+        webview9->CloseDefaultDownloadDialog();
+    }
+#endif
+}
+
 void setPictureInPictureMode(HWND hwnd, bool enable) {
     if (!gState || !hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) return;
     if (gState->isPipMode == enable) return;
     if (enable) {
+        hideDownloadNote();
         bool fromFullscreen = gState->isBorderlessFullscreen;
         gState->prePipPlacement.length = sizeof(WINDOWPLACEMENT);
         gState->prePipStyle = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
@@ -1285,6 +1302,12 @@ void teardownMainWebView() {
         ComPtr<ICoreWebView2_2> webview2;
         if (SUCCEEDED(gState->webview->QueryInterface(IID_PPV_ARGS(&webview2))) && webview2) {
             webview2->remove_DOMContentLoaded(gState->domContentLoadedToken);
+        }
+#endif
+#ifdef __ICoreWebView2_9_INTERFACE_DEFINED__
+        ComPtr<ICoreWebView2_9> webview9;
+        if (SUCCEEDED(gState->webview.As(&webview9)) && webview9) {
+            webview9->remove_IsDefaultDownloadDialogOpenChanged(gState->downloadNoteToken);
         }
 #endif
         gState->webview.Reset();
@@ -2350,6 +2373,28 @@ void attachWebView2Controller(HWND hwnd, ICoreWebView2Environment* env, uint64_t
                 }
 #endif
 
+#ifdef __ICoreWebView2_9_INTERFACE_DEFINED__
+                {
+                    ComPtr<ICoreWebView2_9> webview9;
+                    if (SUCCEEDED(gState->webview.As(&webview9)) && webview9) {
+                        webview9->add_IsDefaultDownloadDialogOpenChanged(
+                            Callback<ICoreWebView2IsDefaultDownloadDialogOpenChangedEventHandler>(
+                                [hwnd](ICoreWebView2*, IUnknown*) -> HRESULT {
+                                    ComPtr<ICoreWebView2_9> shown;
+                                    BOOL isOpen = FALSE;
+                                    if (gState && gState->webview && SUCCEEDED(gState->webview.As(&shown)) && shown &&
+                                        SUCCEEDED(shown->get_IsDefaultDownloadDialogOpen(&isOpen)) && isOpen) {
+                                        SetTimer(hwnd, kDownloadNoteTimerId, kDownloadNoteMs, nullptr);
+                                    }
+                                    return S_OK;
+                                }
+                            ).Get(),
+                            &gState->downloadNoteToken
+                        );
+                    }
+                }
+#endif
+
                 gState->webview->add_WebMessageReceived(
                     Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                         [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
@@ -2980,6 +3025,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     gState->failedNavAttempts = 0;
                     retryNavigationNow(hwnd);
                 }
+                return 0;
+            }
+            if (wParam == kDownloadNoteTimerId) {
+                hideDownloadNote();
                 return 0;
             }
             if (wParam == kBlankWatchdogTimerId) {
