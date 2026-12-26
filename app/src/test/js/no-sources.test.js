@@ -143,7 +143,7 @@ function remote(options) {
         applyFocus: (el) => { state.currentElement = el; }
     };
     vm.createContext(ctx);
-    vm.runInContext("var CHOICE_SETTLE_MS = 1200; var PLAYER_WAIT_MS = 10000;", ctx);
+    vm.runInContext("var CHOICE_SETTLE_MS = 1200; var PLAYER_WAIT_MS = 30000;", ctx);
     for (const name of ["isPlayerMissing()", "isPlayerOnItsWay()", "isPopUp(overlay)", "holdChoices()"]) {
         vm.runInContext(block(src, "function " + name, true), ctx);
     }
@@ -192,7 +192,7 @@ test("Fire TV: OK while a movie is still loading does not press Go Back", () => 
     r.wait(3000);
     r.ctx.activateOrTap(false);
     assert.deepEqual(r.calls, []);
-    r.wait(6000);
+    r.wait(26000);
     r.ctx.activateOrTap(false);
     assert.deepEqual(r.calls, ["press Go Back"], "a page that stays empty never locks the remote");
     const cover = remote({ error: false, overlay: { matches: () => false } });

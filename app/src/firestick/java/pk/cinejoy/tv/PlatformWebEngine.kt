@@ -558,7 +558,7 @@ object PlatformWebEngine {
         return !isVideoActivelyPlayable(vid) && typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage();
     }
 
-    var PLAYER_WAIT_MS = 10000;
+    var PLAYER_WAIT_MS = 30000;
 
     function isPlayerOnItsWay() {
         return Date.now() - state.waitingSince < PLAYER_WAIT_MS && !(typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage());
