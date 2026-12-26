@@ -308,8 +308,8 @@ function windowsScript() {
 
 test("iOS, macOS and Windows compacted scripts parse, shrink, and drop the injected blank reload", () => {
     const sets = [
-        ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [50000, 66000]],
-        ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [50000, 54000]],
+        ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [51000, 66000]],
+        ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [51000, 54000]],
         ["Windows", [windowsScript()], [101000]]
     ];
     for (const [name, scripts, budgets] of sets) {

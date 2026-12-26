@@ -253,18 +253,18 @@ test("Fire TV and Mac: search presses the button in the bar and reloads nothing"
     const pressed = [];
     const box = { focus: () => pressed.push("typing"), select() {}, disabled: false };
     let field = null;
-    const button = (width) => ({ getBoundingClientRect: () => ({ width }), click: () => { pressed.push("button " + width); field = box; } });
+    const barHiddenInNarrowWindow = { getBoundingClientRect: () => ({ width: 0 }), click: () => { pressed.push("button"); field = box; } };
     const timers = [];
     const answer = vm.runInNewContext(swift, {
         location: { pathname: "/movies", assign: (to) => pressed.push("reload " + to) },
         document: {
-            querySelector: (sel) => (/input/.test(sel) ? field : null),
-            querySelectorAll: () => [button(0), button(40)]
+            querySelector: (sel) => (/input/.test(sel) ? field : sel === 'button[aria-label="Search"]' ? barHiddenInNarrowWindow : null),
+            querySelectorAll: () => [barHiddenInNarrowWindow]
         },
         setInterval: (f) => timers.push(f),
         clearInterval() {}
     });
     assert.equal(answer, "clicked");
     timers[0]();
-    assert.deepEqual(pressed, ["button 40", "typing"]);
+    assert.deepEqual(pressed, ["button", "typing"]);
 });

@@ -506,6 +506,22 @@ enum CineJoyWebScripts {
                     } catch (eRec) {}
                 }, stallAttempts < 3 ? 2500 : 10000);
             }
+            var startTimer = null;
+            function helpStart() {
+                if (startTimer || !vid.paused || vid.readyState !== 1) {
+                    return;
+                }
+                startTimer = setTimeout(function() {
+                    startTimer = null;
+                    try {
+                        if (vid.paused && vid.readyState === 1) {
+                            tryNudgeGap(vid.currentTime || 0);
+                        }
+                    } catch (eStart) {}
+                }, 300);
+            }
+            ["loadedmetadata", "progress", "stalled"].forEach(function(name) { vid.addEventListener(name, helpStart); });
+            helpStart();
             vid.addEventListener("stalled", scheduleStallRecovery);
             vid.addEventListener("waiting", scheduleStallRecovery);
             vid.addEventListener("playing", function() {

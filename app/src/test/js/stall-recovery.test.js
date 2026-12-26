@@ -153,3 +153,29 @@ for (const rel of COPIES) {
         assert.deepEqual(delays, [2500]);
     });
 }
+
+for (const rel of ["ios/CineJoy/CineJoyWebScripts.swift", "macos/CineJoy/DesktopWebScripts.swift"]) {
+    test("a movie whose first picture comes a moment after zero can start by itself in " + rel, () => {
+        const w = makeWorld(rel);
+        Object.assign(w.video, { currentTime: 0, paused: true, readyState: 1 });
+        w.video.fire("loadedmetadata");
+        w.runTimers();
+        assert.equal(w.video.currentTime, 0, "nothing is loaded yet");
+        w.video.buffered = { length: 1, start: () => 0.125, end: () => 12 };
+        w.video.fire("progress");
+        w.video.fire("progress");
+        assert.equal(w.timers.length, 1);
+        w.runTimers();
+        assert.ok(Math.abs(w.video.currentTime - 0.175) < 0.001);
+        assert.equal(w.video.plays, 0, "the page decides if it plays");
+    });
+
+    test("a movie the person paused stays where it is in " + rel, () => {
+        const w = makeWorld(rel);
+        Object.assign(w.video, { currentTime: 100, paused: true, readyState: 4, buffered: { length: 2, start: (i) => [90, 101][i], end: (i) => [100.5, 130][i] } });
+        ["progress", "stalled", "loadedmetadata"].forEach((name) => w.video.fire(name));
+        w.runTimers();
+        assert.equal(w.video.currentTime, 100);
+        assert.equal(w.video.plays, 0);
+    });
+}

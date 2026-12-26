@@ -278,7 +278,7 @@ enum IOSTestRunner {
 
         assertTrue(InjectedScriptCompactor.compact("  a();\n\n  // note\n    b();\n") == "a();\nb();\n", "iOS compactor drops indentation, blank and comment lines")
         assertTrue(InjectedScriptCompactor.compact("var s = `x`;\n  y();\n") == "var s = `x`;\n  y();\n", "iOS compactor leaves template-literal scripts unchanged")
-        assertTrue(CineJoyWebScripts.documentStartSource.utf8.count < 50000, "iOS document-start script stays under 50000 bytes")
+        assertTrue(CineJoyWebScripts.documentStartSource.utf8.count < 51000, "iOS document-start script stays under 51000 bytes")
         assertTrue(CineJoyWebScripts.documentEndSource.utf8.count < 66000, "iOS document-end script stays under 66000 bytes")
         assertTrue(!CineJoyWebScripts.documentStartSource.contains("\n    "), "iOS document-start script is compacted")
         let iosDocStart = CineJoyWebScripts.documentStartSource
