@@ -12,7 +12,7 @@ const MOBILE = "app/src/android/java/pk/cinejoy/tv/PlatformWebEngine.kt";
 
 const BLOCKS = {
     "app/src/android/java/pk/cinejoy/tv/PlatformWebEngine.kt": {
-        "cj-mobile-back-escape": ["var nowMs = Date.now();", "try {\n                    document.dispatchEvent(new KeyboardEvent(\"keydown\", { key: \"Escape\", code: \"Escape\", keyCode: 27, which: 27, bubbles: true, cancelable: true }));"],
+        "cj-mobile-back-escape": ["var nowMs = Date.now();", "try {\n            document.dispatchEvent(new KeyboardEvent(\"keydown\", { key: \"Escape\", code: \"Escape\", keyCode: 27, which: 27, bubbles: true, cancelable: true }));"],
     },
     "app/src/firestick/java/pk/cinejoy/tv/PlatformWebEngine.kt": {
         "cj-back-escape": ["var ESCAPE_PROBE_WINDOW_MS = 15000;", "function dismissActiveOverlay() {"],
@@ -142,6 +142,7 @@ test("playback settings close button beside the panel is reachable with the remo
     const close = wrapper.appendChild(makeNode({ attrs: { "aria-label": "Close settings" }, rect: { left: 1100, top: 40, right: 1140, bottom: 80, width: 40, height: 40 } }));
     const elsewhere = makeNode({ text: "Home" });
     const ctx = run(["cj-overlay-close"], {
+        window: { getComputedStyle: () => ({ position: "absolute" }) },
         getVisibleElementRect: (el) => el.rect
     });
 
@@ -213,7 +214,7 @@ test("mobile Back also stops sending Escape to a layer that ignores it", () => {
     const block = extractBlock(MOBILE, "cj-mobile-back-escape");
     assert.match(block, /data-cj-esc-ignored/);
     assert.match(block, /return "none";/);
-    assert.match(block, /escapeProbe = \{ el: ov, at: nowMs \}/);
+    assert.match(block, /escapeProbe = \{ el: ov, at: nowMs, /);
 });
 
 function searchHarness() {
@@ -605,6 +606,8 @@ function okHarness(opts) {
         isSeekControlElement: () => false,
         isTextInputControl: () => false,
         isTurnstileElement: () => false,
+        isOrderGrip: () => false,
+        HTMLInputElement: class {},
         markOverlayTransition() {},
         setTimeout: () => 0
     };

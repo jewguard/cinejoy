@@ -131,6 +131,8 @@ function remote(options) {
         isSeekControlElement: () => false,
         isTextInputControl: () => false,
         isTurnstileElement: () => false,
+        isOrderGrip: () => false,
+        clickWatchingForFiles: (el) => { el.click(); return false; },
         isCoveredByOverlay: () => false,
         isInOverlayScope: () => !!o.overlay,
         markOverlayTransition() {},

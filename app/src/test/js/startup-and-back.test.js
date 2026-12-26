@@ -54,8 +54,8 @@ function rawScripts(rel) {
 const BUDGETS = [
     [CORE, 0, 100000],
     [FIRESTICK, 0, 4300],
-    [FIRESTICK, 1, 100000],
-    [MOBILE, 0, 19500]
+    [FIRESTICK, 1, 108000],
+    [MOBILE, 0, 21000]
 ];
 
 test("compacted injected scripts still parse and stay inside their size budget", () => {

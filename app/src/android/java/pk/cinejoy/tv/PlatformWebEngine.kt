@@ -346,7 +346,7 @@ object PlatformWebEngine {
 
     var escapeProbe = null;
 
-    function dismissActiveOverlay() {
+    function findOpenOverlay() {
         var selectors = [
             ".preview",
             ".login-backdrop",
@@ -356,45 +356,71 @@ object PlatformWebEngine {
             ".server-panel",
             '[role="dialog"]',
             '[aria-modal="true"]',
-            '[role="menu"]'
+            '[role="menu"]',
+            'div[class*="fixed"][class*="inset-0"]'
         ];
         for (var si = 0; si < selectors.length; si++) {
             var list = document.querySelectorAll(selectors[si]);
             for (var i = list.length - 1; i >= 0; i--) {
-                var ov = list[i];
-                if (!isOverlayElementVisible(ov)) {
+                var st = window.getComputedStyle(list[i]);
+                if (!isOverlayElementVisible(list[i]) || (si === 0 && !/^(fixed|absolute)$/.test(st.position))) {
                     continue;
                 }
-                var closeBtn = ov.querySelector('button[aria-label*="Close" i], button[aria-label*="Dismiss" i], button[data-close], .close-btn, .close');
-                if (closeBtn) {
-                    escapeProbe = null;
-                    closeBtn.click();
-                    return "dismissed";
+                if (si < selectors.length - 1 || (!isWatchRoute() && st.pointerEvents !== "none" && (parseInt(st.zIndex, 10) || 0) >= 100 && list[i].querySelector("button"))) {
+                    return list[i];
                 }
-                var nowMs = Date.now();
-                if (ov.getAttribute("data-cj-esc-ignored") === "1") {
-                    return "none";
-                }
-                if (escapeProbe && escapeProbe.el === ov && nowMs - escapeProbe.at < 15000) {
-                    escapeProbe = null;
-                    try {
-                        ov.setAttribute("data-cj-esc-ignored", "1");
-                    } catch (eAttr) {}
-                    return "none";
-                }
-                escapeProbe = { el: ov, at: nowMs };
-                setTimeout(function() {
-                    if (escapeProbe && escapeProbe.el === ov && (!document.body.contains(ov) || !isOverlayElementVisible(ov))) {
-                        escapeProbe = null;
-                    }
-                }, 700);
-                try {
-                    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true }));
-                } catch (eEsc) {}
-                return "dismissed";
             }
         }
-        return "none";
+        return null;
+    }
+
+    var ESCAPE_ANSWER_MS = 60;
+    var ESCAPE_STEPS_MAX = 4;
+
+    function clickAwayFrom(ov) {
+        if (!document.body.contains(ov) || !isOverlayElementVisible(ov)) {
+            return;
+        }
+        var target = ov.getAttribute("role") === "button" ? ov : document.body;
+        try {
+            target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+        } catch (eAway) {}
+    }
+
+    function dismissActiveOverlay() {
+        var ov = findOpenOverlay();
+        if (!ov) {
+            return "none";
+        }
+        var closeBtn = ov.querySelector('button[aria-label*="Close" i], button[aria-label*="Dismiss" i], button[data-close], .close-btn, .close');
+        if (closeBtn) {
+            escapeProbe = null;
+            closeBtn.click();
+            return "dismissed";
+        }
+        var nowMs = Date.now();
+        if (ov.getAttribute("data-cj-esc-ignored") === "1") {
+            return "none";
+        }
+        var asked = escapeProbe && escapeProbe.el === ov && nowMs - escapeProbe.at < 15000 ? escapeProbe : null;
+        if (asked && (asked.steps >= ESCAPE_STEPS_MAX || asked.text === ov.textContent)) {
+            escapeProbe = null;
+            try {
+                ov.setAttribute("data-cj-esc-ignored", "1");
+            } catch (eAttr) {}
+            return "none";
+        }
+        escapeProbe = { el: ov, at: nowMs, text: ov.textContent, steps: asked ? asked.steps + 1 : 0 };
+        setTimeout(function() {
+            if (escapeProbe && escapeProbe.el === ov && (!document.body.contains(ov) || !isOverlayElementVisible(ov))) {
+                escapeProbe = null;
+            }
+        }, 700);
+        try {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+        } catch (eEsc) {}
+        setTimeout(function() { clickAwayFrom(ov); }, ESCAPE_ANSWER_MS);
+        return "dismissed";
     }
 
     function markHudChrome() {

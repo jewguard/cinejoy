@@ -258,6 +258,7 @@ object PlatformWebEngine {
     }
 
     var FOCUS_CLASS = "cinejoy-tv-focus";
+    var HELD_CLASS = "cinejoy-tv-held";
     var STYLE_ATTR = "data-cinejoy-nav";
     var WATCH_CLASS = "cinejoy-watch-active";
     var HUD_HIDDEN_CLASS = "cinejoy-hud-hidden";
@@ -301,7 +302,8 @@ object PlatformWebEngine {
         waitingSince: 0,
         startSpot: null,
         cameBack: false,
-        leftFrom: {}
+        leftFrom: {},
+        heldGrip: null
     };
 
     function isWatchRoute() {
@@ -1314,6 +1316,10 @@ object PlatformWebEngine {
             " transform: none !important;" +
             " z-index: 9999 !important;" +
             " }" +
+            "[role=\"button\"]." + HELD_CLASS + "." + FOCUS_CLASS + " {" +
+            " background-color: rgb(149, 255, 80) !important;" +
+            " color: rgb(5, 5, 5) !important;" +
+            " }" +
             ".player-root button." + FOCUS_CLASS + ", .player-root [role=\"button\"]." + FOCUS_CLASS + " {" +
             " outline: 2px solid rgba(255, 255, 255, 0.9) !important;" +
             " outline-offset: 2px !important;" +
@@ -1407,9 +1413,18 @@ object PlatformWebEngine {
         return null;
     }
 
-    function computeActiveOverlay(vw, vh) {
+    function shownPreviewCard() {
         var preview = document.querySelector(".preview");
-        if (preview && isNodeDisplayed(preview) && preview.querySelector(SELECTOR) !== null) {
+        return preview && isNodeDisplayed(preview) && /^(fixed|absolute)$/.test(window.getComputedStyle(preview).position) ? preview : null;
+    }
+
+    function isPassingNote(rect, vw, vh) {
+        return rect.width * rect.height < vw * vh * 0.05 && rect.height < vh * 0.16;
+    }
+
+    function computeActiveOverlay(vw, vh) {
+        var preview = shownPreviewCard();
+        if (preview && preview.querySelector(SELECTOR) !== null) {
             return preview;
         }
 
@@ -1468,7 +1483,7 @@ object PlatformWebEngine {
                 continue;
             }
             var fs = window.getComputedStyle(f);
-            if (!fs || fs.position !== "fixed" || fs.pointerEvents === "none") {
+            if (!fs || fs.position !== "fixed" || fs.pointerEvents === "none" || isPassingNote(f.getBoundingClientRect(), vw, vh)) {
                 continue;
             }
             hasVisibleFixedCandidate = true;
@@ -1743,7 +1758,7 @@ object PlatformWebEngine {
                 return allOverlayBtns[bi];
             }
         }
-        if (overlay.parentElement) {
+        if (overlay.parentElement && window.getComputedStyle(overlay).position !== "fixed") {
             var parentBtns = overlay.parentElement.querySelectorAll('button, [role="button"]');
             for (var pi = 0; pi < parentBtns.length; pi++) {
                 var pTxt = (parentBtns[pi].innerText || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -2093,7 +2108,7 @@ object PlatformWebEngine {
                 }
             }
             for (var t = 0; t < state.spatialMap.length; t++) {
-                if (isTextInputControl(state.spatialMap[t].el)) {
+                if (!isWatchRoute() && isTextInputControl(state.spatialMap[t].el)) {
                     return state.spatialMap[t];
                 }
             }
@@ -2101,7 +2116,7 @@ object PlatformWebEngine {
                 var qEl = state.spatialMap[q].el;
                 var qTxt = (qEl.innerText || "").replace(/\s+/g, " ").trim();
                 var qAria = (qEl.getAttribute("aria-label") || "").toLowerCase();
-                if (qAria.indexOf("close") === -1 && (qTxt.length > 0 || qAria.indexOf("back") === -1)) {
+                if (!isOrderGrip(qEl) && qAria.indexOf("close") === -1 && (qTxt.length > 0 || qAria.indexOf("back") === -1)) {
                     return state.spatialMap[q];
                 }
             }
@@ -2412,7 +2427,48 @@ object PlatformWebEngine {
         return best;
     }
 
-    function pickBestVerticalCandidate(curr, direction, excludeHeader, onlyHeader) {
+    function pinnedBarOf(el) {
+        var vh = window.innerHeight || 720;
+        for (var cur = el; cur && cur.nodeType === 1 && cur !== document.body; cur = cur.parentElement) {
+            var st = window.getComputedStyle(cur);
+            if (st.position === "fixed") {
+                return { el: cur, fixed: true };
+            }
+            if (st.position === "sticky") {
+                var r = cur.getBoundingClientRect();
+                if (Math.abs(r.top - parseFloat(st.top)) <= 2 || Math.abs(vh - r.bottom - parseFloat(st.bottom)) <= 2) {
+                    return { el: cur, fixed: false };
+                }
+            }
+        }
+        return null;
+    }
+
+    function barInTheWay(cand, from, direction) {
+        var bar = pinnedBarOf(cand.el);
+        if (!bar || bar.el.contains(from)) {
+            return null;
+        }
+        if (direction === "down") {
+            return cand.cy > (window.innerHeight || 720) / 2 ? bar.el : null;
+        }
+        return !bar.fixed || (window.pageYOffset || 0) > 80 ? bar.el : null;
+    }
+
+    function pickPastBars(curr, direction, excludeHeader) {
+        var bars = [];
+        for (var turn = 0; turn < 5; turn++) {
+            var cand = pickBestVerticalCandidate(curr, direction, excludeHeader, false, bars);
+            var bar = cand && barInTheWay(cand, curr.el, direction);
+            if (!bar) {
+                return cand;
+            }
+            bars.push(bar);
+        }
+        return null;
+    }
+
+    function pickBestVerticalCandidate(curr, direction, excludeHeader, onlyHeader, skipBars) {
         var best = null;
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
@@ -2425,6 +2481,9 @@ object PlatformWebEngine {
                 continue;
             }
             if (onlyHeader && !inHdr) {
+                continue;
+            }
+            if (skipBars && skipBars.some(function(bar) { return bar.contains(cand.el); })) {
                 continue;
             }
             if (isSameRowCandidate(curr, cand)) {
@@ -2541,6 +2600,9 @@ object PlatformWebEngine {
         state.startSpot = null;
         state.waitingSince = 0;
         reconcileInputFocus(false);
+        if (state.heldGrip && moveHeldGrip(direction)) {
+            return;
+        }
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var activeOverlayNow = findActiveOverlay(vw, vh);
@@ -2700,18 +2762,19 @@ object PlatformWebEngine {
 
         if (direction === "down") {
             var currInHdr = isInHeaderBar(curr.el);
-            var downCand = pickBestVerticalCandidate(curr, "down", currInHdr, false);
+            var onPage = !activeOverlayNow && !isWatchRoute();
+            var downCand = onPage ? pickPastBars(curr, "down", currInHdr) : pickBestVerticalCandidate(curr, "down", currInHdr, false);
             if (downCand) {
                 applyFocus(downCand.el, activeOverlayNow);
                 return;
             }
             if (activeOverlayNow) {
                 tryScrollOverlayVertically(activeOverlayNow, 200);
-            } else if (!isWatchRoute()) {
+            } else if (onPage) {
                 scrollWindowByNow(360);
                 scanElements(false, null);
                 curr = measureCurr(curr.el);
-                var revealedDown = pickBestVerticalCandidate(curr, "down", true, false);
+                var revealedDown = pickPastBars(curr, "down", true) || pickBestVerticalCandidate(curr, "down", true, false);
                 if (revealedDown) {
                     applyFocus(revealedDown.el, null);
                 }
@@ -2754,7 +2817,7 @@ object PlatformWebEngine {
             }
 
             var scrollYNow = window.pageYOffset || document.documentElement.scrollTop || 0;
-            var upContentCand = pickBestVerticalCandidate(curr, "up", true, false);
+            var upContentCand = pickPastBars(curr, "up", true);
             if (upContentCand) {
                 applyFocus(upContentCand.el, null);
                 return;
@@ -2763,7 +2826,7 @@ object PlatformWebEngine {
                 scrollWindowByNow(-360);
                 scanElements(false, null);
                 curr = measureCurr(curr.el);
-                var revealedUp = pickBestVerticalCandidate(curr, "up", true, false);
+                var revealedUp = pickPastBars(curr, "up", true);
                 if (revealedUp) {
                     applyFocus(revealedUp.el, null);
                     return;
@@ -2910,6 +2973,69 @@ object PlatformWebEngine {
         return !hit || !(el.contains(hit) || hit.contains(el));
     }
 
+    function isOrderGrip(el) {
+        return !!(el && el.matches && el.matches('.order-grip, [role="button"][class*="grip"], [role="button"][aria-label^="Reorder"]'));
+    }
+
+    function holdGrip(el) {
+        if (state.heldGrip) {
+            state.heldGrip.classList.remove(HELD_CLASS);
+        }
+        state.heldGrip = el;
+        if (el) {
+            el.classList.add(HELD_CLASS);
+        }
+    }
+
+    function moveHeldGrip(direction) {
+        var grip = state.heldGrip;
+        if (!grip || !document.body.contains(grip) || state.currentElement !== grip) {
+            holdGrip(null);
+            return false;
+        }
+        if (direction === "up" || direction === "down") {
+            var label = grip.getAttribute("aria-label");
+            var up = direction === "up";
+            grip.dispatchEvent(new KeyboardEvent("keydown", { key: up ? "ArrowUp" : "ArrowDown", code: up ? "ArrowUp" : "ArrowDown", keyCode: up ? 38 : 40, which: up ? 38 : 40, altKey: true, bubbles: true, cancelable: true }));
+            setTimeout(function() {
+                var moved = Array.prototype.filter.call(document.querySelectorAll('[role="button"]'), function(other) {
+                    return isOrderGrip(other) && other.getAttribute("aria-label") === label;
+                })[0];
+                if (moved && state.heldGrip) {
+                    holdGrip(moved);
+                    applyFocus(moved);
+                }
+            }, 40);
+        }
+        return true;
+    }
+
+    function clickWatchingForFiles(el) {
+        var proto = HTMLInputElement.prototype;
+        var realClick = proto.click;
+        var wantsFile = false;
+        proto.click = function() {
+            if (this.type === "file") {
+                wantsFile = true;
+                return;
+            }
+            realClick.apply(this, arguments);
+        };
+        try {
+            el.click();
+        } finally {
+            proto.click = realClick;
+        }
+        return wantsFile;
+    }
+
+    function settingsCardFor(tab) {
+        var tabs = Array.prototype.slice.call(document.querySelectorAll(".settings-tab:not(#cinejoy-settings-tab-updates)"));
+        var cards = Array.prototype.slice.call(document.querySelectorAll("section.glass-card:not(#cinejoy-app-updates)"));
+        var named = cards.filter(function(card) { return !!card.id; });
+        return (named.length === tabs.length ? named : cards)[tabs.indexOf(tab)] || null;
+    }
+
     function activateOrTap(isEnterKey) {
         state.startSpot = null;
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
@@ -3032,6 +3158,11 @@ object PlatformWebEngine {
             return "tap:" + prepareTapCoords(el, false);
         }
 
+        if (isOrderGrip(el)) {
+            holdGrip(state.heldGrip === el ? null : el);
+            return "clicked";
+        }
+
         var hasParentButton = !!(el.parentElement && el.parentElement.closest && el.parentElement.closest("button"));
         if (typeof el.click === "function") {
             if (hasParentButton) {
@@ -3044,8 +3175,8 @@ object PlatformWebEngine {
                 } finally {
                     el.removeEventListener("click", stopNestedClick, false);
                 }
-            } else {
-                el.click();
+            } else if (clickWatchingForFiles(el)) {
+                return "tap:" + prepareTapCoords(el, false);
             }
         } else {
             var rect = el.getBoundingClientRect();
@@ -3071,19 +3202,8 @@ object PlatformWebEngine {
                         targetSection = document.getElementById(ctrlId);
                     }
                 }
-                var allCards = document.querySelectorAll(".space-y-6 section.glass-card, section.glass-card");
                 if (!targetSection) {
-                    var navTabs = document.querySelectorAll(".settings-nav .settings-tab, .settings-tab");
-                    var tabIdx = -1;
-                    for (var ti = 0; ti < navTabs.length; ti++) {
-                        if (navTabs[ti] === clickedSettingsTab) {
-                            tabIdx = ti;
-                            break;
-                        }
-                    }
-                    if (tabIdx >= 0 && tabIdx < allCards.length) {
-                        targetSection = allCards[tabIdx];
-                    }
+                    targetSection = settingsCardFor(clickedSettingsTab);
                 }
                 if (targetSection) {
                     scrollIntoViewNow(targetSection, "start", "nearest");
@@ -3123,6 +3243,7 @@ object PlatformWebEngine {
     }
 
     var ESCAPE_PROBE_WINDOW_MS = 15000;
+    var ESCAPE_STEPS_MAX = 4;
 
     function escapeWasIgnoredBy(overlay, nowMs) {
         if (!overlay || !overlay.getAttribute) {
@@ -3132,7 +3253,8 @@ object PlatformWebEngine {
             return true;
         }
         var probe = state.escapeProbe;
-        if (probe && probe.el === overlay && nowMs - probe.at < ESCAPE_PROBE_WINDOW_MS) {
+        var wentBackAStep = !!probe && probe.steps < ESCAPE_STEPS_MAX && probe.text !== overlay.textContent;
+        if (probe && probe.el === overlay && nowMs - probe.at < ESCAPE_PROBE_WINDOW_MS && !wentBackAStep) {
             state.escapeProbe = null;
             try {
                 overlay.setAttribute("data-cj-esc-ignored", "1");
@@ -3143,7 +3265,8 @@ object PlatformWebEngine {
     }
 
     function rememberEscapeSent(overlay, nowMs) {
-        state.escapeProbe = { el: overlay, at: nowMs };
+        var last = state.escapeProbe;
+        state.escapeProbe = { el: overlay, at: nowMs, text: overlay.textContent, steps: last && last.el === overlay ? last.steps + 1 : 0 };
     }
 
     function forgetEscapeIfClosed(overlay, vw, vh) {
@@ -3156,6 +3279,18 @@ object PlatformWebEngine {
         }
     }
 
+    var ESCAPE_ANSWER_MS = 60;
+
+    function clickAwayFrom(overlay) {
+        if (!isNodeDisplayed(overlay)) {
+            return;
+        }
+        var target = overlay.getAttribute("role") === "button" ? overlay : document.body;
+        try {
+            target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+        } catch (e) {}
+    }
+
     function dismissActiveOverlay() {
         var activeEl = document.activeElement;
         if (isTextInputControl(activeEl)) {
@@ -3166,13 +3301,20 @@ object PlatformWebEngine {
             return "blur-ime";
         }
         reconcileInputFocus(false);
+        if (state.heldGrip) {
+            var stillHeld = document.body.contains(state.heldGrip);
+            holdGrip(null);
+            if (stillHeld) {
+                return "dismissed";
+            }
+        }
         markOverlayTransition();
 
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
 
-        var preview = document.querySelector(".preview");
-        if (preview && isNodeDisplayed(preview)) {
+        var preview = shownPreviewCard();
+        if (preview) {
             var closePreviewBtn = preview.querySelector('button[aria-label="Close preview"], button[aria-label*="Close"]');
             if (closePreviewBtn) {
                 closePreviewBtn.click();
@@ -3207,6 +3349,7 @@ object PlatformWebEngine {
                     document.dispatchEvent(escEvt);
                 } catch (e) {}
                 rememberEscapeSent(overlay, Date.now());
+                setTimeout(function() { clickAwayFrom(overlay); }, ESCAPE_ANSWER_MS);
                 setTimeout(function() { forgetEscapeIfClosed(overlay, vw, vh); }, 700);
             }
             setTimeout(function() {
@@ -3499,7 +3642,8 @@ object PlatformWebEngine {
                     }
                 }
             }
-            var searchLink = document.querySelector('a[href="/search"], a[href^="/search"]');
+            var searchLink = document.querySelector('a[href="/search"], a[href^="/search"]') ||
+                Array.prototype.filter.call(document.querySelectorAll('button[aria-label="Search"]'), isNodeDisplayed)[0];
             if (searchLink && typeof searchLink.click === "function") {
                 searchLink.click();
                 markOverlayTransition();
