@@ -265,7 +265,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private static let blankPageJS = "(function(){try{if(!document.body)return \"ready\";function isCj(el){return !!(el&&typeof el.id===\"string\"&&el.id.indexOf(\"cinejoy-\")===0);}function hasTxt(n){if(!n)return false;if(n.nodeType===3)return !!(n.nodeValue&&n.nodeValue.replace(/^\\s+|\\s+$/g,\"\"));if(n.nodeType!==1)return false;var tg=n.tagName?String(n.tagName).toUpperCase():\"\";if(tg===\"SCRIPT\"||tg===\"STYLE\"||tg===\"NOSCRIPT\"||tg===\"TEMPLATE\"||isCj(n))return false;var hc=false;try{hc=!!(n.querySelector&&n.querySelector('[id^=\"cinejoy-\"]'));}catch(e){hc=true;}if(!hc){var ot=typeof n.innerText===\"string\"?n.innerText.replace(/^\\s+|\\s+$/g,\"\"):\"\";return !!ot;}var ks=n.childNodes;for(var i=0;i<ks.length;i++){if(hasTxt(ks[i]))return true;}return false;}if(hasTxt(document.body))return \"ready\";var ms=document.querySelectorAll(\"video, iframe, canvas, img, svg\");for(var j=0;j<ms.length;j++){var c=ms[j],ic=false;while(c&&c!==document.documentElement){if(isCj(c)){ic=true;break;}c=c.parentElement;}if(!ic)return \"ready\";}return \"blank\";}catch(e){return \"ready\";}})()"
 
     static let openSettingsJS = "(function(){try{if(location.pathname===\"/settings\"||location.pathname===\"/settings/\"){window.scrollTo(0,0);return \"here\";}var a=document.querySelector('a[href=\"/settings\"],a[href=\"/settings/\"]');if(a){a.click();return \"clicked\";}location.assign(\"/settings\");return \"assigned\";}catch(e){return \"error\";}})()"
-    static let openSearchJS = "(function(){try{var sel='input[type=\"search\"],input[name=\"q\"],input[placeholder*=\"earch\"]';function grab(){var i=document.querySelector(sel);if(!i&&location.pathname.indexOf(\"/search\")===0){i=document.querySelector('input[type=\"text\"],input:not([type])');}if(i&&!i.disabled){i.focus();if(typeof i.select===\"function\"){i.select();}return true;}return false;}if(grab()){return \"focused\";}var a=document.querySelector('a[href=\"/search\"],a[href^=\"/search?\"],a[href^=\"/search/\"]');if(!a){location.assign(\"/search\");return \"assigned\";}a.click();var n=0;var t=setInterval(function(){n++;if(grab()||n>=30){clearInterval(t);}},100);return \"clicked\";}catch(e){return \"error\";}})()"
+    static let openSearchJS = "(function(){try{var sel='input[type=\"search\"],input[name=\"q\"],input[placeholder*=\"earch\"]';function grab(){var i=document.querySelector(sel);if(!i&&location.pathname.indexOf(\"/search\")===0){i=document.querySelector('input[type=\"text\"],input:not([type])');}if(i&&!i.disabled){i.focus();if(typeof i.select===\"function\"){i.select();}return true;}return false;}if(grab()){return \"focused\";}var a=document.querySelector('a[href=\"/search\"],a[href^=\"/search?\"],a[href^=\"/search/\"]')||[].filter.call(document.querySelectorAll('button[aria-label=\"Search\"]'),function(b){return b.getBoundingClientRect().width>0;})[0];if(!a){location.assign(\"/search\");return \"assigned\";}a.click();var n=0;var t=setInterval(function(){n++;if(grab()||n>=30){clearInterval(t);}},100);return \"clicked\";}catch(e){return \"error\";}})()"
 
     private let updater: GitHubUpdater
     private var webView: WKWebView!
@@ -1150,6 +1150,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     ) {
         if PageDownloads.isFile(navigationAction.request.url, asksToDownload: navigationAction.shouldPerformDownload) {
             decisionHandler(.download)
+            return
+        }
+        if navigationAction.navigationType == .linkActivated,
+           let link = navigationAction.request.url,
+           AdBlockerRules.isContactMail(link) {
+            decisionHandler(.cancel)
+            NSWorkspace.shared.open(link)
             return
         }
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true

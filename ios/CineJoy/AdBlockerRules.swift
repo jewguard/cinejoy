@@ -126,8 +126,14 @@ enum AdBlockerRules {
         "dnstest.dev",
         "ddos-guard.net",
         "hcaptcha.com",
-        "recaptcha.net"
+        "recaptcha.net",
+        "trakt.tv",
+        "simkl.com"
     ]
+
+    static func isContactMail(_ url: URL?) -> Bool {
+        return url?.absoluteString.lowercased() == "mailto:contact@cinejoy.pk"
+    }
 
     private static let allowedServiceExactHostSet: Set<String> = Set(allowedServiceExactHosts)
 
@@ -478,7 +484,9 @@ enum AdBlockerRules {
             hostMatchesDomain(normalized, domain: "cloudflarecaptcha.com") ||
             hostMatchesDomain(normalized, domain: "ddos-guard.net") ||
             hostMatchesDomain(normalized, domain: "hcaptcha.com") ||
-            hostMatchesDomain(normalized, domain: "recaptcha.net")
+            hostMatchesDomain(normalized, domain: "recaptcha.net") ||
+            hostMatchesDomain(normalized, domain: "youtube.com") ||
+            hostMatchesDomain(normalized, domain: "youtube-nocookie.com")
     }
 
     static func isCineJoyHttpsURL(_ url: URL?) -> Bool {

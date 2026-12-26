@@ -1790,6 +1790,11 @@ void attachAdblockAndNavPolicies(
                 }
                 std::string uriUtf8 = cinejoy::win_updater::wideToUtf8(rawUri);
                 CoTaskMemFree(rawUri);
+                BOOL isUserInitiated = FALSE;
+                if (!isPopup && cinejoy::adblock::isContactMail(uriUtf8) &&
+                    SUCCEEDED(args->get_IsUserInitiated(&isUserInitiated)) && isUserInitiated) {
+                    ShellExecuteW(gState ? gState->hwnd : nullptr, L"open", L"mailto:contact@cinejoy.pk", nullptr, nullptr, SW_SHOWNORMAL);
+                }
                 if (!cinejoy::adblock::isAllowedNavigationUrl(uriUtf8, true)) {
                     args->put_Cancel(TRUE);
                 } else if (!isPopup) {

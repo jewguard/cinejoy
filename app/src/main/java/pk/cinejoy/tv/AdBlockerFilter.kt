@@ -159,6 +159,8 @@ object AdBlockerFilter {
             hostMatchesDomain(normalized, "ddos-guard.net") ||
             hostMatchesDomain(normalized, "hcaptcha.com") ||
             hostMatchesDomain(normalized, "recaptcha.net") ||
+            hostMatchesDomain(normalized, "trakt.tv") ||
+            hostMatchesDomain(normalized, "simkl.com") ||
             normalized == "accounts.google.com" ||
             normalized == "appleid.apple.com" ||
             normalized == "github.com" ||
@@ -182,7 +184,13 @@ object AdBlockerFilter {
             hostMatchesDomain(normalized, "cloudflarecaptcha.com") ||
             hostMatchesDomain(normalized, "ddos-guard.net") ||
             hostMatchesDomain(normalized, "hcaptcha.com") ||
-            hostMatchesDomain(normalized, "recaptcha.net")
+            hostMatchesDomain(normalized, "recaptcha.net") ||
+            hostMatchesDomain(normalized, "youtube.com") ||
+            hostMatchesDomain(normalized, "youtube-nocookie.com")
+    }
+
+    fun isContactMail(rawUrl: String?): Boolean {
+        return rawUrl.equals("mailto:contact@cinejoy.pk", ignoreCase = true)
     }
 
     private fun hasRawUserInfo(parsed: URI): Boolean {

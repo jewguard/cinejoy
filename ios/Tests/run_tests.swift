@@ -37,6 +37,18 @@ enum IOSTestRunner {
         assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com:8443/turnstile"), isMainFrame: false), "non-443 subframe rejected")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://challenges.cloudflare.com/turnstile"), isMainFrame: false), "Turnstile subframe allowed")
         assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://check.ddos-guard.net/challenge"), isMainFrame: false), "challenge subframe allowed")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://trakt.tv/oauth/authorize?client_id=1"), isMainFrame: true), "Trakt sign in page opens")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://simkl.com/oauth/authorize?client_id=1"), isMainFrame: true), "Simkl sign in page opens")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://trakt.tv/"), isMainFrame: false), "Trakt frame rejected")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://nottrakt.tv/"), isMainFrame: true), "lookalike Trakt host rejected")
+        assertTrue(AdBlockerRules.isAllowedNavigationURL(URL(string: "https://www.youtube.com/embed/abc?autoplay=1"), isMainFrame: false), "trailer frame loads")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://www.youtube.com/watch?v=abc"), isMainFrame: true), "YouTube never replaces the site")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "https://youtube.com.example.com/embed/abc"), isMainFrame: false), "lookalike YouTube host rejected")
+        assertTrue(AdBlockerRules.isContactMail(URL(string: "mailto:contact@cinejoy.pk")), "contact mail link opens the mail app")
+        assertTrue(!AdBlockerRules.isAllowedNavigationURL(URL(string: "mailto:contact@cinejoy.pk"), isMainFrame: true), "a mail link never replaces the page")
+        assertTrue(!AdBlockerRules.isContactMail(URL(string: "mailto:contact@cinejoy.pk?bcc=a@example.com")), "mail link with extras rejected")
+        assertTrue(!AdBlockerRules.isContactMail(URL(string: "mailto:a@example.com")), "another address rejected")
+        assertTrue(!AdBlockerRules.isContactMail(nil), "no link rejected")
         let iosContentRules = AdBlockerRules.buildContentRuleListJSON() ?? ""
         let iosRuleObjects = (try? JSONSerialization.jsonObject(with: Data(iosContentRules.utf8))) as? [[String: Any]] ?? []
         let iosBlocksTracker = iosRuleObjects.contains { rule in

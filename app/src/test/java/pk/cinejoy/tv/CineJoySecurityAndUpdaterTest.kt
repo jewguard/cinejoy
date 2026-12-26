@@ -25,6 +25,32 @@ import java.util.Base64
 class CineJoySecurityAndUpdaterTest {
 
     @Test
+    fun signInPagesAndTrailersOpenAndNothingElseDoes() {
+        for (page in listOf("https://trakt.tv/oauth/authorize?client_id=1", "https://app.trakt.tv/auth", "https://simkl.com/oauth/authorize?client_id=1")) {
+            assertTrue(page, AdBlockerFilter.isAllowedNavigationUrl(page, isMainFrame = true))
+            assertFalse(page, AdBlockerFilter.isAllowedNavigationUrl(page, isMainFrame = false))
+        }
+        for (frame in listOf("https://www.youtube.com/embed/abc?autoplay=1", "https://www.youtube-nocookie.com/embed/abc")) {
+            assertTrue(frame, AdBlockerFilter.isAllowedNavigationUrl(frame, isMainFrame = false))
+            assertFalse(frame, AdBlockerFilter.isAllowedNavigationUrl(frame, isMainFrame = true))
+        }
+        for (other in listOf("https://nottrakt.tv/", "https://trakt.tv.example.com/", "https://youtube.com.example.com/embed/abc", "http://trakt.tv/", "https://trakt.tv:8443/")) {
+            assertFalse(other, AdBlockerFilter.isAllowedNavigationUrl(other, isMainFrame = true))
+            assertFalse(other, AdBlockerFilter.isAllowedNavigationUrl(other, isMainFrame = false))
+        }
+    }
+
+    @Test
+    fun onlyTheContactMailLinkOpensTheMailApp() {
+        assertTrue(AdBlockerFilter.isContactMail("mailto:contact@cinejoy.pk"))
+        assertTrue(AdBlockerFilter.isContactMail("MAILTO:contact@cinejoy.pk"))
+        assertFalse(AdBlockerFilter.isAllowedNavigationUrl("mailto:contact@cinejoy.pk", isMainFrame = true))
+        for (link in listOf(null, "", "mailto:contact@cinejoy.pk?bcc=a@example.com", "mailto:a@example.com", "https://cinejoy.pk/", "intent://cinejoy.pk", "file:///sdcard/a.apk")) {
+            assertFalse(link.toString(), AdBlockerFilter.isContactMail(link))
+        }
+    }
+
+    @Test
     fun adBlockerAllowsAuthAndChallengeHostsWhileBlockingAds() {
         assertTrue(AdBlockerFilter.isAllowedServiceHost("cinejoy.pk"))
         assertTrue(AdBlockerFilter.isAllowedServiceHost("www.cinejoy.pk"))

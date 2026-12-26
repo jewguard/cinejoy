@@ -18,7 +18,8 @@ class CineJoyWebViewClient(
     private val onPageReady: (WebView, String) -> Unit,
     private val onRouteChanged: (WebView, String, Boolean) -> Unit,
     private val onRenderProcessCrashed: (WebView?, Boolean) -> Unit,
-    private val onPageVisible: (WebView, String) -> Unit = { _, _ -> }
+    private val onPageVisible: (WebView, String) -> Unit = { _, _ -> },
+    private val onContactMail: () -> Unit = {}
 ) : WebViewClient() {
 
     class MainFrameLoadState {
@@ -241,6 +242,10 @@ class CineJoyWebViewClient(
 
     private fun handleNavigation(uri: Uri?, isMainFrame: Boolean): Boolean {
         if (uri == null) {
+            return true
+        }
+        if (isMainFrame && AdBlockerFilter.isContactMail(uri.toString())) {
+            onContactMail()
             return true
         }
         return !AdBlockerFilter.isAllowedNavigationUrl(uri.toString(), isMainFrame)

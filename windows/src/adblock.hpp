@@ -545,6 +545,8 @@ inline bool isAllowedServiceHost(std::string_view host) {
         endsWithHost(normalized, "ddos-guard.net") ||
         endsWithHost(normalized, "hcaptcha.com") ||
         endsWithHost(normalized, "recaptcha.net") ||
+        endsWithHost(normalized, "trakt.tv") ||
+        endsWithHost(normalized, "simkl.com") ||
         normalized == "accounts.google.com" ||
         normalized == "appleid.apple.com" ||
         normalized == "github.com" ||
@@ -565,7 +567,13 @@ inline bool isAllowedSubframeHost(std::string_view host) {
         endsWithHost(normalized, "cloudflarecaptcha.com") ||
         endsWithHost(normalized, "ddos-guard.net") ||
         endsWithHost(normalized, "hcaptcha.com") ||
-        endsWithHost(normalized, "recaptcha.net");
+        endsWithHost(normalized, "recaptcha.net") ||
+        endsWithHost(normalized, "youtube.com") ||
+        endsWithHost(normalized, "youtube-nocookie.com");
+}
+
+inline bool isContactMail(std::string_view rawUrl) {
+    return toLowerAscii(rawUrl) == "mailto:contact@cinejoy.pk";
 }
 
 inline bool isCineJoyHttpsUrl(std::string_view rawUrl) {

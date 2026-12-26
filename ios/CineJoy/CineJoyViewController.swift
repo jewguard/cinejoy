@@ -905,6 +905,13 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             decisionHandler(.download)
             return
         }
+        if navigationAction.navigationType == .linkActivated,
+           let link = navigationAction.request.url,
+           AdBlockerRules.isContactMail(link) {
+            decisionHandler(.cancel)
+            openContactMail(link)
+            return
+        }
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)
@@ -915,6 +922,17 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         pageDownloads.start(download)
+    }
+
+    private func openContactMail(_ link: URL) {
+        UIApplication.shared.open(link, options: [:]) { [weak self] opened in
+            guard let self = self, !opened, self.viewIfLoaded?.window != nil, self.presentedViewController == nil else {
+                return
+            }
+            let alert = UIAlertController(title: "No mail app found", message: "You can write to contact@cinejoy.pk.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            self.present(alert, animated: true)
+        }
     }
 
     private func offerToSave(_ file: URL) {

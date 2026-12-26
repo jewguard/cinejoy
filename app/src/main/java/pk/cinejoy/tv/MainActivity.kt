@@ -1138,7 +1138,8 @@ class MainActivity : AppCompatActivity() {
                         restoreWebPictureInPicture()
                     }
                 }
-            }
+            },
+            onContactMail = { openContactMail() }
         )
         targetWebView.webChromeClient = chromeClient
     }
@@ -1159,7 +1160,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleBlankWatchdog(url: String) {
         cancelBlankWatchdog()
-        if (url.isBlank() || url == "about:blank" || url.contains("/watch/")) {
+        if (!AdBlockerFilter.isCineJoyHttpsUrl(url) || url.contains("/watch/")) {
             return
         }
         if (isFinishing || isDestroyed || isWebViewDestroyed || !::cinejoyWebView.isInitialized) {
@@ -1368,6 +1369,14 @@ class MainActivity : AppCompatActivity() {
             showNotice("This device has no app to pick a file with.")
         }
         return true
+    }
+
+    private fun openContactMail() {
+        try {
+            startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:contact@cinejoy.pk")))
+        } catch (_: Throwable) {
+            showNotice("This device has no mail app. You can write to contact@cinejoy.pk.")
+        }
     }
 
     private fun showNotice(text: String) {
@@ -2213,7 +2222,7 @@ class MainActivity : AppCompatActivity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (!BuildConfig.IS_TV_PLATFORM) {
+        if (!BuildConfig.IS_TV_PLATFORM || RemoteKeys.belongsToOutsidePage(keyCode, cinejoyWebView.url)) {
             return super.dispatchKeyEvent(event)
         }
 

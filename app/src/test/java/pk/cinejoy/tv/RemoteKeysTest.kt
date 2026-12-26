@@ -20,6 +20,20 @@ class RemoteKeysTest {
     )
 
     @Test
+    fun arrowsAndOkBelongToThePageOnlyAwayFromTheSite() {
+        val arrowsAndOk = listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
+        for (key in arrowsAndOk) {
+            assertTrue(RemoteKeys.belongsToOutsidePage(key, "https://trakt.tv/auth/signin"))
+            for (url in listOf(null, "", "about:blank", "https://cinejoy.pk/", "https://www.cinejoy.pk/settings")) {
+                assertFalse(url.toString(), RemoteKeys.belongsToOutsidePage(key, url))
+            }
+        }
+        for (key in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
+            assertFalse(RemoteKeys.belongsToOutsidePage(key, "https://trakt.tv/auth/signin"))
+        }
+    }
+
+    @Test
     fun holdingAKeyActsOnceForButtonsThatToggleOrClose() {
         for (key in oncePerPress) {
             assertTrue(RemoteKeys.acts(key, 0))
