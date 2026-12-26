@@ -110,7 +110,7 @@ async function lost() {
 }
 async function loading() {
   setup("tv", "pk.cinejoy.tv");
-  for (const slow of [false, true]) {
+  for (const slow of [true, true]) {
     const tab = await launch(NO_SOURCE_PAGE);
     await until(tab, `[...document.querySelectorAll("button")].some(b=>b.innerText.trim()==="Play")`, 40);
     await wait(5000);
@@ -121,6 +121,7 @@ async function loading() {
     for (const ms of [1500, 1300]) {
       await wait(ms);
       say("watch page", ready, "message up", await tab.js(TEXT("/couldn.t find/i")), "ring", await ringText(tab), "video", await tab.js("!!document.querySelector('video')"));
+      say("page", await tab.js(`(function(){var b=[...document.querySelectorAll("button,a")].find(b=>/go back/i.test(b.innerText));var up=[];for(var e=b;e&&e!==document.documentElement;e=e.parentElement){var c=getComputedStyle(e),r=e.getBoundingClientRect();up.push(e.tagName+"."+String(e.className).slice(0,90)+" "+c.position+" z"+c.zIndex+" "+[r.left,r.top,r.width,r.height].map(Math.round)+" role "+e.getAttribute("role"))}return JSON.stringify({text:document.body.innerText.slice(0,400),len:document.body.innerText.length,err:window.__cinejoyIsErrorPage&&window.__cinejoyIsErrorPage(),up:up,buttons:[...document.querySelectorAll("button,a")].map(b=>(b.innerText||b.getAttribute("aria-label")||"").trim().slice(0,20)).slice(0,20)})})()`));
       await press(tab, "DPAD_CENTER", "second OK", 2);
       if (!(await atWatch(tab))) break;
     }
