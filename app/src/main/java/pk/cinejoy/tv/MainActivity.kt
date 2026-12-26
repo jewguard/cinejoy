@@ -19,11 +19,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Rational
 import android.view.Display
 import android.view.Gravity
@@ -37,6 +39,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -46,6 +49,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
@@ -103,6 +107,15 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
             return isExoPlaying || (isOnWatchRoute && isWebVideoPlaying)
+        }
+
+        fun isHomeUrl(url: String?): Boolean {
+            val page = url.orEmpty().substringBefore('#').substringBefore('?').trimEnd('/')
+            return page == CineJoyApplication.HOME_URL || page == "https://www.cinejoy.pk"
+        }
+
+        fun safeFileName(name: String?): String {
+            return name.orEmpty().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim(' ', '.').take(80).ifBlank { "cinejoy" }
         }
 
         fun shouldKeepSplash(pageCommitted: Boolean, errorVisible: Boolean): Boolean {
@@ -206,6 +219,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorRetryButton: Button
     private var exoPlayerController: CineJoyExoPlayerController? = null
     private var urlAfterPlayer: String? = null
+    private var forgetHistoryAtHome = false
+    private var fileToSave: ByteArray? = null
+    private val fileSaver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val bytes = fileToSave
+        fileToSave = null
+        val target = result.data?.data
+        if (result.resultCode == RESULT_OK && target != null) {
+            writeFile(target, bytes)
+        }
+    }
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data.takeIf { result.resultCode == RESULT_OK }
+        val clip = data?.clipData
+        val picked = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOf(data?.data)
+        answerFileChooser(picked.filterNotNull().filter { it.scheme == "content" })
+    }
     private lateinit var chromeClient: CineJoyWebChromeClient
     private lateinit var updater: GitHubUpdater
     private lateinit var derivedUserAgent: String
@@ -370,6 +400,11 @@ class MainActivity : AppCompatActivity() {
             "navigateBackFromErrorPage" -> {
                 if (hasRecentNativeUserGesture()) {
                     navigateBackPastErrorPage()
+                }
+            }
+            "saveFile" -> {
+                if (hasRecentNativeUserGesture()) {
+                    saveFile(obj?.optString("name", ""), obj?.optString("mime", ""), obj?.optString("data", ""))
                 }
             }
             "applyUpdateNow" -> {
@@ -835,11 +870,7 @@ class MainActivity : AppCompatActivity() {
                             },
                             onErrorPage = { navigateBackPastErrorPage() }
                         ) {
-                            if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
-                                SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
-                            } else {
-                                finish()
-                            }
+                            goBackHomeOrLeave()
                         }
                     } else {
                         finish()
@@ -980,7 +1011,8 @@ class MainActivity : AppCompatActivity() {
             },
             onFlushCookies = {
                 flushCookiesAsync()
-            }
+            },
+            onChooseFile = { callback, multiple -> chooseFile(callback, multiple) }
         )
 
         targetWebView.webViewClient = CineJoyWebViewClient(
@@ -1021,6 +1053,12 @@ class MainActivity : AppCompatActivity() {
             onPageReady = { webView, url ->
                 isMainFrameCommitted = true
                 hideErrorOverlay()
+                if (forgetHistoryAtHome) {
+                    forgetHistoryAtHome = false
+                    if (isHomeUrl(url)) {
+                        webView.clearHistory()
+                    }
+                }
                 failedNavAttempts = 0
                 isWebInputFocused = false
                 val onWatch = url.contains("/watch/")
@@ -1239,11 +1277,11 @@ class MainActivity : AppCompatActivity() {
             }
             errorMessageText.text = message.ifBlank { "Network unavailable" }
             cancelErrorRetryTimer()
-            if (needsWebViewRecreation || !autoRetry) {
+            if (needsWebViewRecreation) {
                 errorRetryStatusText.text = "Press Retry Now to reload"
                 errorOverlay.visibility = View.VISIBLE
                 errorRetryButton.requestFocus()
-            } else if (failedNavAttempts >= MAX_AUTO_RETRIES) {
+            } else if (!autoRetry || failedNavAttempts >= MAX_AUTO_RETRIES) {
                 errorRetryStatusText.text = "Press Retry Now to try again, or Back to go back"
                 errorOverlay.visibility = View.VISIBLE
                 errorRetryButton.requestFocus()
@@ -1300,19 +1338,78 @@ class MainActivity : AppCompatActivity() {
 
     private fun backOutOfNativeErrorOverlay() {
         cancelErrorRetryTimer()
-        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && cinejoyWebView.canGoBack()) {
+        if (!isWebViewDestroyed && ::cinejoyWebView.isInitialized && SpatialNavigationEngine.canGoBack(cinejoyWebView)) {
             hideErrorOverlay()
             failedNavAttempts = 0
             cinejoyWebView.stopLoading()
-            val steps = SpatialNavigationEngine.backStepsPastCurrent(cinejoyWebView)
-            if (steps < 0) {
-                cinejoyWebView.goBackOrForward(steps)
-            } else {
-                cinejoyWebView.goBack()
-            }
-        } else {
+            SpatialNavigationEngine.goBack(cinejoyWebView, SpatialNavigationEngine.backStepsPastCurrent(cinejoyWebView))
+        } else if (isWebViewDestroyed || !::cinejoyWebView.isInitialized || needsWebViewRecreation || isHomeUrl(lastFailedUrl)) {
             finish()
+        } else {
+            lastFailedUrl = CineJoyApplication.HOME_URL
+            errorRetryStatusText.text = "Opening the home page..."
+            startOverAtHome()
         }
+    }
+
+    private fun chooseFile(callback: ValueCallback<Array<Uri>>, multiple: Boolean): Boolean {
+        answerFileChooser(emptyList())
+        fileChooserCallback = callback
+        val pick = Intent(Intent.ACTION_GET_CONTENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+        try {
+            filePicker.launch(pick)
+        } catch (_: Throwable) {
+            answerFileChooser(emptyList())
+            showNotice("This device has no app to pick a file with.")
+        }
+        return true
+    }
+
+    private fun showNotice(text: String) {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun saveFile(name: String?, mime: String?, data: String?) {
+        fileToSave = try {
+            Base64.decode(data.orEmpty(), Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        val pick = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mime.orEmpty().substringBefore(';').trim().ifBlank { "application/octet-stream" })
+            .putExtra(Intent.EXTRA_TITLE, safeFileName(name))
+            .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+        try {
+            fileSaver.launch(pick)
+        } catch (_: Throwable) {
+            fileToSave = null
+            showNotice("This device has no app to save a file with.")
+        }
+    }
+
+    private fun writeFile(target: Uri, bytes: ByteArray?) {
+        Thread({
+            val saved = try {
+                contentResolver.openOutputStream(target, "wt")?.use { out ->
+                    out.write(bytes ?: throw IllegalStateException())
+                    true
+                } ?: false
+            } catch (_: Throwable) {
+                false
+            }
+            runOnUiThread { showNotice(if (saved) "File saved." else "The file could not be saved.") }
+        }, "CineJoySaveFile").start()
+    }
+
+    private fun answerFileChooser(files: List<Uri>) {
+        val callback = fileChooserCallback ?: return
+        fileChooserCallback = null
+        callback.onReceiveValue(files.toTypedArray().takeIf { it.isNotEmpty() })
     }
 
     private fun navigateBackPastErrorPage() {
@@ -1324,15 +1421,28 @@ class MainActivity : AppCompatActivity() {
         val steps = SpatialNavigationEngine.backStepsPastCurrent(wv)
         if (steps < 0) {
             wv.stopLoading()
-            wv.goBackOrForward(steps)
+            SpatialNavigationEngine.goBack(wv, steps)
             return
         }
-        val current = wv.url.orEmpty().trimEnd('/')
-        if (current != CineJoyApplication.HOME_URL.trimEnd('/') && current != "https://www.cinejoy.pk") {
-            wv.stopLoading()
-            wv.loadUrl(CineJoyApplication.HOME_URL)
-        } else {
+        if (isHomeUrl(wv.url)) {
             finish()
+        } else {
+            startOverAtHome()
+        }
+    }
+
+    private fun startOverAtHome() {
+        forgetHistoryAtHome = true
+        cinejoyWebView.stopLoading()
+        cinejoyWebView.loadUrl(CineJoyApplication.HOME_URL)
+    }
+
+    private fun goBackHomeOrLeave() {
+        when {
+            isWebViewDestroyed || !::cinejoyWebView.isInitialized -> finish()
+            SpatialNavigationEngine.canGoBack(cinejoyWebView) -> SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
+            isOnWatchRoute() -> startOverAtHome()
+            else -> finish()
         }
     }
 
@@ -2232,11 +2342,7 @@ class MainActivity : AppCompatActivity() {
                     },
                     onErrorPage = { navigateBackPastErrorPage() }
                 ) {
-                    if (!isWebViewDestroyed && cinejoyWebView.canGoBack()) {
-                        SpatialNavigationEngine.navigateBackCleanly(cinejoyWebView)
-                    } else {
-                        finish()
-                    }
+                    goBackHomeOrLeave()
                 }
             }
         }

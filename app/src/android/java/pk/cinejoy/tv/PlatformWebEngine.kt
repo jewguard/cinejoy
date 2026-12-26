@@ -567,6 +567,8 @@ object PlatformWebEngine {
                 }
             } else {
                 reportVideoState();
+                clearTimer();
+                document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             }
         } else {
             detachVideoObserver();
@@ -853,12 +855,27 @@ object PlatformWebEngine {
         return box;
     }
 
+    function pipNeedsPage() {
+        var vid = document.querySelector("video");
+        if (vid && !vid.error) {
+            return false;
+        }
+        return Array.prototype.some.call(document.querySelectorAll("button, a"), function(el) {
+            return /^\s*(go back|try again|retry|go home|back to home)\s*$/i.test(el.textContent || "");
+        });
+    }
+
     function layoutPip() {
         var docEl = document.documentElement;
-        if (!docEl || !docEl.classList.contains(PIP_CLASS)) {
+        if (!docEl || !pipMo) {
             return;
         }
         try {
+            if (pipNeedsPage()) {
+                docEl.classList.remove(PIP_CLASS);
+                return;
+            }
+            docEl.classList.add(PIP_CLASS);
             var w = window.innerWidth;
             var h = window.innerHeight;
             var vid = document.querySelector("video:not([data-cj-pip])");

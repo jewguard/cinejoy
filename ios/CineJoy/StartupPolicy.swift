@@ -14,6 +14,10 @@ enum StartupPolicy {
         return wasLost && errorVisible && errorFromNetwork
     }
 
+    static func offersHome(failedURL: URL?) -> Bool {
+        return (failedURL?.path ?? "").contains { $0 != "/" }
+    }
+
     static let smallWindowOpenJS = "Array.prototype.some.call(document.querySelectorAll('video'), function(v) { return v.webkitPresentationMode === 'picture-in-picture'; })"
 
     static func allowSmallWindow(in preferences: NSObject) {

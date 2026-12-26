@@ -282,6 +282,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
     private var errorOverlay: NSView?
     private var errorMessageLabel: NSTextField?
     private var errorStatusLabel: NSTextField?
+    private var errorHomeButton: NSButton?
+    private lazy var pageDownloads = PageDownloads { [weak self] file in
+        self?.offerToSave(file)
+    }
     private var errorRetryTimer: Timer?
     private var blankWatchdogTimer: Timer?
     private var blankWatchdogGeneration = 0
@@ -1144,11 +1148,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if PageDownloads.isFile(navigationAction.request.url, asksToDownload: navigationAction.shouldPerformDownload) {
+            decisionHandler(.download)
+            return
+        }
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        pageDownloads.start(download)
+    }
+
+    private func offerToSave(_ file: URL) {
+        guard let window = window, !isRestartingForUpdate else {
+            PageDownloads.discard(file)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = file.lastPathComponent
+        panel.beginSheetModal(for: window) { answer in
+            defer { PageDownloads.discard(file) }
+            guard answer == .OK, let target = panel.url else { return }
+            do {
+                try Data(contentsOf: file).write(to: target, options: .atomic)
+            } catch {
+                NSAlert(error: error).beginSheetModal(for: window)
+            }
         }
     }
 
@@ -1425,6 +1455,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             stack.addArrangedSubview(status)
             stack.addArrangedSubview(retryBtn)
 
+            let homeBtn = NSButton(title: "Go Home", target: self, action: #selector(handleGoHome))
+            homeBtn.bezelStyle = .rounded
+            stack.addArrangedSubview(homeBtn)
+            errorHomeButton = homeBtn
+
             overlay.addSubview(stack)
             rootView.addSubview(overlay)
             NSLayoutConstraint.activate([
@@ -1435,6 +1470,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         } else {
             errorMessageLabel?.stringValue = message
         }
+        errorHomeButton?.isHidden = !StartupPolicy.offersHome(failedURL: lastFailedURL)
 
         errorRetryTimer?.invalidate()
         errorRetryTimer = nil
@@ -1458,6 +1494,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
         errorOverlay = nil
         errorMessageLabel = nil
         errorStatusLabel = nil
+        errorHomeButton = nil
+    }
+
+    @objc private func handleGoHome() {
+        UserDefaults.standard.removeObject(forKey: Self.lastUrlKey)
+        lastFailedURL = Self.homeURL
+        errorHomeButton?.isHidden = true
+        handleManualRetry()
     }
 
     @objc private func handleManualRetry() {

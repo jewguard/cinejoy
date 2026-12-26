@@ -3557,6 +3557,9 @@ enum CineJoyWebScripts {
                 if (isVideoActivelyPlayable(vid) && !vid.paused && !hudTimer && !document.documentElement.classList.contains(HUD_HIDDEN_CLASS)) {
                     scheduleHide();
                 }
+            } else {
+                clearTimer();
+                document.documentElement.classList.remove(HUD_HIDDEN_CLASS);
             }
         } else {
             reportRouteState(false);

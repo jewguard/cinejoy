@@ -49,6 +49,16 @@ inline std::string pageAfterCrash(const std::string& page, bool ours, int crashe
     return ours && crashes <= 1 ? page : std::string();
 }
 
+inline bool offersHome(const std::string& failedUrl) {
+    size_t scheme = failedUrl.find("://");
+    size_t start = failedUrl.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+    if (start == std::string::npos) {
+        return false;
+    }
+    size_t first = failedUrl.find_first_not_of('/', start);
+    return first != std::string::npos && failedUrl[first] != '?' && failedUrl[first] != '#';
+}
+
 constexpr bool retryOnNetworkReturn(bool errorVisible, bool errorFromNetwork, bool minimized) {
     return errorVisible && errorFromNetwork && !minimized;
 }

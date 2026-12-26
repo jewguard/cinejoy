@@ -57,6 +57,7 @@ constexpr int kMaxWebViewCrashRecoveries = 3;
 constexpr int kMaxNavAutoRetries = 5;
 constexpr size_t kMaxOpenPopups = 3;
 constexpr int kRetryButtonId = 201;
+constexpr int kHomeButtonId = 202;
 constexpr int kPromptEditId = 301;
 constexpr int kPromptOkId = 302;
 constexpr int kPromptCancelId = 303;
@@ -225,6 +226,7 @@ struct AppState {
     HWND errorMessageHwnd = nullptr;
     HWND errorStatusHwnd = nullptr;
     HWND errorRetryBtnHwnd = nullptr;
+    HWND errorHomeBtnHwnd = nullptr;
     HBRUSH darkBrush = nullptr;
     HBRUSH accentBrush = nullptr;
     HFONT titleFont = nullptr;
@@ -376,6 +378,7 @@ void updateUiFontsForDpi(HWND hwnd) {
         if (gState->errorMessageHwnd) SendMessageW(gState->errorMessageHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
         if (gState->errorStatusHwnd) SendMessageW(gState->errorStatusHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
         if (gState->errorRetryBtnHwnd) SendMessageW(gState->errorRetryBtnHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
+        if (gState->errorHomeBtnHwnd) SendMessageW(gState->errorHomeBtnHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(newBody), TRUE);
         if (oldBody) DeleteObject(oldBody);
     }
 }
@@ -429,7 +432,14 @@ void layoutErrorOverlay(HWND hwnd) {
     if (gState->errorRetryBtnHwnd) {
         int btnW = dip(140);
         int btnH = dip(40);
-        SetWindowPos(gState->errorRetryBtnHwnd, nullptr, (w - btnW) / 2, cy + dip(32), btnW, btnH, SWP_NOZORDER);
+        bool homeOffered = gState->errorHomeBtnHwnd &&
+            cinejoy::startup::offersHome(cinejoy::win_updater::wideToUtf8(gState->lastFailedUrl));
+        int left = homeOffered ? w / 2 - btnW - dip(6) : (w - btnW) / 2;
+        SetWindowPos(gState->errorRetryBtnHwnd, nullptr, left, cy + dip(32), btnW, btnH, SWP_NOZORDER);
+        if (gState->errorHomeBtnHwnd) {
+            SetWindowPos(gState->errorHomeBtnHwnd, nullptr, w / 2 + dip(6), cy + dip(32), btnW, btnH, SWP_NOZORDER);
+            ShowWindow(gState->errorHomeBtnHwnd, homeOffered ? SW_SHOWNA : SW_HIDE);
+        }
     }
 }
 
@@ -493,7 +503,8 @@ void hideErrorOverlay() {
     gState->pendingNavRetryOnRestore = false;
     gState->errorFromNetwork = false;
     gState->slowNoticeShown = false;
-    bool retryHadFocus = gState->errorRetryBtnHwnd && GetFocus() == gState->errorRetryBtnHwnd;
+    HWND focused = GetFocus();
+    bool retryHadFocus = focused && (focused == gState->errorRetryBtnHwnd || focused == gState->errorHomeBtnHwnd);
     if (gState->errorOverlayHwnd) {
         ShowWindow(gState->errorOverlayHwnd, SW_HIDE);
     }
@@ -594,6 +605,20 @@ void showErrorOverlay(const std::wstring& failedUrl, const std::wstring& message
             40,
             gState->errorOverlayHwnd,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRetryButtonId)),
+            GetModuleHandleW(nullptr),
+            nullptr
+        );
+        gState->errorHomeBtnHwnd = CreateWindowExW(
+            0,
+            L"BUTTON",
+            L"Go Home",
+            WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+            0,
+            0,
+            140,
+            40,
+            gState->errorOverlayHwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kHomeButtonId)),
             GetModuleHandleW(nullptr),
             nullptr
         );
@@ -2557,6 +2582,18 @@ LRESULT CALLBACK errorOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+bool handleErrorOverlayKey(MSG& msg) {
+    if (msg.message != WM_KEYDOWN || !gState || !gState->errorOverlayHwnd ||
+        !IsWindowVisible(gState->errorOverlayHwnd) || !IsChild(gState->errorOverlayHwnd, msg.hwnd)) {
+        return false;
+    }
+    if (msg.wParam == VK_RETURN) {
+        SendMessageW(msg.hwnd, BM_CLICK, 0, 0);
+        return true;
+    }
+    return msg.wParam == VK_TAB && IsDialogMessageW(gState->errorOverlayHwnd, &msg);
+}
+
 void spawnUpdateCheckWorker(HWND hwnd, bool manualMode, std::thread&& prevThread, std::string&& alreadyStagedVersion) {
     if (prevThread.joinable()) {
         prevThread.join();
@@ -2903,6 +2940,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_COMMAND:
             if (LOWORD(wParam) == kRetryButtonId) {
+                retryNavigationNow(hwnd);
+                return 0;
+            }
+            if (LOWORD(wParam) == kHomeButtonId && gState) {
+                gState->lastFailedUrl = kHomeUrl;
+                SetFocus(gState->errorRetryBtnHwnd);
+                layoutErrorOverlay(hwnd);
                 retryNavigationNow(hwnd);
                 return 0;
             }
@@ -3383,6 +3427,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (handleErrorOverlayKey(msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

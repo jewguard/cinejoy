@@ -107,7 +107,8 @@ object SpatialNavigationEngine {
     }
 
     var ERROR_PAGE_ACTION_RE = /^(go back|try again|retry|go home|back to home)$/i;
-    var ERROR_PAGE_TEXT_RE = /(oops|could ?n[o']?t find|page not found|something went wrong|server error|failed to load)/i;
+    var ERROR_PAGE_TEXT_RE = /(oops|could ?n[o'\u2019]?t find|page not found|something went wrong|server error|failed to load)/i;
+    var WATCH_EMPTY_TEXT_RE = /(has ?n[o'\u2019]?t (?:been )?released|not released|no sources?\b|no streams?\b)/i;
     var ERROR_PAGE_MAX_TEXT = 4000;
     var ERROR_RETRY_MIN_GAP_MS = 1500;
     var lastErrorRetryAt = 0;
@@ -120,6 +121,9 @@ object SpatialNavigationEngine {
     }
     function isErrorPageAction(el) {
         return !!el && ERROR_PAGE_ACTION_RE.test(errorPageActionLabel(el));
+    }
+    function isEmptyWatchPage() {
+        return String(location.pathname || "").indexOf("/watch/") !== -1 && !document.querySelector("video");
     }
     function isErrorPageNow() {
         var body = document.body;
@@ -139,7 +143,10 @@ object SpatialNavigationEngine {
             return false;
         }
         var text = String(body.innerText || body.textContent || "");
-        return text.length <= ERROR_PAGE_MAX_TEXT && ERROR_PAGE_TEXT_RE.test(text);
+        if (text.length > ERROR_PAGE_MAX_TEXT) {
+            return false;
+        }
+        return ERROR_PAGE_TEXT_RE.test(text) || (isEmptyWatchPage() && WATCH_EMPTY_TEXT_RE.test(text));
     }
     function onErrorPageClick(ev) {
         var t = ev && ev.target;
@@ -187,6 +194,55 @@ object SpatialNavigationEngine {
         });
         document.addEventListener("click", onErrorPageClick, true);
     } catch (eErrHook) {}
+
+    var SAVE_MAX_BYTES = 4000000;
+    var recentFiles = [];
+    function saveFileLink(link) {
+        var href = link && link.hasAttribute && link.hasAttribute("download") ? String(link.href || "") : "";
+        for (var i = recentFiles.length - 1; href && i >= 0; i--) {
+            if (recentFiles[i].url === href) {
+                var file = recentFiles[i].file;
+                var reader = new FileReader();
+                reader.onload = function() {
+                    postNativeAction("saveFile", {
+                        name: String(link.getAttribute("download") || ""),
+                        mime: String(file.type || ""),
+                        data: String(reader.result || "").split(",")[1] || ""
+                    });
+                };
+                reader.readAsDataURL(file);
+                return true;
+            }
+        }
+        return false;
+    }
+    try {
+        if (window.__cinejoyBridge && window.URL && typeof URL.createObjectURL === "function") {
+            var makeObjectUrl = URL.createObjectURL;
+            URL.createObjectURL = function(source) {
+                var url = makeObjectUrl.apply(URL, arguments);
+                if (source instanceof Blob && source.size <= SAVE_MAX_BYTES) {
+                    recentFiles.push({ url: url, file: source });
+                    if (recentFiles.length > 3) {
+                        recentFiles.shift();
+                    }
+                }
+                return url;
+            };
+            var plainClick = HTMLElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function() {
+                if (!saveFileLink(this)) {
+                    plainClick.call(this);
+                }
+            };
+            document.addEventListener("click", function(ev) {
+                var link = ev.target && ev.target.closest ? ev.target.closest("a[download]") : null;
+                if (link && saveFileLink(link)) {
+                    ev.preventDefault();
+                }
+            }, true);
+        }
+    } catch (eSaveHook) {}
 
     (function() {
         var moduleErrorPattern = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
@@ -3422,12 +3478,26 @@ object SpatialNavigationEngine {
         return backStepsPastCurrent(urls, list.currentIndex)
     }
 
+    fun canGoBack(webView: WebView): Boolean {
+        return webView.canGoBack() || backStepsPastCurrent(webView) < 0
+    }
+
+    fun goBack(webView: WebView, chosenSteps: Int = 0) {
+        val steps = if (chosenSteps < 0) chosenSteps else backStepsPastCurrent(webView)
+        val webViewMayGoBack = webView.canGoBack()
+        when {
+            steps < 0 && (PlatformWebEngine.IS_TV_ENGINE || !webViewMayGoBack) -> safeEvaluateJs(webView, "history.go($steps)")
+            chosenSteps < 0 -> webView.goBackOrForward(chosenSteps)
+            webViewMayGoBack -> webView.goBack()
+        }
+    }
+
     fun navigateBackCleanly(webView: WebView) {
         runOnUiImmediate(webView) {
             safeEvaluateJs(webView, PlatformWebEngine.navigateBackCleanlyScript()) {
                 webView.postDelayed({
-                    if (webView.isAttachedToWindow && webView.canGoBack()) {
-                        webView.goBack()
+                    if (webView.isAttachedToWindow) {
+                        goBack(webView)
                     }
                 }, 90L)
             }

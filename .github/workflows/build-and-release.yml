@@ -224,6 +224,7 @@ jobs:
               ios/CineJoy/CineJoyWebScripts.swift \
               ios/CineJoy/AdBlockerRules.swift \
               ios/CineJoy/StartupPolicy.swift \
+              ios/CineJoy/PageDownloads.swift \
               -o "${RUNNER_TEMP}/cinejoy-ios-tests"
             "${RUNNER_TEMP}/cinejoy-ios-tests"
           }
@@ -318,6 +319,7 @@ jobs:
               macos/CineJoy/MainWindowController.swift \
               ios/CineJoy/AdBlockerRules.swift \
               ios/CineJoy/StartupPolicy.swift \
+              ios/CineJoy/PageDownloads.swift \
               -o "${RUNNER_TEMP}/cinejoy-macos-tests"
             "${RUNNER_TEMP}/cinejoy-macos-tests"
           }

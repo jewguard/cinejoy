@@ -593,6 +593,7 @@ function okHarness(opts) {
         isInOverlayScope: (overlay, el) => !!overlay && !!el && overlay.contains(el),
         activeEndChoiceAnchor: () => null,
         isWatchRoute: () => !!o.watch,
+        isPlayerMissing: () => false,
         isHudVisible: () => !o.hudHidden,
         showPlayerControls() {},
         clickNativePlayPause: () => pressed.push("play or pause"),

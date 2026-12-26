@@ -14,6 +14,7 @@ targets:
           - Info.plist
       - path: ../ios/CineJoy/AdBlockerRules.swift
       - path: ../ios/CineJoy/StartupPolicy.swift
+      - path: ../ios/CineJoy/PageDownloads.swift
     settings:
       base:
         PRODUCT_NAME: CineJoy

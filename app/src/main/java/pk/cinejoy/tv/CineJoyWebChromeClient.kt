@@ -26,6 +26,7 @@ import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -43,7 +44,8 @@ class CineJoyWebChromeClient(
     private val derivedUserAgent: String,
     private val fullscreenContainer: ViewGroup? = null,
     private val onFullscreenChanged: (Boolean) -> Unit = {},
-    private val onFlushCookies: () -> Unit = {}
+    private val onFlushCookies: () -> Unit = {},
+    private val onChooseFile: (ValueCallback<Array<Uri>>, Boolean) -> Boolean = { _, _ -> false }
 ) : WebChromeClient() {
 
     companion object {
@@ -67,6 +69,15 @@ class CineJoyWebChromeClient(
     private var previousFocusView: View? = null
 
     fun isCustomViewActive(): Boolean = customView != null
+
+    override fun onShowFileChooser(
+        webView: WebView?,
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: FileChooserParams?
+    ): Boolean {
+        val callback = filePathCallback ?: return false
+        return onChooseFile(callback, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+    }
 
     private fun extractDisplayHost(url: String?): String {
         if (url.isNullOrBlank() || url == "about:blank") {

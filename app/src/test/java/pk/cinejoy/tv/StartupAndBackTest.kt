@@ -30,7 +30,7 @@ class StartupAndBackTest {
             assertFalse(script.lineSequence().any { it.startsWith(" ") || it.startsWith("//") })
         }
         assertTrue(SpatialNavigationEngine.buildCoreScript(token).length < 100_000)
-        val platformBudget = if (PlatformWebEngine.IS_TV_ENGINE) 96_000 else 19_500
+        val platformBudget = if (PlatformWebEngine.IS_TV_ENGINE) 99_000 else 19_500
         assertTrue(PlatformWebEngine.buildScript(token).length < platformBudget)
     }
 
@@ -54,6 +54,25 @@ class StartupAndBackTest {
         assertEquals(0, SpatialNavigationEngine.backStepsPastCurrent(listOf(bad), 0))
         assertEquals(-2, SpatialNavigationEngine.backStepsPastCurrent(listOf(home, null, bad), 2))
         assertEquals(0, SpatialNavigationEngine.backStepsPastCurrent(emptyList(), 0))
+    }
+
+    @Test
+    fun onlyTheFrontPageCountsAsHome() {
+        for (url in listOf("https://cinejoy.pk", "https://cinejoy.pk/", "https://www.cinejoy.pk/", "https://cinejoy.pk/?a=1#top")) {
+            assertTrue(url, MainActivity.isHomeUrl(url))
+        }
+        for (url in listOf(null, "", "about:blank", "https://cinejoy.pk/movies", "https://cinejoy.pk/watch/movie/1")) {
+            assertFalse(url.orEmpty(), MainActivity.isHomeUrl(url))
+        }
+    }
+
+    @Test
+    fun savedFilesKeepAPlainName() {
+        assertEquals("my lists.json", MainActivity.safeFileName("my lists.json"))
+        assertEquals("_a_b_c.json", MainActivity.safeFileName("../a:b/c.json"))
+        assertEquals("cinejoy", MainActivity.safeFileName(" . "))
+        assertEquals("cinejoy", MainActivity.safeFileName(null))
+        assertEquals(80, MainActivity.safeFileName("x".repeat(300)).length)
     }
 
     @Test

@@ -201,6 +201,10 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
     private var errorOverlayView: UIView?
     private var errorMessageLabel: UILabel?
     private var errorStatusLabel: UILabel?
+    private var errorHomeButton: UIButton?
+    private lazy var pageDownloads = PageDownloads { [weak self] file in
+        self?.offerToSave(file)
+    }
     private var errorRetryTimer: Timer?
     private var blankWatchdogTimer: Timer?
     private var blankWatchdogGeneration: Int = 0
@@ -897,12 +901,29 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if PageDownloads.isFile(navigationAction.request.url, asksToDownload: navigationAction.shouldPerformDownload) {
+            decisionHandler(.download)
+            return
+        }
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
         }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        pageDownloads.start(download)
+    }
+
+    private func offerToSave(_ file: URL) {
+        guard viewIfLoaded?.window != nil, presentedViewController == nil else {
+            PageDownloads.discard(file)
+            return
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        present(picker, animated: true)
     }
 
     func webView(
@@ -1209,6 +1230,15 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             stack.addArrangedSubview(msgLbl)
             stack.addArrangedSubview(statusLbl)
             stack.addArrangedSubview(retryBtn)
+
+            var homeConfig = UIButton.Configuration.plain()
+            homeConfig.title = "Go Home"
+            homeConfig.baseForegroundColor = accentGreen
+            homeConfig.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 28, bottom: 12, trailing: 28)
+            let homeBtn = UIButton(configuration: homeConfig)
+            homeBtn.addTarget(self, action: #selector(handleGoHome), for: .touchUpInside)
+            stack.addArrangedSubview(homeBtn)
+            errorHomeButton = homeBtn
             container.addSubview(stack)
             view.addSubview(container)
 
@@ -1226,6 +1256,7 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         } else {
             errorMessageLabel?.text = message
         }
+        errorHomeButton?.isHidden = !StartupPolicy.offersHome(failedURL: retryURL)
 
         errorRetryTimer?.invalidate()
         errorRetryTimer = nil
@@ -1248,6 +1279,14 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
         errorOverlayView = nil
         errorMessageLabel = nil
         errorStatusLabel = nil
+        errorHomeButton = nil
+    }
+
+    @objc private func handleGoHome() {
+        CrashGuard.clearRecoveryURL()
+        lastFailedURL = CrashGuard.homeURL
+        errorHomeButton?.isHidden = true
+        handleManualRetry()
     }
 
     @objc private func handleManualRetry() {

@@ -54,7 +54,7 @@ function rawScripts(rel) {
 const BUDGETS = [
     [CORE, 0, 100000],
     [FIRESTICK, 0, 4300],
-    [FIRESTICK, 1, 96000],
+    [FIRESTICK, 1, 99000],
     [MOBILE, 0, 19500]
 ];
 
@@ -188,7 +188,8 @@ function errorPage(bodyText, buttons, posted) {
         querySelectorAll: () => buttons
     };
     const ctx = {
-        document: { body },
+        location: { pathname: "/tv/1" },
+        document: { body, querySelector: () => null },
         Date: { now: () => ctx.now },
         now: 10000,
         window: {},
@@ -309,7 +310,7 @@ test("iOS, macOS and Windows compacted scripts parse, shrink, and drop the injec
     const sets = [
         ["iOS", swiftScripts("ios/CineJoy/CineJoyWebScripts.swift"), [50000, 66000]],
         ["macOS", swiftScripts("macos/CineJoy/DesktopWebScripts.swift"), [50000, 54000]],
-        ["Windows", [windowsScript()], [100000]]
+        ["Windows", [windowsScript()], [101000]]
     ];
     for (const [name, scripts, budgets] of sets) {
         assert.equal(scripts.length, budgets.length, name + " script count");

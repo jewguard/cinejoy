@@ -296,7 +296,10 @@ object PlatformWebEngine {
         escapeProbe: null,
         lastTextInput: null,
         inputRestoreMo: null,
-        lastDirectionalSeekAt: 0
+        lastDirectionalSeekAt: 0,
+        pageOpenedAt: Date.now(),
+        startSpot: null,
+        cameBack: false
     };
 
     function isWatchRoute() {
@@ -309,6 +312,10 @@ object PlatformWebEngine {
 
     function isInHeaderBar(el) {
         return !!(el && el.closest && el.closest(".header-row, .mobile-nav-bar"));
+    }
+
+    function isPageFrame(el) {
+        return isInHeaderBar(el) || !!(el && el.closest && el.closest("footer, aside"));
     }
 
     function isTextInputControl(el) {
@@ -534,6 +541,23 @@ object PlatformWebEngine {
 
     function findNativePlayPauseButton() {
         return document.querySelector('button[aria-label="Pause"], button[aria-label="Play"]');
+    }
+
+    var CHOICE_SETTLE_MS = 1200;
+
+    function isPlayerMissing() {
+        if (!isWatchRoute()) {
+            return false;
+        }
+        var vid = findActiveVideo();
+        if (!vid) {
+            return !findNativeSeekControl() && !findNativePlayPauseButton();
+        }
+        return !isVideoActivelyPlayable(vid) && typeof window.__cinejoyIsErrorPage === "function" && window.__cinejoyIsErrorPage();
+    }
+
+    function holdChoices() {
+        state.choiceReadyAt = Date.now() + CHOICE_SETTLE_MS;
     }
 
     var SEEK_REPEAT_MIN_GAP_MS = 300;
@@ -1141,6 +1165,8 @@ object PlatformWebEngine {
     function syncWatchPageState() {
         if (state.boundVideoRef && (!document.body || !document.body.contains(state.boundVideoRef))) {
             detachBoundVideo();
+            reportVideoPlaying(false);
+            resetHudAutoHide();
         }
         var onWatch = isWatchRoute();
         if (window.__cinejoyRenderUpdateBanner) {
@@ -2073,11 +2099,19 @@ object PlatformWebEngine {
         }
         var vh = window.innerHeight || 720;
         var vw = window.innerWidth || 1280;
+        if (/^\/(movie|series|tv)\//.test(location.pathname)) {
+            for (var pl = 0; pl < state.spatialMap.length; pl++) {
+                var playItem = state.spatialMap[pl];
+                if (playItem.el.tagName === "BUTTON" && playItem.bottom > 80 && playItem.top < vh && /^\s*(play|resume|continue)\b/i.test(playItem.el.innerText || "")) {
+                    return playItem;
+                }
+            }
+        }
         var best = state.spatialMap[0];
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
             var item = state.spatialMap[i];
-            if (isInHeaderBar(item.el) || (item.el.closest && item.el.closest("#cinejoy-update-card"))) {
+            if (isPageFrame(item.el) || (item.el.closest && item.el.closest("#cinejoy-update-card"))) {
                 continue;
             }
             var inView = item.bottom > 80 && item.top < vh && item.right > 0 && item.left < vw;
@@ -2255,11 +2289,44 @@ object PlatformWebEngine {
         }
 
         var initial = pickInitialEntry(activeOverlay);
-        if (initial) {
+        if (initial && (activeOverlay || isWatchRoute() || !isPageFrame(initial.el) || Date.now() - state.pageOpenedAt >= START_WAIT_MS)) {
             applyFocus(initial.el, activeOverlay);
+            state.startSpot = activeOverlay || isWatchRoute() || state.cameBack ? null : initial.el;
             return true;
         }
         return false;
+    }
+
+    var START_WAIT_MS = 4000;
+    var START_WATCH_MS = 20000;
+
+    function mayImproveStart() {
+        return !!state.startSpot && state.startSpot === state.currentElement && !isWatchRoute() && Date.now() - state.pageOpenedAt < START_WATCH_MS;
+    }
+
+    function improveStart(activeOverlay) {
+        if (activeOverlay || !mayImproveStart()) {
+            return;
+        }
+        var y = window.pageYOffset || 0;
+        var shown = scanElements(false, null);
+        state.spatialMap = shown.map(function(item) {
+            return { el: item.el, top: item.top + y, bottom: item.bottom + y, left: item.left, right: item.right };
+        });
+        var pick = pickInitialEntry(null);
+        state.spatialMap = shown;
+        if (pick && pick.el !== state.startSpot && !isPageFrame(pick.el)) {
+            scrollWindowNow(0);
+            state.startSpot = pick.el;
+            applyFocus(pick.el, null);
+        }
+    }
+
+    function notePageOpened(cameBack) {
+        state.pageOpenedAt = Date.now();
+        state.startSpot = null;
+        state.cameBack = cameBack;
+        setTimeout(refresh, START_WAIT_MS + 100);
     }
 
     function findHorizontalScroller(el) {
@@ -2434,6 +2501,7 @@ object PlatformWebEngine {
 
     function move(direction, isRepeat) {
         state.lastMoveAt = Date.now();
+        state.startSpot = null;
         reconcileInputFocus(false);
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
@@ -2466,7 +2534,7 @@ object PlatformWebEngine {
         }
 
         if (isWatchRoute()) {
-            if (!activeOverlayNow) {
+            if (!activeOverlayNow && !isPlayerMissing()) {
                 var hudWasVisible = isHudVisible();
                 showPlayerControls(true);
                 if (!hudWasVisible) {
@@ -2805,6 +2873,7 @@ object PlatformWebEngine {
     }
 
     function activateOrTap(isEnterKey) {
+        state.startSpot = null;
         var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
         var vh = window.innerHeight || document.documentElement.clientHeight || 720;
         var okOverlay = findActiveOverlay(vw, vh);
@@ -2837,7 +2906,13 @@ object PlatformWebEngine {
                 return "focused";
             }
         }
-        if (isWatchRoute()) {
+        var playerMissing = isPlayerMissing();
+        if (playerMissing) {
+            if (!okOverlay && Date.now() < (state.choiceReadyAt || 0)) {
+                return "none";
+            }
+            holdChoices();
+        } else if (isWatchRoute()) {
             var hudWasVisible = isHudVisible();
             var watchOverlay = okOverlay;
             if (!hudWasVisible && !watchOverlay) {
@@ -3193,8 +3268,8 @@ object PlatformWebEngine {
         var needsSettingsCard = isSettings && (!document.getElementById("cinejoy-app-updates") || (document.querySelector(".settings-nav") && !document.getElementById("cinejoy-settings-tab-updates")));
         var needsWatchMount = isWatchRoute() && (!state.boundVideoRef || !findNativeSeekControl());
         var inTransition = Date.now() < (state.overlayTransitionUntil || 0);
-        var focusLost = !!state.currentElement && !(document.body && document.body.contains(state.currentElement));
-        var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost;
+        var focusLost = state.currentElement ? !(document.body && document.body.contains(state.currentElement)) : !isWatchRoute();
+        var shouldObserve = !state.contentReadySent || needsSettingsCard || needsWatchMount || inTransition || focusLost || mayImproveStart();
         if (shouldObserve) {
             installObserver();
         } else {
@@ -3267,6 +3342,8 @@ object PlatformWebEngine {
                         !document.body.contains(state.currentElement) ||
                         (overlay && !isInOverlayScope(overlay, state.currentElement))) {
                         ensureFocus(overlay);
+                    } else {
+                        improveStart(overlay);
                     }
                 }
                 emitContentReadyOnce();
@@ -3323,7 +3400,7 @@ object PlatformWebEngine {
             if (item.el === activeEl || isTextInputControl(item.el)) {
                 continue;
             }
-            if (item.el.matches && item.el.matches('a[href*="/movie/"], a[href*="/tv/"], a[href*="/watch/"]') && item.top >= minTop) {
+            if (item.el.matches && item.el.matches('a[href*="/movie/"], a[href*="/tv/"], a[href*="/series/"], a[href*="/watch/"]') && item.top >= minTop) {
                 if (item.top < bestResultTop) {
                     bestResultTop = item.top;
                     firstResult = item.el;
@@ -3436,10 +3513,12 @@ object PlatformWebEngine {
         }
     }
 
-    function handleSpaNavigationChange() {
+    function handleSpaNavigationChange(ev) {
         var nextPath = location.pathname || "";
         if (nextPath !== state.lastPathname) {
             state.lastPathname = nextPath;
+            notePageOpened(!!ev && ev.type === "popstate");
+            holdChoices();
             markOverlayTransition();
             scheduleImmediateRefresh();
         } else {
@@ -3521,6 +3600,7 @@ object PlatformWebEngine {
         }
     } catch (eResume) {}
 
+    notePageOpened(false);
     refresh();
 })("__CJ_BRIDGE_TOKEN__");
 """

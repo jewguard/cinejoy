@@ -864,7 +864,7 @@ int main() {
         expect(compactInjectedScript(L"  a();\r\n\n  // note\n    b();\n") == L"a();\nb();\n", "compactor drops indentation, blank and comment lines");
         expect(compactInjectedScript(L"var s = `x`;\n  y();\n") == L"var s = `x`;\n  y();\n", "compactor leaves template-literal scripts unchanged");
         const std::wstring compacted = cinejoy::scripts::buildDocumentStartScript();
-        expect(compacted.size() < 100000, "Windows injected script stays under 100000 characters");
+        expect(compacted.size() < 101000, "Windows injected script stays under 101000 characters");
         expect(compacted.find(L"\n    ") == std::wstring::npos, "Windows injected script is compacted");
     }
     {
@@ -933,6 +933,12 @@ int main() {
         expect(cinejoy::startup::pageAfterCrash("https://cinejoy.pk/watch/movie/1", true, 1) == "https://cinejoy.pk/watch/movie/1", "one crash opens the same page again");
         expect(cinejoy::startup::pageAfterCrash("https://cinejoy.pk/watch/movie/1", true, 2).empty(), "a page that keeps crashing goes home");
         expect(cinejoy::startup::pageAfterCrash("https://example.com/", false, 1).empty(), "a page outside CineJoy goes home");
+        for (const char* page : {"https://cinejoy.pk", "https://cinejoy.pk/", "https://www.cinejoy.pk/?a=1", "https://cinejoy.pk/#top", ""}) {
+            expect(!offersHome(page), "the home page only offers Retry");
+        }
+        for (const char* page : {"https://cinejoy.pk/movie/1", "https://cinejoy.pk/watch/tv/1/1/1?x=/", "https://cinejoy.pk/settings"}) {
+            expect(offersHome(page), "a page that keeps failing has a way home");
+        }
         expect(retryOnNetworkReturn(true, true, false), "the page reloads when the network is back");
         expect(!retryOnNetworkReturn(false, true, false), "a working page is never reloaded");
         expect(!retryOnNetworkReturn(true, false, false), "a crashed page is not reloaded by the network");

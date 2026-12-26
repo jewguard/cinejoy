@@ -1,4 +1,6 @@
 ### Fixed
-- Updates work again on Android 9, 10 and older Fire TV
-- Paused videos on Mac play again in full screen
-- Player controls hide again after you close a menu
+- Fire TV no longer freezes when a movie has no sources
+- Back on Fire TV goes to the last page
+- Fire TV pages open at the top
+- Import and export of lists works in the apps
+- A page that will not load has a way home

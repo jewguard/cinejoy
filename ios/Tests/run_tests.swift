@@ -871,6 +871,20 @@ enum IOSTestRunner {
         assertTrue(StartupPolicy.keepSplash(pageCommitted: false, errorVisible: false), "the splash stays while the page has not arrived")
         assertTrue(!StartupPolicy.keepSplash(pageCommitted: true, errorVisible: false), "the splash leaves once the page arrives")
         assertTrue(!StartupPolicy.keepSplash(pageCommitted: false, errorVisible: true), "the splash leaves for an error")
+        for page in ["https://cinejoy.pk", "https://cinejoy.pk/", "https://www.cinejoy.pk/?a=1"] {
+            assertTrue(!StartupPolicy.offersHome(failedURL: URL(string: page)), "the home page only offers Retry")
+        }
+        assertTrue(!StartupPolicy.offersHome(failedURL: nil), "no page means home")
+        assertTrue(PageDownloads.isFile(URL(string: "blob:https://cinejoy.pk/1-2"), asksToDownload: true), "a file the site made can be saved")
+        assertTrue(!PageDownloads.isFile(URL(string: "blob:https://cinejoy.pk/1-2"), asksToDownload: false), "only a download link saves a file")
+        assertTrue(!PageDownloads.isFile(URL(string: "blob:https://example.com/1-2"), asksToDownload: true), "other sites can not offer files")
+        assertTrue(!PageDownloads.isFile(URL(string: "https://cinejoy.pk/a.zip"), asksToDownload: true), "only files made on the page")
+        assertEqual(PageDownloads.fileName("my lists.json"), "my lists.json", "a normal name stays")
+        assertEqual(PageDownloads.fileName("../a:b/c.json"), "_a_b_c.json", "a name can not point to another folder")
+        assertEqual(PageDownloads.fileName(" . "), "cinejoy", "an empty name gets one")
+        for page in ["https://cinejoy.pk/movie/1", "https://cinejoy.pk/watch/tv/1/1/1"] {
+            assertTrue(StartupPolicy.offersHome(failedURL: URL(string: page)), "a page that keeps failing has a way home")
+        }
         assertTrue(StartupPolicy.retryOnNetworkReturn(wasLost: true, errorVisible: true, errorFromNetwork: true), "the page reloads when the network is back")
         assertTrue(!StartupPolicy.retryOnNetworkReturn(wasLost: false, errorVisible: true, errorFromNetwork: true), "a steady network does not reload")
         assertTrue(!StartupPolicy.retryOnNetworkReturn(wasLost: true, errorVisible: false, errorFromNetwork: true), "a working page is never reloaded")
