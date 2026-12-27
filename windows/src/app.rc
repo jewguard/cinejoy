@@ -36,6 +36,7 @@ BEGIN
             VALUE "FileDescription", "CineJoy Desktop"
             VALUE "FileVersion", CINEJOY_VERSION
             VALUE "InternalName", "cinejoy-windows"
+            VALUE "LegalCopyright", L"\x00A9 2026 CineJoy. Licensed under GPL v3."
             VALUE "OriginalFilename", "cinejoy-windows.exe"
             VALUE "ProductName", "CineJoy"
             VALUE "ProductVersion", CINEJOY_VERSION

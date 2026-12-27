@@ -2849,7 +2849,7 @@ object SpatialNavigationEngine {
             fixesPanel.setAttribute("data-cj-fixes-panel", "1");
             fixesPanel.style.display = "none";
 
-            var curVerRow = makeSettingsMetaRow(sc, hasScope, "Current Version", "Installed app version.", "data-cj-cur-ver", "Unknown");
+            var curVerRow = makeSettingsMetaRow(sc, hasScope, "Current Version", "Installed app version. © 2026 CineJoy, GPL v3.", "data-cj-cur-ver", "Unknown");
             var latestVerRow = makeSettingsMetaRow(sc, hasScope, "Latest Version", "Newest detected release.", "data-cj-latest-ver", "Not checked yet");
             var sourceRow = makeSettingsMetaRow(sc, hasScope, "Update Source", "Release feed used for checks and downloads.", "data-cj-source", "Not checked yet");
             var lastCheckedRow = makeSettingsMetaRow(sc, hasScope, "Last Checked", "Most recent update check time.", "data-cj-last-checked", "Never");

@@ -1,7 +1,8 @@
 CineJoy third-party notices
 
+The CineJoy app code is © 2026 CineJoy.
 CineJoy is licensed under the GNU General Public License v3.0. See LICENSE.
-CineJoy apps include the third-party software listed below. Each part keeps its own license.
+CineJoy apps include the third-party software listed below. Each part keeps its own copyright and license.
 
 ========================================================================
 Android and Fire TV apps

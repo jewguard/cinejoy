@@ -202,7 +202,11 @@ This is an unofficial open-source project. Updates are on [GitHub Releases](http
 
 ## License
 
-Released under the [GNU General Public License v3.0](LICENSE).
+© 2026 CineJoy
+
+Released under the [GNU General Public License v3.0](LICENSE), with no warranty.
+
+Here CineJoy means this project, `jewguard/cinejoy`, and the notice covers the app code. It does not cover the `cinejoy.pk` website, its logos or its content. The libraries in the apps keep their own notices, listed in [THIRD_PARTY_NOTICES.txt](notices/THIRD_PARTY_NOTICES.txt).
 
 ## Disclaimer
 
