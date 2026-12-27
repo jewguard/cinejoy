@@ -1,4 +1,2 @@
-### Fixed
-- Trailers, recaps and Shorts play and Trakt sign in opens
-- Back closes every menu, Fire TV reaches every setting
-- Movies start by themselves on iPhone and Mac
+### Added
+- Copyright and license line in settings and app details
