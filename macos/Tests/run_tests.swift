@@ -334,6 +334,7 @@ enum MacTestRunner {
         assertTrue(!DesktopWebScripts.documentStartSource.contains("\n    "), "macOS document-start script is compacted")
         let docStart = DesktopWebScripts.documentStartSource
         let docEnd = DesktopWebScripts.documentEndSource
+        assertTrue(docEnd.contains("Installed app version. \u{00A9} 2026 CineJoy, GPL v3."), "macOS settings show the copyright line")
         assertTrue(docStart.contains("https://subs2.wing.st"), "macOS subs2 preconnect present")
         assertTrue(docStart.contains("dns-prefetch"), "macOS dns-prefetch present")
         assertTrue(docStart.contains("__cinejoyEnsureWatchPreconnects"), "macOS deferred watch preconnect present")

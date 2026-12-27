@@ -30,6 +30,7 @@ class StartupAndBackTest {
             assertFalse(script.lineSequence().any { it.startsWith(" ") || it.startsWith("//") })
         }
         assertTrue(SpatialNavigationEngine.buildCoreScript(token).length < 100_000)
+        assertTrue(SpatialNavigationEngine.buildCoreScript(token).contains("Installed app version. \u00a9 2026 CineJoy, GPL v3."))
         val platformBudget = if (PlatformWebEngine.IS_TV_ENGINE) 108_000 else 21_000
         assertTrue(PlatformWebEngine.buildScript(token).length < platformBudget)
     }

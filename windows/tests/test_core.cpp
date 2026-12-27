@@ -337,6 +337,7 @@ int main() {
     }
 
     std::wstring scriptView = cinejoy::scripts::buildDocumentStartScript();
+    expect(scriptView.find(L"Installed app version. \x00A9 2026 CineJoy, GPL v3.") != std::wstring::npos, "settings show the copyright line");
     expect(scriptView.find(L"(function()") != std::wstring::npos, "script IIFE start present");
     expect(scriptView.find(L"})();") != std::wstring::npos, "script IIFE end present");
     expect(scriptView.find(L"XMLHttpRequest") != std::wstring::npos, "XHR media retry wrapper present");

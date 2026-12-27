@@ -283,6 +283,7 @@ enum IOSTestRunner {
         assertTrue(!CineJoyWebScripts.documentStartSource.contains("\n    "), "iOS document-start script is compacted")
         let iosDocStart = CineJoyWebScripts.documentStartSource
         let iosDocEnd = CineJoyWebScripts.documentEndSource
+        assertTrue(iosDocEnd.contains("Installed app version. \u{00A9} 2026 CineJoy, GPL v3."), "iOS settings show the copyright line")
         assertTrue(iosDocStart.contains("https://subs2.wing.st"), "iOS subs2 preconnect present")
         assertTrue(iosDocStart.contains("dns-prefetch"), "iOS dns-prefetch present")
         assertTrue(iosDocStart.contains("__cinejoyEnsureWatchPreconnects"), "iOS deferred watch preconnect present")
