@@ -1316,6 +1316,9 @@ object PlatformWebEngine {
             " transform: none !important;" +
             " z-index: 9999 !important;" +
             " }" +
+            "html[data-flat-ui] .bg-white.text-black[class*=\"backdrop-blur\"] {" +
+            " background-color: rgb(255, 255, 255) !important;" +
+            " }" +
             "[role=\"button\"]." + HELD_CLASS + "." + FOCUS_CLASS + " {" +
             " background-color: rgb(149, 255, 80) !important;" +
             " color: rgb(5, 5, 5) !important;" +
@@ -2401,12 +2404,34 @@ object PlatformWebEngine {
         return Math.abs(cand.cy - curr.cy) <= Math.max(curr.height, cand.height) * 0.65;
     }
 
+    function cardAround(el) {
+        var card = el.parentElement && el.parentElement.closest("a[href]");
+        return card && findEntryForElement(card) ? card : null;
+    }
+
+    function isInsideOtherCard(cand, curr) {
+        var card = cardAround(cand.el);
+        return !!card && (card === curr.el || !card.contains(curr.el));
+    }
+
+    function stepInsideCard(curr, direction) {
+        if (direction === "down") {
+            return cardAround(curr.el);
+        }
+        for (var i = 0; i < state.spatialMap.length; i++) {
+            if (cardAround(state.spatialMap[i].el) === curr.el) {
+                return state.spatialMap[i].el;
+            }
+        }
+        return null;
+    }
+
     function pickBestHorizontalCandidate(curr, direction, allowCrossRow) {
         var best = null;
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
             var cand = state.spatialMap[i];
-            if (cand.el === curr.el) {
+            if (cand.el === curr.el || isInsideOtherCard(cand, curr)) {
                 continue;
             }
             var primary = direction === "right" ? (cand.cx - curr.cx) : (curr.cx - cand.cx);
@@ -2473,7 +2498,7 @@ object PlatformWebEngine {
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
             var cand = state.spatialMap[i];
-            if (cand.el === curr.el) {
+            if (cand.el === curr.el || isInsideOtherCard(cand, curr)) {
                 continue;
             }
             var inHdr = isInHeaderBar(cand.el);
@@ -2674,6 +2699,12 @@ object PlatformWebEngine {
 
         var curr = measureCurr(state.currentElement);
 
+        var insideCard = direction === "up" || direction === "down" ? stepInsideCard(curr, direction) : null;
+        if (insideCard) {
+            applyFocus(insideCard, activeOverlayNow);
+            return;
+        }
+
         if (direction === "left" || direction === "right") {
             var candHoriz = pickBestHorizontalCandidate(curr, direction, false);
             if (candHoriz) {
@@ -2693,7 +2724,7 @@ object PlatformWebEngine {
                     var bestInCarouselScore = 1e12;
                     for (var hi = 0; hi < state.spatialMap.length; hi++) {
                         var item = state.spatialMap[hi];
-                        if (item.el === curr.el || !scroller.contains(item.el)) {
+                        if (item.el === curr.el || !scroller.contains(item.el) || isInsideOtherCard(item, curr)) {
                             continue;
                         }
                         var hp = direction === "right" ? (item.cx - curr.cx) : (curr.cx - item.cx);
