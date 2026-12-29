@@ -23,7 +23,7 @@ const key = async (k, ms) => { adb("shell", "input", "keyevent", "KEYCODE_" + k)
 let LAST = "";
 const phone = {
   youtube: async () => {
-    const t = await on(S); await btn(t, "Season 1 Recap"); await wait(7000); screen("yt_recap"); const L = `JSON.stringify([].filter.call(document.querySelectorAll("a[target=_blank]"),function(a){return /YouTube/.test(a.innerText)&&!a.getAttribute("aria-haspopup")}).map(function(a){return a.innerText.trim()+" "+a.href}))`; say("links", await t.js(L));
+    const t = await on(S); for (let i = 0; i < 12 && (await t.js("!!document.querySelector('a.recap-card')")) !== true; i++) { await t.js("window.scrollBy(0,500)"); await wait(1500); } say("card", await t.js("(function(){var c=document.querySelector('a.recap-card');return c?c.innerText.slice(0,60):'none'})()")); await btn(t, "Season 1 Recap"); await wait(7000); screen("yt_recap"); const L = `JSON.stringify([].filter.call(document.querySelectorAll("a[target=_blank]"),function(a){return /YouTube/.test(a.innerText)&&!a.getAttribute("aria-haspopup")}).map(function(a){return a.innerText.trim()+" "+a.href}))`; say("links", await t.js(L));
     await btn(t, "YouTube"); await wait(4000); say("after YouTube ->", top(), notes(), front()); screen("yt_after"); await key("BACK", 2500); say("Back ->", top(), front(), await t.js("location.pathname")); errors("youtube");
   },
   look: async () => {

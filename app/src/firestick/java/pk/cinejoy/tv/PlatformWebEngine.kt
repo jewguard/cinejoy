@@ -713,6 +713,10 @@ object PlatformWebEngine {
             state.endCtaRevealed = null;
             return false;
         }
+        cta.setAttribute("data-cj-end-cta", "1");
+        if (state.currentElement === cta) {
+            cta.classList.add(FOCUS_CLASS);
+        }
         if (state.endCtaRevealed === cta && !state.hudHidden) {
             return true;
         }
@@ -1359,6 +1363,10 @@ object PlatformWebEngine {
             " opacity: 0 !important;" +
             " visibility: hidden !important;" +
             " pointer-events: none !important;" +
+            " }" +
+            "html." + WATCH_CLASS + " [data-cj-end-cta=\"1\"] {" +
+            " opacity: 1 !important;" +
+            " pointer-events: auto !important;" +
             " }" +
             "html." + WATCH_CLASS + "." + HUD_HIDDEN_CLASS + " ." + FOCUS_CLASS + " {" +
             " outline: none !important;" +
