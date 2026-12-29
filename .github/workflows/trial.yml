@@ -1,0 +1,41 @@
+name: Trial
+
+on:
+  push:
+    branches:
+      - trial/bug-check
+    paths:
+      - .github/trial/jobs.json
+      - .github/workflows/trial.yml
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.read.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: read
+        run: echo "jobs=$(jq -c . .github/trial/jobs.json)" >> "$GITHUB_OUTPUT"
+
+  web:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJson(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: npm install --no-save --no-package-lock playwright-core@1.66.1
+      - env:
+          RUN: ${{ matrix.run }}
+        run: eval "timeout 1300 node .github/trial/$RUN"

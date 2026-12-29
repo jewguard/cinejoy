@@ -1,0 +1,38 @@
+name: Trial Windows
+
+on:
+  push:
+    branches:
+      - trial/bug-check
+    paths:
+      - .github/trial/win/**
+      - .github/workflows/trial-win.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          sed -i 's/--autoplay-policy=no-user-gesture-required /&--remote-debugging-port=9222 --remote-allow-origins=* /' windows/src/main.cpp
+          grep -q remote-debugging-port windows/src/main.cpp
+      - shell: pwsh
+        run: |
+          $pkgDir = Join-Path $env:RUNNER_TEMP "packages"
+          $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
+          $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
+          nuget install Microsoft.Web.WebView2 -Version 1.0.4370.26 -OutputDirectory $pkgDir -NonInteractive
+          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=1.0.139" "-DWEBVIEW2_DIR=$wv2"
+          cmake --build $buildDir --config Release --parallel --target cinejoy-windows
+          Copy-Item (Join-Path $buildDir "Release\cinejoy-windows.exe") .github\trial\win\cinejoy-windows.exe
+      - run: npm install --no-save --no-package-lock playwright-core@1.66.1
+      - shell: pwsh
+        run: |
+          node .github\trial\win\win.js

@@ -1,0 +1,37 @@
+name: Trial Apple
+
+on:
+  push:
+    branches:
+      - trial/bug-check
+    paths:
+      - .github/trial/apple/**
+      - .github/workflows/trial-apple.yml
+
+permissions:
+  contents: read
+
+jobs:
+  desk:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [typing]
+    env:
+      ONLY: "-only-testing:CineJoyUITests/Desk/${{ matrix.code == 'typing' && 'testTyping' || 'testAuto' }}"
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p /tmp/cjshots && chmod 777 /tmp/cjshots
+          command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          mkdir -p macos/UITests && cp .github/trial/apple/Desk.swift macos/UITests/
+          python3 .github/trial/apple/target.py macos/project.yml macOS pk.cinejoy.macos
+          python3 .github/trial/apple/probe.py macos/CineJoy/MainWindowController.swift ${{ matrix.code }}
+          xcodegen generate --spec macos/project.yml --project macos
+          xcodebuild build-for-testing -project macos/CineJoy.xcodeproj -scheme CineJoy -configuration Debug -destination "platform=macOS,arch=arm64" -derivedDataPath /tmp/dd > build.log 2>&1 || { grep -E "error|failed" build.log | head -30; exit 1; }
+          xcodebuild test-without-building -project macos/CineJoy.xcodeproj -scheme CineJoy -configuration Debug -destination "platform=macOS,arch=arm64" -derivedDataPath /tmp/dd $ONLY 2>&1 | grep -E "RESULT|Test Case|error|crash" | head -200 || true
+          find /tmp/cjshots ~/Library/Containers /var/folders -name "mac_*.jpg" 2>/dev/null | sort -u | while read -r f; do echo "PIC $(basename "$f" .jpg) $(base64 < "$f" | tr -d '\n')"; done
