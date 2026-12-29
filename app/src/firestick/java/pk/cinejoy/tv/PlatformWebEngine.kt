@@ -2405,25 +2405,26 @@ object PlatformWebEngine {
     }
 
     function cardAround(el) {
-        var card = el.parentElement && el.parentElement.closest("a[href]");
-        return card && findEntryForElement(card) ? card : null;
+        var card = el.parentElement && el.parentElement.closest('a[href], [role="button"]');
+        return card ? findEntryForElement(card) : null;
     }
 
     function isInsideOtherCard(cand, curr) {
         var card = cardAround(cand.el);
-        return !!card && (card === curr.el || !card.contains(curr.el));
+        return !!card && (card.el === curr.el || !card.el.contains(curr.el));
     }
 
     function stepInsideCard(curr, direction) {
-        if (direction === "down") {
-            return cardAround(curr.el);
+        var isAhead = function(from, to) { return direction === "down" ? to.cy > from.cy : to.cy < from.cy; };
+        var card = cardAround(curr.el);
+        if (card) {
+            return isAhead(curr, card) ? card.el : null;
         }
-        for (var i = 0; i < state.spatialMap.length; i++) {
-            if (cardAround(state.spatialMap[i].el) === curr.el) {
-                return state.spatialMap[i].el;
-            }
-        }
-        return null;
+        var inside = state.spatialMap.filter(function(item) {
+            var around = isAhead(curr, item) ? cardAround(item.el) : null;
+            return !!around && around.el === curr.el;
+        })[0];
+        return inside ? inside.el : null;
     }
 
     function pickBestHorizontalCandidate(curr, direction, allowCrossRow) {

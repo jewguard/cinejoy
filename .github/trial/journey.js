@@ -13,11 +13,11 @@ const kindOf = process.argv[2], parts = {
     if (kindOf === "tv") { const t0 = await a.js(V); say("at", await a.at()); say("OK", await a.ok()); await wait(1200); say(t0, "->", await a.js(V), "at", await a.at(), await a.js(SKIP)); await a.shot("jr_skip3"); }
   },
   end: async (a) => {
-    await play(a); await a.js(`(function(){var v=document.querySelector("video");v.currentTime=v.duration-60})()`); for (let i = 0; i < 9; i++) { await wait(3500); say("end", i, await a.js(V), await a.js(SKIP), await a.js("document.documentElement.className.match(/cinejoy-hud-hidden/)?'hud hidden':'hud shown'"), kindOf === "tv" ? await a.at() : ""); if (i === 3) await a.shot("jr_end_" + kindOf); }
-    await a.shot("jr_end2_" + kindOf); await a.js(`(function(){var v=document.querySelector("video");v.currentTime=v.duration-6})()`); for (let i = 0; i < 6; i++) { await wait(3000); say("last", i, await a.path(), await a.js(V), await a.js(SKIP), kindOf === "tv" ? await a.at() : ""); } await a.shot("jr_end3_" + kindOf);
+    await play(a); await a.js(`(function(){var v=document.querySelector("video");v.currentTime=v.duration-60})()`); for (let i = 0; i < 12; i++) { await wait(3500); say("end", i, await a.path(), await a.js(V), await a.js(SKIP), await a.js("document.documentElement.className.match(/cinejoy-hud-hidden/)?'hud hidden':'hud shown'"), kindOf === "tv" && process.argv[5] !== "plain" ? await a.at() : ""); if (i === 0 || i === 2) await a.shot("jr_e" + i + kindOf); if (i === 3) await a.shot("jr_end_" + kindOf); }
+    await a.shot("jr_end2_" + kindOf); await a.js(`(function(){var v=document.querySelector("video");v.currentTime=v.duration-6})()`); for (let i = 0; i < 6; i++) { await wait(3000); say("last", i, await a.path(), await a.js(V), await a.js(SKIP), kindOf === "tv" && process.argv[5] !== "plain" ? await a.at() : ""); } await a.shot("jr_end3_" + kindOf);
   },
   episodes: async (a) => {
     await play(a); if (kindOf !== "tv") return; await a.move("down"); await wait(400); await press(a, "button::Episodes", 0, "episodes"); await a.move("down"); await wait(400); say("at", await a.at()); await a.move("right"); await wait(400); say("at", await a.at()); say("OK", await a.ok()); await wait(9000); say("now", await a.path(), await a.js(V), "at", await a.at()); await state(a, "after"); await a.shot("jr_ep"); await wait(5000); say("later", await a.js(V), await a.js("document.documentElement.className")); await back(a, "back"); say(await a.path());
   },
 };
-(async () => { const p = process.argv[3]; await run(kindOf, process.argv[4] || "/watch/tv/1396/1/2", { name: kindOf + p, settle: 12000 }, parts[p]); process.exit(0); })();
+(async () => { const p = process.argv[3]; await run(kindOf, process.argv[4] || "/watch/tv/1396/1/2", { name: kindOf + p, settle: 12000, plain: process.argv[5] === "plain" }, parts[p]); process.exit(0); })();
