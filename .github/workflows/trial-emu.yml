@@ -48,9 +48,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: ["phone youtube", "tv episode,youtube"]
+        run: ["phone youtube", "tv episode", "tv youtube"]
         code: [old, new]
-        gpu: [swangle_indirect]
+        gpu: [swiftshader_indirect]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
