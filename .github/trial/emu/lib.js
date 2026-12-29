@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 fs.mkdirSync("pictures", { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const adb = (...a) => { try { return execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return String(e.stdout || "") + String(e.stderr || ""); } };
+const adb = (...a) => { try { return execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 << 26, timeout: 25000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { return String(e.stdout || "") + String(e.stderr || ""); } };
 const say = (...a) => console.log("RESULT", ...a);
 const NO_SOURCE_PAGE = "https://cinejoy.pk/movie/1828066-roundhay-garden-scene-the-remake-2026";
 const NO_SOURCE_WATCH = "https://cinejoy.pk/watch/movie/1828066";

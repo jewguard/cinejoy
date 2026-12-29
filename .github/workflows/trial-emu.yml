@@ -48,8 +48,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: ["phone youtube", "tv episode", "tv youtube"]
-        code: [old, new]
+        run: ["tv episode", "tv youtube"]
+        code: [new]
+        copy: [1, 2, 3]
         gpu: [swiftshader_indirect]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -83,4 +84,4 @@ jobs:
           for turn in $(seq 1 80); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 3; done
           python3 -m pip install -q --break-system-packages pillow
           case "$RUN" in *look) gh release download --repo "$GITHUB_REPOSITORY" -p '*.apk' -D released; ls released ;; esac
-          timeout 1000 node .github/trial/emu/emu.js $RUN
+          timeout 420 node .github/trial/emu/emu.js $RUN
