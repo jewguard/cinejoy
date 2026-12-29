@@ -98,6 +98,26 @@ final class Phone: XCTestCase {
         if press("Trailer") { pause(10); shot("trailer"); say("trailer: " + labels(app.webViews.staticTexts, 10) + " buttons " + labels(app.webViews.buttons, 10)) }
     }
 
+    func testYouTube() {
+        open("/series/259909-dexter-resurrection-2025")
+        if app.webViews.buttons["Later"].exists { app.webViews.buttons["Later"].firstMatch.tap(); pause(1) }
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        guard press("Season 1 Recap") else { shot("yt_none"); return }
+        pause(8)
+        shot("yt_recap")
+        say("recap buttons: " + labels(app.webViews.links, 30).suffix(300))
+        let link = app.webViews.links.matching(NSPredicate(format: "label ==[c] 'YouTube' OR label ==[c] 'Watch on YouTube'")).allElementsBoundByIndex.first { $0.isHittable }
+        say("youtube link " + (link == nil ? "missing" : "there"))
+        link?.tap()
+        pause(6)
+        shot("yt_after")
+        say("after YouTube: " + front() + ", Safari in front: \(safari.state == .runningForeground)")
+        app.activate()
+        pause(3)
+        shot("yt_back")
+        say("back: " + front() + " " + labels(app.webViews.links, 4))
+    }
+
     func testRecap() {
         open("/series/259909-dexter-resurrection-2025")
         if press("Recap") { pause(10); shot("recap"); say("recap: " + front() + " " + labels(app.webViews.buttons, 10)) }

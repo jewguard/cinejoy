@@ -135,6 +135,20 @@ enum AdBlockerRules {
         return url?.absoluteString.lowercased() == "mailto:contact@cinejoy.pk"
     }
 
+    private static let youTubePageHosts: Set<String> = ["youtube.com", "www.youtube.com", "m.youtube.com"]
+
+    static func youTubeVideoPage(_ url: URL?) -> URL? {
+        guard let url = url,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.user == nil, parts.password == nil, parts.port == nil,
+              let host = parts.host, youTubePageHosts.contains(host), parts.percentEncodedPath == "/watch",
+              let id = parts.percentEncodedQuery?.split(separator: "&").first(where: { $0.hasPrefix("v=") })?.dropFirst(2),
+              id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else {
+            return nil
+        }
+        return URL(string: "https://www.youtube.com/watch?v=\(id)")
+    }
+
     private static let allowedServiceExactHostSet: Set<String> = Set(allowedServiceExactHosts)
 
     private static let allowedMediaHeaderKeys: [String: String] = [

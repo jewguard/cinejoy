@@ -3195,6 +3195,10 @@ object PlatformWebEngine {
             return "clicked";
         }
 
+        if (el.tagName === "A" && el.target === "_blank" && !el.getAttribute("aria-haspopup")) {
+            return "tap:" + prepareTapCoords(el, false);
+        }
+
         var hasParentButton = !!(el.parentElement && el.parentElement.closest && el.parentElement.closest("button"));
         if (typeof el.click === "function") {
             if (hasParentButton) {

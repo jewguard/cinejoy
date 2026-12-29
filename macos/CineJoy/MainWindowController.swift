@@ -1159,6 +1159,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             NSWorkspace.shared.open(link)
             return
         }
+        if navigationAction.navigationType == .linkActivated,
+           navigationAction.targetFrame == nil,
+           let page = AdBlockerRules.youTubeVideoPage(navigationAction.request.url) {
+            decisionHandler(.cancel)
+            NSWorkspace.shared.open(page)
+            return
+        }
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)

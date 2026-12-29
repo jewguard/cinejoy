@@ -1957,6 +1957,12 @@ void createScopedPopupWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
     if (SUCCEEDED(args->get_Uri(&rawUri)) && rawUri != nullptr) {
         std::string uriUtf8 = cinejoy::win_updater::wideToUtf8(rawUri);
         CoTaskMemFree(rawUri);
+        std::string videoPage = cinejoy::adblock::youTubeVideoPage(uriUtf8);
+        if (!videoPage.empty()) {
+            args->put_Handled(TRUE);
+            ShellExecuteW(gState->hwnd, L"open", cinejoy::win_updater::utf8ToWide(videoPage).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return;
+        }
         if (uriUtf8.empty() || !cinejoy::adblock::isAllowedNavigationUrl(uriUtf8, true)) {
             args->put_Handled(TRUE);
             return;

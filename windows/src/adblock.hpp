@@ -576,6 +576,31 @@ inline bool isContactMail(std::string_view rawUrl) {
     return toLowerAscii(rawUrl) == "mailto:contact@cinejoy.pk";
 }
 
+inline std::string youTubeVideoPage(std::string_view rawUrl) {
+    ParsedUrlParts parts;
+    if (!parseUrlParts(rawUrl, parts) || parts.hasUserInfo || parts.port != -1 || parts.scheme != "https" || parts.path != "/watch" ||
+        (parts.host != "youtube.com" && parts.host != "www.youtube.com" && parts.host != "m.youtube.com")) {
+        return {};
+    }
+    std::string_view query = rawUrl.substr(0, rawUrl.find('#'));
+    auto at = query.find('?');
+    while (at != std::string_view::npos) {
+        query.remove_prefix(at + 1);
+        at = query.find('&');
+        std::string_view item = query.substr(0, at);
+        if (item.substr(0, 2) != "v=") {
+            continue;
+        }
+        std::string id(item.substr(2));
+        bool isId = id.size() == 11;
+        for (unsigned char ch : id) {
+            isId = isId && (std::isalnum(ch) || ch == '-' || ch == '_');
+        }
+        return isId ? "https://www.youtube.com/watch?v=" + id : std::string();
+    }
+    return {};
+}
+
 inline bool isCineJoyHttpsUrl(std::string_view rawUrl) {
     ParsedUrlParts parts;
     if (!parseUrlParts(rawUrl, parts) || parts.hasUserInfo) {

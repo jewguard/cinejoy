@@ -59,6 +59,21 @@ final class Desk: XCTestCase {
 
     func debug() -> String { return app.webViews.staticTexts.allElementsBoundByIndex.map { ($0.value as? String) ?? $0.label }.first { $0.contains("CJDBG") } ?? "nothing" }
 
+    func testYouTube() {
+        open("/series/259909-dexter-resurrection-2025")
+        if app.webViews.buttons["Later"].exists { app.webViews.buttons["Later"].firstMatch.click(); pause(1) }
+        say("Safari before: " + running("com.apple.Safari"))
+        guard press("Season 1 Recap") else { shot("yt_none"); return }
+        pause(8)
+        shot("yt_recap")
+        let link = app.webViews.links.matching(NSPredicate(format: "label ==[c] 'YouTube' OR title ==[c] 'YouTube' OR label ==[c] 'Watch on YouTube' OR title ==[c] 'Watch on YouTube'")).allElementsBoundByIndex.first { $0.isHittable }
+        say("youtube link " + (link == nil ? "missing " + String(labels(app.webViews.links, 60).suffix(300)) : "there"))
+        link?.click()
+        pause(6)
+        shot("yt_after")
+        say("Safari after: " + running("com.apple.Safari") + " front \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none")")
+    }
+
     func testTyping() {
         open("/movies")
         app.typeKey("f", modifierFlags: .command)

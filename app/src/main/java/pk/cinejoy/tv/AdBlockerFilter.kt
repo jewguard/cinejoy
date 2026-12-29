@@ -193,6 +193,20 @@ object AdBlockerFilter {
         return rawUrl.equals("mailto:contact@cinejoy.pk", ignoreCase = true)
     }
 
+    private val YOUTUBE_PAGE_HOSTS = setOf("youtube.com", "www.youtube.com", "m.youtube.com")
+    private val YOUTUBE_VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+
+    fun youTubeVideoPage(rawUrl: String?): String? {
+        val parsed = parseJavaUri(rawUrl) ?: return null
+        if (hasRawUserInfo(parsed) || parsed.port != -1 || parsed.scheme != "https" ||
+            parsed.host !in YOUTUBE_PAGE_HOSTS || parsed.rawPath != "/watch"
+        ) {
+            return null
+        }
+        val id = parsed.rawQuery.orEmpty().split('&').firstOrNull { it.startsWith("v=") }?.substring(2)
+        return if (id != null && YOUTUBE_VIDEO_ID.matches(id)) "https://www.youtube.com/watch?v=$id" else null
+    }
+
     private fun hasRawUserInfo(parsed: URI): Boolean {
         if (!parsed.rawUserInfo.isNullOrEmpty()) {
             return true

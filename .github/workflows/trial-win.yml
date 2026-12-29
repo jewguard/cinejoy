@@ -15,10 +15,17 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [old, new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - if: matrix.code == 'old'
+        shell: bash
+        run: git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD -- windows
       - shell: bash
         run: |
           sed -i 's/--autoplay-policy=no-user-gesture-required /&--remote-debugging-port=9222 --remote-allow-origins=* /' windows/src/main.cpp
@@ -29,7 +36,7 @@ jobs:
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
           $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
           nuget install Microsoft.Web.WebView2 -Version 1.0.4370.26 -OutputDirectory $pkgDir -NonInteractive
-          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=1.0.139" "-DWEBVIEW2_DIR=$wv2"
+          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=1.0.145" "-DWEBVIEW2_DIR=$wv2"
           cmake --build $buildDir --config Release --parallel --target cinejoy-windows
           Copy-Item (Join-Path $buildDir "Release\cinejoy-windows.exe") .github\trial\win\cinejoy-windows.exe
       - run: npm install --no-save --no-package-lock playwright-core@1.66.1
