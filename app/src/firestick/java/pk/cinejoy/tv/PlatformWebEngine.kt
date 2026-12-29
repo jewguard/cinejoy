@@ -1320,7 +1320,7 @@ object PlatformWebEngine {
             " transform: none !important;" +
             " z-index: 9999 !important;" +
             " }" +
-            "html[data-flat-ui] .bg-white.text-black[class*=\"backdrop-blur\"] {" +
+            "html[data-flat-ui] .bg-white.text-black[class*=\"backdrop-blur\"], .player-root .bg-white.text-black." + FOCUS_CLASS + " {" +
             " background-color: rgb(255, 255, 255) !important;" +
             " }" +
             "[role=\"button\"]." + HELD_CLASS + "." + FOCUS_CLASS + " {" +
