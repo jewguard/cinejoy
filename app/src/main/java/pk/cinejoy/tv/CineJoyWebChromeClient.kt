@@ -45,7 +45,8 @@ class CineJoyWebChromeClient(
     private val fullscreenContainer: ViewGroup? = null,
     private val onFullscreenChanged: (Boolean) -> Unit = {},
     private val onFlushCookies: () -> Unit = {},
-    private val onChooseFile: (ValueCallback<Array<Uri>>, Boolean) -> Boolean = { _, _ -> false }
+    private val onChooseFile: (ValueCallback<Array<Uri>>, Boolean) -> Boolean = { _, _ -> false },
+    private val onVideoPage: (String) -> Unit = {}
 ) : WebChromeClient() {
 
     companion object {
@@ -298,6 +299,12 @@ class CineJoyWebChromeClient(
         }
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         val hitUrl = view?.hitTestResult?.extra
+        val videoPage = AdBlockerFilter.youTubeVideoPage(hitUrl)
+        if (videoPage != null) {
+            lastPopupCreatedAtMs = nowElapsed
+            onVideoPage(videoPage)
+            return false
+        }
         if (!hitUrl.isNullOrBlank() && hitUrl != "about:blank") {
             if (!AdBlockerFilter.isAllowedNavigationUrl(hitUrl, isMainFrame = true)) {
                 return false

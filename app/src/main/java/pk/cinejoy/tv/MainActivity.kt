@@ -1012,7 +1012,8 @@ class MainActivity : AppCompatActivity() {
             onFlushCookies = {
                 flushCookiesAsync()
             },
-            onChooseFile = { callback, multiple -> chooseFile(callback, multiple) }
+            onChooseFile = { callback, multiple -> chooseFile(callback, multiple) },
+            onVideoPage = { page -> openVideoPage(page) }
         )
 
         targetWebView.webViewClient = CineJoyWebViewClient(
@@ -1376,6 +1377,14 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:contact@cinejoy.pk")))
         } catch (_: Throwable) {
             showNotice("This device has no mail app. You can write to contact@cinejoy.pk.")
+        }
+    }
+
+    private fun openVideoPage(page: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)))
+        } catch (_: Throwable) {
+            showNotice("This device has no app that opens YouTube.")
         }
     }
 

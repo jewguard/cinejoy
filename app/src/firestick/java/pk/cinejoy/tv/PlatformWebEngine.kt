@@ -1316,6 +1316,9 @@ object PlatformWebEngine {
             " transform: none !important;" +
             " z-index: 9999 !important;" +
             " }" +
+            "html[data-flat-ui] .bg-white.text-black[class*=\"backdrop-blur\"] {" +
+            " background-color: rgb(255, 255, 255) !important;" +
+            " }" +
             "[role=\"button\"]." + HELD_CLASS + "." + FOCUS_CLASS + " {" +
             " background-color: rgb(149, 255, 80) !important;" +
             " color: rgb(5, 5, 5) !important;" +
@@ -2401,12 +2404,35 @@ object PlatformWebEngine {
         return Math.abs(cand.cy - curr.cy) <= Math.max(curr.height, cand.height) * 0.65;
     }
 
+    function cardAround(el) {
+        var card = el.parentElement && el.parentElement.closest('a[href], [role="button"]');
+        return card ? findEntryForElement(card) : null;
+    }
+
+    function isInsideOtherCard(cand, curr) {
+        var card = cardAround(cand.el);
+        return !!card && (card.el === curr.el || !card.el.contains(curr.el));
+    }
+
+    function stepInsideCard(curr, direction) {
+        var isAhead = function(from, to) { return direction === "down" ? to.cy > from.cy : to.cy < from.cy; };
+        var card = cardAround(curr.el);
+        if (card) {
+            return isAhead(curr, card) ? card.el : null;
+        }
+        var inside = state.spatialMap.filter(function(item) {
+            var around = isAhead(curr, item) ? cardAround(item.el) : null;
+            return !!around && around.el === curr.el;
+        })[0];
+        return inside ? inside.el : null;
+    }
+
     function pickBestHorizontalCandidate(curr, direction, allowCrossRow) {
         var best = null;
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
             var cand = state.spatialMap[i];
-            if (cand.el === curr.el) {
+            if (cand.el === curr.el || isInsideOtherCard(cand, curr)) {
                 continue;
             }
             var primary = direction === "right" ? (cand.cx - curr.cx) : (curr.cx - cand.cx);
@@ -2473,7 +2499,7 @@ object PlatformWebEngine {
         var bestScore = 1e12;
         for (var i = 0; i < state.spatialMap.length; i++) {
             var cand = state.spatialMap[i];
-            if (cand.el === curr.el) {
+            if (cand.el === curr.el || isInsideOtherCard(cand, curr)) {
                 continue;
             }
             var inHdr = isInHeaderBar(cand.el);
@@ -2674,6 +2700,12 @@ object PlatformWebEngine {
 
         var curr = measureCurr(state.currentElement);
 
+        var insideCard = direction === "up" || direction === "down" ? stepInsideCard(curr, direction) : null;
+        if (insideCard) {
+            applyFocus(insideCard, activeOverlayNow);
+            return;
+        }
+
         if (direction === "left" || direction === "right") {
             var candHoriz = pickBestHorizontalCandidate(curr, direction, false);
             if (candHoriz) {
@@ -2693,7 +2725,7 @@ object PlatformWebEngine {
                     var bestInCarouselScore = 1e12;
                     for (var hi = 0; hi < state.spatialMap.length; hi++) {
                         var item = state.spatialMap[hi];
-                        if (item.el === curr.el || !scroller.contains(item.el)) {
+                        if (item.el === curr.el || !scroller.contains(item.el) || isInsideOtherCard(item, curr)) {
                             continue;
                         }
                         var hp = direction === "right" ? (item.cx - curr.cx) : (curr.cx - item.cx);
@@ -3161,6 +3193,10 @@ object PlatformWebEngine {
         if (isOrderGrip(el)) {
             holdGrip(state.heldGrip === el ? null : el);
             return "clicked";
+        }
+
+        if (el.tagName === "A" && el.target === "_blank" && !el.getAttribute("aria-haspopup")) {
+            return "tap:" + prepareTapCoords(el, false);
         }
 
         var hasParentButton = !!(el.parentElement && el.parentElement.closest && el.parentElement.closest("button"));

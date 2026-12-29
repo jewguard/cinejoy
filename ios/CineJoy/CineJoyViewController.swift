@@ -912,6 +912,13 @@ final class CineJoyViewController: UIViewController, WKNavigationDelegate, WKUID
             openContactMail(link)
             return
         }
+        if navigationAction.navigationType == .linkActivated,
+           navigationAction.targetFrame == nil,
+           let page = AdBlockerRules.youTubeVideoPage(navigationAction.request.url) {
+            decisionHandler(.cancel)
+            UIApplication.shared.open(page)
+            return
+        }
         let isMain = navigationAction.targetFrame?.isMainFrame ?? true
         if AdBlockerRules.isAllowedNavigationURL(navigationAction.request.url, isMainFrame: isMain) {
             decisionHandler(.allow)
