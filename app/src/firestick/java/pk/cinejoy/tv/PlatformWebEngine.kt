@@ -713,6 +713,10 @@ object PlatformWebEngine {
             state.endCtaRevealed = null;
             return false;
         }
+        cta.setAttribute("data-cj-end-cta", "1");
+        if (state.currentElement === cta) {
+            cta.classList.add(FOCUS_CLASS);
+        }
         if (state.endCtaRevealed === cta && !state.hudHidden) {
             return true;
         }
@@ -1316,7 +1320,7 @@ object PlatformWebEngine {
             " transform: none !important;" +
             " z-index: 9999 !important;" +
             " }" +
-            "html[data-flat-ui] .bg-white.text-black[class*=\"backdrop-blur\"] {" +
+            "html[data-flat-ui] .bg-white.text-black[class*=\"backdrop-blur\"], .player-root .bg-white.text-black." + FOCUS_CLASS + " {" +
             " background-color: rgb(255, 255, 255) !important;" +
             " }" +
             "[role=\"button\"]." + HELD_CLASS + "." + FOCUS_CLASS + " {" +
@@ -1359,6 +1363,10 @@ object PlatformWebEngine {
             " opacity: 0 !important;" +
             " visibility: hidden !important;" +
             " pointer-events: none !important;" +
+            " }" +
+            "html." + WATCH_CLASS + " [data-cj-end-cta=\"1\"] {" +
+            " opacity: 1 !important;" +
+            " pointer-events: auto !important;" +
             " }" +
             "html." + WATCH_CLASS + "." + HUD_HIDDEN_CLASS + " ." + FOCUS_CLASS + " {" +
             " outline: none !important;" +

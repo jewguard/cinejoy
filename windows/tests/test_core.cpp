@@ -68,6 +68,12 @@ int main() {
     expect(!isAllowedNavigationUrl("mailto:contact@cinejoy.pk", true), "a mail link never replaces the page");
     expect(!isContactMail("mailto:contact@cinejoy.pk?bcc=a@example.com"), "mail link with extras rejected");
     expect(!isContactMail("mailto:a@example.com") && !isContactMail("file:///C:/Windows/System32/calc.exe") && !isContactMail(""), "anything else stays inside");
+    for (const char* link : {"https://www.youtube.com/watch?v=GQo3PsPyMSU", "https://youtube.com/watch?v=GQo3PsPyMSU", "https://m.youtube.com/watch?t=5&v=GQo3PsPyMSU&list=PL1#top"}) {
+        expect(youTubeVideoPage(link) == "https://www.youtube.com/watch?v=GQo3PsPyMSU", "a youtube video link opens in the browser");
+    }
+    for (const char* link : {"", "http://www.youtube.com/watch?v=GQo3PsPyMSU", "https://youtube.com.example.com/watch?v=GQo3PsPyMSU", "https://a@www.youtube.com/watch?v=GQo3PsPyMSU", "https://www.youtube.com:8443/watch?v=GQo3PsPyMSU", "https://www.youtube.com/redirect?v=GQo3PsPyMSU", "https://www.youtube.com/watch?v=short", "https://www.youtube.com/watch", "https://www.youtube.com/watch?v=GQo3PsPyMS%22", "file:///C:/Windows/System32/calc.exe"}) {
+        expect(youTubeVideoPage(link).empty(), "any other link stays closed");
+    }
     expect(isCineJoyHost("cinejoy.pk"), "cinejoy.pk strict host allowed");
     expect(isCineJoyHost("www.cinejoy.pk"), "www.cinejoy.pk strict host allowed");
     expect(!isCineJoyHost("sub.cinejoy.pk"), "sub.cinejoy.pk strict host rejected");

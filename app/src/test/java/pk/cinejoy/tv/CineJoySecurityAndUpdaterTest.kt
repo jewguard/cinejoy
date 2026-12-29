@@ -41,6 +41,23 @@ class CineJoySecurityAndUpdaterTest {
     }
 
     @Test
+    fun onlyYouTubeVideoLinksOpenOutsideTheApp() {
+        val video = "https://www.youtube.com/watch?v=GQo3PsPyMSU"
+        for (link in listOf(video, "https://youtube.com/watch?v=GQo3PsPyMSU", "https://m.youtube.com/watch?t=5&v=GQo3PsPyMSU&list=PL1#top")) {
+            assertEquals(link, video, AdBlockerFilter.youTubeVideoPage(link))
+            assertFalse(link, AdBlockerFilter.isAllowedNavigationUrl(link, isMainFrame = true))
+        }
+        for (link in listOf(
+            null, "", "http://www.youtube.com/watch?v=GQo3PsPyMSU", "https://youtube.com.example.com/watch?v=GQo3PsPyMSU",
+            "https://a@www.youtube.com/watch?v=GQo3PsPyMSU", "https://www.youtube.com:8443/watch?v=GQo3PsPyMSU",
+            "https://www.youtube.com/redirect?v=GQo3PsPyMSU", "https://www.youtube.com/watch?v=short", "https://www.youtube.com/watch",
+            "https://www.youtube.com/watch?v=GQo3PsPyMS%22", "intent://www.youtube.com/watch?v=GQo3PsPyMSU"
+        )) {
+            assertNull(link.toString(), AdBlockerFilter.youTubeVideoPage(link))
+        }
+    }
+
+    @Test
     fun onlyTheContactMailLinkOpensTheMailApp() {
         assertTrue(AdBlockerFilter.isContactMail("mailto:contact@cinejoy.pk"))
         assertTrue(AdBlockerFilter.isContactMail("MAILTO:contact@cinejoy.pk"))

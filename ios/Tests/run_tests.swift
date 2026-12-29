@@ -49,6 +49,12 @@ enum IOSTestRunner {
         assertTrue(!AdBlockerRules.isContactMail(URL(string: "mailto:contact@cinejoy.pk?bcc=a@example.com")), "mail link with extras rejected")
         assertTrue(!AdBlockerRules.isContactMail(URL(string: "mailto:a@example.com")), "another address rejected")
         assertTrue(!AdBlockerRules.isContactMail(nil), "no link rejected")
+        for link in ["https://www.youtube.com/watch?v=GQo3PsPyMSU", "https://youtube.com/watch?v=GQo3PsPyMSU", "https://m.youtube.com/watch?t=5&v=GQo3PsPyMSU&list=PL1#top"] {
+            assertTrue(AdBlockerRules.youTubeVideoPage(URL(string: link))?.absoluteString == "https://www.youtube.com/watch?v=GQo3PsPyMSU", "a YouTube video link opens outside the app")
+        }
+        for link in ["http://www.youtube.com/watch?v=GQo3PsPyMSU", "https://youtube.com.example.com/watch?v=GQo3PsPyMSU", "https://a@www.youtube.com/watch?v=GQo3PsPyMSU", "https://www.youtube.com:8443/watch?v=GQo3PsPyMSU", "https://www.youtube.com/redirect?v=GQo3PsPyMSU", "https://www.youtube.com/watch?v=short", "https://www.youtube.com/watch"] {
+            assertTrue(AdBlockerRules.youTubeVideoPage(URL(string: link)) == nil, "\(link) stays closed")
+        }
         let iosContentRules = AdBlockerRules.buildContentRuleListJSON() ?? ""
         let iosRuleObjects = (try? JSONSerialization.jsonObject(with: Data(iosContentRules.utf8))) as? [[String: Any]] ?? []
         let iosBlocksTracker = iosRuleObjects.contains { rule in

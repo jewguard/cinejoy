@@ -42,6 +42,9 @@ function makeElement(opts) {
         getAttribute(name) {
             return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
         },
+        setAttribute(name, value) {
+            attrs[name] = String(value);
+        },
         getBoundingClientRect() {
             return this.rect;
         }
