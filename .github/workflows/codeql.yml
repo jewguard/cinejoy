@@ -53,7 +53,7 @@ jobs:
               "actions": [r"^\.github/", r"^\.github/workflows/.*\.ya?ml$"],
               "java-kotlin": [r"\.(kt|kts|java|gradle)$", r"(^|/)gradle/", r"^app/", r"AndroidManifest\.xml$"],
               "c-cpp": [r"\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$", r"^windows/"],
-              "swift": [r"\.swift$", r"^ios/", r"^macos/", r"\.xcodeproj/", r"\.xcworkspace/"],
+              "swift": [r"\.swift$", r"^macos/"],
           }
           if os.environ.get("EVENT_NAME") != "pull_request":
               selected = entries
@@ -102,70 +102,28 @@ jobs:
           $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
           if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
           "WEBVIEW2_DIR=$wv2" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Install XcodeGen and generate Xcode projects
-        if: matrix.language == 'swift'
-        shell: bash
-        run: |
-          command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate --spec ios/project.yml --project ios
-          xcodegen generate --spec macos/project.yml --project macos
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-      - name: Build Android and Fire OS targets
+      - name: Build Android target
         if: matrix.language == 'java-kotlin'
         shell: bash
         env:
           GRADLE_OPTS: -Xmx3g -Dfile.encoding=UTF-8
-        run: sh ./gradlew --no-daemon --no-build-cache --max-workers=1 -Pkotlin.incremental=false -Pkotlin.compiler.execution.strategy=in-process assembleFirestickDebug assembleAndroidDebug
+        run: sh ./gradlew --no-daemon --no-build-cache --max-workers=1 -Pkotlin.incremental=false -Pkotlin.compiler.execution.strategy=in-process :app:assembleDebug
       - name: Build Windows C++ target
         if: matrix.language == 'c-cpp'
         shell: pwsh
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
-          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=1.0.0" "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
-          cmake --build $buildDir --config Release --target cinejoy-windows --parallel
-      - name: Build iOS and macOS Swift targets
+          cmake -S windows -B $buildDir -A x64 "-DGURUSTREAM_VERSION=1.0.0" "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
+          cmake --build $buildDir --config Release --target gurustreams-windows --parallel
+      - name: Build macOS Swift target
         if: matrix.language == 'swift'
         shell: bash
-        run: |
-          . .github/scripts/together.sh
-          ios() {
-            xcodebuild clean build \
-              -project ios/CineJoy.xcodeproj \
-              -scheme CineJoy \
-              -sdk iphoneos \
-              -configuration Release \
-              -destination "generic/platform=iOS" \
-              -derivedDataPath "${RUNNER_TEMP}/ios-derived-data" \
-              MARKETING_VERSION="1.0.0" \
-              CURRENT_PROJECT_VERSION="1" \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGNING_ALLOWED=NO \
-              ONLY_ACTIVE_ARCH=NO
-          }
-          mac() {
-            xcodebuild clean build \
-              -project macos/CineJoy.xcodeproj \
-              -scheme CineJoy \
-              -configuration Release \
-              -destination "generic/platform=macOS" \
-              -derivedDataPath "${RUNNER_TEMP}/macos-derived-data" \
-              ARCHS=arm64 \
-              EXCLUDED_ARCHS=x86_64 \
-              ONLY_ACTIVE_ARCH=NO \
-              MARKETING_VERSION="1.0.0" \
-              CURRENT_PROJECT_VERSION="1" \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGNING_ALLOWED=NO
-          }
-          start ios ios
-          start mac mac
-          finish
+        run: APP_VERSION=1.0.0 VERSION_NUM=10000 ./macos/build.sh "${RUNNER_TEMP}/macos-codeql"
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:

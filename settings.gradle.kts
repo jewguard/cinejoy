@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CineJoyTv"
+rootProject.name = "GuruStream"
 include(":app")

@@ -14,8 +14,7 @@ local.properties
 *.keystore
 *.pepk
 keystore-password.txt
-ANDROID_KEYSTORE_BASE64.txt
-cinejoy-signing/
+KEYSTORE_BASE64.txt
 .env
 .env.*
 *.env
@@ -36,11 +35,7 @@ Desktop.ini
 *.ap_
 *.dex
 output-metadata.json
-ios/CineJoy.xcodeproj/
-ios/DerivedData/
-ios/Payload/
-macos/CineJoy.xcodeproj/
-macos/DerivedData/
+macos/GuruStream.xcodeproj/
 windows/build/
 release-assets/
 release-notes.md
@@ -50,6 +45,7 @@ release-notes.md
 *.xcarchive
 xcuserdata/
 *.p12
+!signing/gurustream-fallback.p12
 *.pfx
 *.cer
 *.mobileprovision

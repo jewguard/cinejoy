@@ -7,7 +7,7 @@ Found a bug? Open an issue with your device, the app version, and what you did r
 How to contribute:
 
 1. Fork the repo and clone it.
-2. Build CineJoy. The steps are in Building from Source in the README.
+2. Build GuruStream. The steps are in Building from source in the README.
 3. Make your change. Small and focused is best.
 4. Build it again and test it. The CI workflow shows the test commands for each platform.
 5. Open a pull request. Say what you changed and what device you tested on.
@@ -16,14 +16,8 @@ Don't bump version numbers.
 
 ## Licensing your contribution
 
-Stable CineJoy releases are licensed under GPL v3. Beta builds may use other license terms that the owner chooses.
-
-A pull request is only merged when its description includes this line:
-
-> I agree that the CineJoy owner may use this contribution in GPL v3 stable releases and in beta builds under other license terms.
-
-Pull requests without that line will not be merged.
+GuruStream is licensed under GPL v3.
 
 Only send code you wrote yourself. Do not copy code from other projects or websites. Do not add a new library without saying which one and what license it uses.
 
-If CineJoy earns its place on your home screen, star the repo. It helps other people find the project.
+If GuruStream earns its place on your home screen, star the repo. It helps other people find the project.

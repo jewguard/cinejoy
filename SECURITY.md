@@ -2,12 +2,10 @@
 
 ## Supported Versions
 
-Security fixes are released for the latest release only. CineJoy checks
-GitHub Releases for updates automatically with fallback to the official
-`git.jewguard.dev` backup mirror (you can turn Auto Update on or off in
-Settings), so staying on the latest release is the safest option. Download
-CineJoy only from GitHub Releases or the official `git.jewguard.dev` backup
-mirror.
+Security fixes are released for the latest release only. GuruStream checks
+GitHub Releases for updates and asks before it opens a download, so staying on
+the latest release is the safest option. Download GuruStream only from the
+repository's GitHub Releases page.
 
 | Version       | Supported          |
 | ------------- | ------------------ |
@@ -28,7 +26,7 @@ details of the vulnerability.
 
 Preferred route: use the **Security** tab on this repository and choose
 **Report a vulnerability**, or go directly to
-<https://github.com/jewguard/cinejoy/security/advisories/new>.
+<https://github.com/Antisocialdude/GuruStreamm/security/advisories/new>.
 
 If that page is not available to you, open an issue titled
 **Security report** containing no vulnerability details. A maintainer

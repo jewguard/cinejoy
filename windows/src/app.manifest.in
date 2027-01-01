@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="@CINEJOY_VER_MAJOR@.@CINEJOY_VER_MINOR@.@CINEJOY_VER_PATCH@.0" processorArchitecture="*" name="pk.cinejoy.windows" type="win32"/>
-  <description>CineJoy</description>
+  <assemblyIdentity version="@GURUSTREAM_VER_MAJOR@.@GURUSTREAM_VER_MINOR@.@GURUSTREAM_VER_PATCH@.0" processorArchitecture="amd64" name="com.gurustream.windows" type="win32"/>
+  <description>GuruStream</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

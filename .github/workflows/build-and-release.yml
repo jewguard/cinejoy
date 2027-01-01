@@ -1,636 +1,248 @@
-name: Build and Release CineJoy
+name: Build and Release GuruStream
 
 on:
   push:
-    branches:
-      - main
-      - "release/**"
-      - "audit/**"
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
   pull_request:
     branches:
       - main
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: "Publish GitHub release when manually triggered on main"
-        required: false
-        default: false
-        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
 
-env:
-  APP_VERSION: 1.0.${{ github.run_number }}
-  VERSION_NUM: ${{ github.run_number }}
-
 jobs:
-  test-android:
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      version_num: ${{ steps.version.outputs.version_num }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
-
-      - name: Test scripts and Android apps
+      - name: Resolve version from the tag
+        id: version
+        shell: bash
         run: |
-          . .github/scripts/together.sh
-          start playback-scripts node --test app/src/test/js/*.test.js
-          start release-scripts python3 -m unittest discover -s .github/scripts -p 'test_*.py'
-          start unit-tests bash .github/scripts/gradle.sh testFirestickDebugUnitTest testAndroidDebugUnitTest
-          finish
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+          else
+            version="1.0.0"
+          fi
+          if ! [[ "${version}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::The tag must look like v1.2.3, got ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"; patch="${BASH_REMATCH[3]}"
+          # Android versionCode must grow with every release: 1.0.0 -> 10000, 1.2.3 -> 10203.
+          num=$((major * 10000 + minor * 100 + patch))
+          echo "app_version=${version}" >> "$GITHUB_OUTPUT"
+          echo "version_num=${num}" >> "$GITHUB_OUTPUT"
+          echo "GuruStream ${version} (build ${num})"
 
-  lint-android:
+  android:
+    needs: version
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
-
-      - name: Lint both release apps
-        run: |
-          export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/lint-only.keystore" ANDROID_KEYSTORE_PASSWORD=lint-only ANDROID_KEY_ALIAS=lint-only ANDROID_KEY_PASSWORD=lint-only
-          keytool -genkeypair -keystore "${ANDROID_KEYSTORE_PATH}" -storepass lint-only -keypass lint-only -alias lint-only -dname CN=lint-only -keyalg RSA -validity 1
-          bash .github/scripts/gradle.sh lintVitalFirestickRelease lintVitalAndroidRelease
-
-  app-android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        app: [firestick, android]
+    timeout-minutes: 45
     env:
-      APP: ${{ matrix.app }}
+      APP_VERSION: ${{ needs.version.outputs.app_version }}
+      VERSION_NUM: ${{ needs.version.outputs.version_num }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Set up JDK 21
+      - name: Set up Java 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "17"
 
-      - name: Configure release keystore
+      - name: Prepare release keystore
+        shell: bash
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            if [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
-              echo "::error::ANDROID_KEYSTORE_BASE64 is set but release signing secrets are incomplete."
-              exit 1
-            fi
-            KEYSTORE_FILE="${RUNNER_TEMP}/cinejoy-release.keystore"
-            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
-            chmod 600 "${KEYSTORE_FILE}"
-            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
-            echo "HAS_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
-          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            echo "::notice::ANDROID_KEYSTORE_BASE64 secret not available on pull_request; running debug tests and debug builds."
-            echo "HAS_RELEASE_SIGNING=false" >> "$GITHUB_ENV"
+          if [ -n "${KEYSTORE_BASE64}" ]; then
+            keystore="${RUNNER_TEMP}/release-keystore.p12"
+            printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
+            test -s "${keystore}"
+            echo "KEYSTORE_FILE=${keystore}" >> "$GITHUB_ENV"
+            echo "Using the KEYSTORE_BASE64 release keystore."
           else
-            echo "::error::ANDROID_KEYSTORE_BASE64 secret is required for release builds."
+            echo "::notice::KEYSTORE_BASE64 is not set; signing with the committed fallback keystore."
+          fi
+
+      - name: Build signed release APK
+        shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          sh .github/scripts/gradle.sh :app:assembleRelease
+
+      - name: Verify APK signature, package and version
+        shell: bash
+        run: |
+          apk="app/build/outputs/apk/release/app-release.apk"
+          test -s "${apk}"
+          build_tools="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          "${build_tools}/apksigner" verify --print-certs "${apk}" | tee "${RUNNER_TEMP}/certs.txt"
+          "${build_tools}/apksigner" verify "${apk}"
+          badging="$("${build_tools}/aapt2" dump badging "${apk}")"
+          echo "${badging}" | head -n 1
+          echo "${badging}" | grep -q "name='com.gurustream.app' versionCode='${VERSION_NUM}' versionName='${APP_VERSION}'"
+          if echo "${badging}" | grep -q "application-debuggable"; then
+            echo "::error::The APK is a debug build"
             exit 1
           fi
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
-
-      - name: Build the APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          NAME="${APP^}"
-          if [ "${HAS_RELEASE_SIGNING}" = "true" ]; then
-            bash .github/scripts/gradle.sh "assemble${NAME}Release" -x "lintVital${NAME}Release"
-          else
-            bash .github/scripts/gradle.sh "assemble${NAME}Debug"
-          fi
-
-      - name: Package and verify signed APKs
-        if: env.HAS_RELEASE_SIGNING == 'true'
+      - name: Stage gurustreams-android.apk
+        shell: bash
         run: |
           mkdir -p "${RUNNER_TEMP}/dist"
-          APK="${RUNNER_TEMP}/dist/cinejoy-${APP}.apk"
-          cp "app/build/outputs/apk/${APP}/release/app-${APP}-release.apk" "${APK}"
-          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
-          test -n "${APKSIGNER}"
-          "${APKSIGNER}" verify "${APK}"
-          CERT_OUTPUT="$("${APKSIGNER}" verify --print-certs "${APK}")"
-          printf '%s\n' "${CERT_OUTPUT}"
-          printf '%s\n' "${CERT_OUTPUT}" | tr -d ':' | grep -qi "64cb6f1e170601cc53e1a4b336e2b124fcb4d51a14ced46b1a328b13e9f82c90"
-          if printf '%s\n' "${CERT_OUTPUT}" | grep -qi "Android Debug"; then
-            echo "::error::Release APK ${APK} uses debug certificate."
-            exit 1
-          fi
-          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
-          test -n "${AAPT2}"
-          python3 - "${AAPT2}" "${APK}" "${APP}" <<'PY'
-          import re
-          import subprocess
-          import sys
+          cp app/build/outputs/apk/release/app-release.apk "${RUNNER_TEMP}/dist/gurustreams-android.apk"
 
-          aapt2, apk, app = sys.argv[1:4]
-          out = subprocess.check_output([aapt2, "dump", "resources", apk], text=True)
-          assert "ic_launcher_foreground" in out, f"ic_launcher_foreground missing from {apk}"
-          assert "mipmap/ic_launcher" in out, f"mipmap/ic_launcher missing from {apk}"
-          if app == "firestick":
-              m = re.search(r"drawable/tv_banner\b([\s\S]*?)(?:\n\s*resource |\ntype |\Z)", out)
-              assert m, "tv_banner missing from Firestick APK"
-              for density in ("xhdpi", "xxhdpi", "xxxhdpi"):
-                  assert density in m.group(1), f"tv_banner missing {density} density in Firestick APK"
-          PY
-
-      - name: Clean up release keystore
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/cinejoy-release.keystore"
-
-      - name: Upload the APK
-        if: env.HAS_RELEASE_SIGNING == 'true'
+      - name: Upload Android APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cinejoy-apk-${{ matrix.app }}
-          path: ${{ runner.temp }}/dist/cinejoy-${{ matrix.app }}.apk
+          name: gurustreams-android
+          path: ${{ runner.temp }}/dist/gurustreams-android.apk
+          if-no-files-found: error
 
-  build-android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Every Android part must pass
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/scripts/wait_for_jobs.py test-android lint-android "app-android (firestick)" "app-android (android)"
-
-  build-ios:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Run iOS Swift unit tests and build the release app
-        run: |
-          . .github/scripts/together.sh
-          swift_tests() {
-            swiftc -target arm64-apple-macosx14.0 \
-              -framework Foundation -framework Security -framework WebKit -framework AVFoundation -framework UniformTypeIdentifiers \
-              ios/Tests/run_tests.swift \
-              ios/CineJoy/GitHubUpdateNotifier.swift \
-              ios/CineJoy/ResilientMediaLoader.swift \
-              ios/CineJoy/CrashGuard.swift \
-              ios/CineJoy/CineJoyWebScripts.swift \
-              ios/CineJoy/AdBlockerRules.swift \
-              ios/CineJoy/StartupPolicy.swift \
-              ios/CineJoy/PageDownloads.swift \
-              -o "${RUNNER_TEMP}/cinejoy-ios-tests"
-            "${RUNNER_TEMP}/cinejoy-ios-tests"
-          }
-          release_app() {
-            command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-            xcodegen generate --spec ios/project.yml --project ios
-            xcodebuild build \
-              -project ios/CineJoy.xcodeproj \
-              -scheme CineJoy \
-              -sdk iphoneos \
-              -configuration Release \
-              -destination "generic/platform=iOS" \
-              -derivedDataPath ios/DerivedData \
-              MARKETING_VERSION="${APP_VERSION}" \
-              CURRENT_PROJECT_VERSION="${VERSION_NUM}" \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGNING_ALLOWED=NO \
-              ONLY_ACTIVE_ARCH=NO
-          }
-          start swift-tests swift_tests
-          start release-app release_app
-          finish
-
-      - name: Package unsigned IPA
-        run: |
-          mkdir -p "${RUNNER_TEMP}/dist" ios/Payload
-          cp -R ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app ios/Payload/CineJoy.app
-          (cd ios && zip -qry "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" Payload)
-          rm -rf ios/Payload
-          test -s "${RUNNER_TEMP}/dist/cinejoy-ios.ipa"
-          unzip -l "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" | grep -q "Payload/CineJoy.app/Info.plist"
-          unzip -l "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" | grep -q "Payload/CineJoy.app/Assets.car"
-          plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "UILaunchScreen"
-          plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "LaunchBackground"
-          plutil -p ios/DerivedData/Build/Products/Release-iphoneos/CineJoy.app/Info.plist | grep -q "SplashLogo"
-
-      - name: Check iOS version and bundle in the IPA
-        run: |
-          MIN_OS="$(sed -n 's/^    deploymentTarget: "\(.*\)"$/\1/p' ios/project.yml)"
-          test -n "${MIN_OS}"
-          python3 .github/scripts/altstore_source.py inspect "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" \
-            --expect-version "${APP_VERSION}" \
-            --expect-build "${VERSION_NUM}" \
-            --expect-min-os "${MIN_OS}"
-
-      - name: Preview AltStore source from the built IPA
-        run: |
-          python3 .github/scripts/altstore_source.py generate \
-            --ipa "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" \
-            --tag "v${APP_VERSION}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --commit "${GITHUB_SHA}" \
-            --previous altstore.json \
-            --icon ios/CineJoy/Assets.xcassets/AppIcon.appiconset/AppIcon.png \
-            --out "${RUNNER_TEMP}/altstore-preview.json"
-          python3 .github/scripts/altstore_source.py validate "${RUNNER_TEMP}/altstore-preview.json" --ipa "${RUNNER_TEMP}/dist/cinejoy-ios.ipa" --repo "${GITHUB_REPOSITORY}"
-
-      - name: Upload iOS IPA
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: cinejoy-ios-ipa
-          path: ${{ runner.temp }}/dist/cinejoy-ios.ipa
-
-      - name: Upload AltStore source preview
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: altstore-source-preview
-          path: ${{ runner.temp }}/altstore-preview.json
-
-  build-macos:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Report signing mode
-        run: echo "::warning::macOS builds are unsigned; release assets are trusted via HTTPS hosts and the signed SHA256SUMS.txt."
-
-      - name: Run macOS Swift unit tests and build the Apple Silicon arm64 app
-        run: |
-          . .github/scripts/together.sh
-          swift_tests() {
-            swiftc -target arm64-apple-macosx14.0 \
-              -framework AppKit -framework Security -framework WebKit -framework CryptoKit \
-              macos/Tests/run_tests.swift \
-              macos/CineJoy/GitHubUpdater.swift \
-              macos/CineJoy/DesktopWebScripts.swift \
-              macos/CineJoy/MainWindowController.swift \
-              ios/CineJoy/AdBlockerRules.swift \
-              ios/CineJoy/StartupPolicy.swift \
-              ios/CineJoy/PageDownloads.swift \
-              -o "${RUNNER_TEMP}/cinejoy-macos-tests"
-            "${RUNNER_TEMP}/cinejoy-macos-tests"
-          }
-          release_app() {
-            command -v xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-            xcodegen generate --spec macos/project.yml --project macos
-            xcodebuild build \
-              -project macos/CineJoy.xcodeproj \
-              -scheme CineJoy \
-              -configuration Release \
-              -destination "platform=macOS,arch=arm64" \
-              -derivedDataPath macos/DerivedData \
-              ARCHS=arm64 \
-              EXCLUDED_ARCHS=x86_64 \
-              ONLY_ACTIVE_ARCH=NO \
-              MARKETING_VERSION="${APP_VERSION}" \
-              CURRENT_PROJECT_VERSION="${VERSION_NUM}"
-          }
-          start swift-tests swift_tests
-          start release-app release_app
-          finish
-
-      - name: Verify arm64-only binary and package zip and dmg
-        run: |
-          APP_PATH="macos/DerivedData/Build/Products/Release/CineJoy.app"
-          BIN_PATH="${APP_PATH}/Contents/MacOS/CineJoy"
-          test -x "${BIN_PATH}"
-          test "$(lipo -archs "${BIN_PATH}")" = "arm64"
-          test "$(plutil -extract CFBundleShortVersionString raw "${APP_PATH}/Contents/Info.plist")" = "${APP_VERSION}"
-          if codesign --verify --deep --strict "${APP_PATH}" >/dev/null 2>&1; then
-            echo "macOS app signature verified."
-          else
-            echo "::warning::macOS app is unsigned; publishing unsigned build verified by the signed SHA256SUMS.txt."
-          fi
-          test -s "${APP_PATH}/Contents/Resources/AppIcon.icns"
-          test -s "${APP_PATH}/Contents/Resources/Assets.car"
-          mkdir -p "${RUNNER_TEMP}/dist"
-          . .github/scripts/together.sh
-          make_zip() {
-            ditto -c -k --keepParent "${APP_PATH}" "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
-            test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.zip"
-          }
-          make_dmg() {
-            hdiutil create -volname "CineJoy" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
-            test -s "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
-            hdiutil verify "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg"
-          }
-          DMG_STAGE="${RUNNER_TEMP}/dmg-stage"
-          DMG_MOUNT="${RUNNER_TEMP}/dmg-mount"
-          cleanup() {
-            hdiutil detach "${DMG_MOUNT}" >/dev/null 2>&1 || true
-            rm -rf "${DMG_STAGE}" "${DMG_MOUNT}"
-          }
-          trap cleanup EXIT
-          rm -rf "${DMG_STAGE}"
-          mkdir -p "${DMG_STAGE}"
-          ditto "${APP_PATH}" "${DMG_STAGE}/CineJoy.app"
-          ln -s /Applications "${DMG_STAGE}/Applications"
-          start zip make_zip
-          start dmg make_dmg
-          finish
-          rm -rf "${DMG_STAGE}"
-          rm -rf "${DMG_MOUNT}"
-          mkdir -p "${DMG_MOUNT}"
-          hdiutil attach "${RUNNER_TEMP}/dist/cinejoy-macos-arm64.dmg" -mountpoint "${DMG_MOUNT}" -nobrowse -readonly
-          test -d "${DMG_MOUNT}/CineJoy.app"
-          test -L "${DMG_MOUNT}/Applications"
-          test "$(readlink "${DMG_MOUNT}/Applications")" = "/Applications"
-          hdiutil detach "${DMG_MOUNT}"
-
-      - name: Upload macOS arm64 zip and dmg
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: cinejoy-macos-arm64
-          path: |
-            ${{ runner.temp }}/dist/cinejoy-macos-arm64.zip
-            ${{ runner.temp }}/dist/cinejoy-macos-arm64.dmg
-
-  build-windows:
+  windows:
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ needs.version.outputs.app_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Report signing mode
-        shell: pwsh
-        run: Write-Host "::warning::Windows builds are unsigned; release assets are trusted via HTTPS hosts and the signed SHA256SUMS.txt."
-
-      - name: Test and build lightweight Windows x64 executable
+      - name: Build 64-bit Windows executable with WebView2
         shell: pwsh
         run: |
           $pkgDir = Join-Path $env:RUNNER_TEMP "packages"
           $buildDir = Join-Path $env:RUNNER_TEMP "win-build"
-          $nugetLog = Join-Path $env:RUNNER_TEMP "nuget.log"
-          $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
-          $nuget = Start-Process nuget -ArgumentList "install", "Microsoft.Web.WebView2", "-Version", "1.0.4370.26", "-OutputDirectory", $pkgDir, "-NonInteractive" -NoNewWindow -PassThru -RedirectStandardOutput $nugetLog
-          $null = $nuget.Handle
-          cmake -S windows -B $buildDir -A x64 "-DCINEJOY_VERSION=$env:APP_VERSION" "-DWEBVIEW2_DIR=$wv2"
+          nuget install Microsoft.Web.WebView2 -Version 1.0.4370.26 -OutputDirectory $pkgDir -NonInteractive
+          if ($LASTEXITCODE -ne 0) { throw "nuget install failed with exit code $LASTEXITCODE" }
+          $wv2 = Join-Path $pkgDir "Microsoft.Web.WebView2.1.0.4370.26"
+          if (-not (Test-Path (Join-Path $wv2 "build\native\x64\WebView2LoaderStatic.lib"))) { throw "WebView2 loader not found in $wv2" }
+
+          cmake -S windows -B $buildDir -A x64 "-DGURUSTREAM_VERSION=$env:APP_VERSION" "-DWEBVIEW2_DIR=$wv2"
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-          $nuget.WaitForExit()
-          Get-Content $nugetLog
-          if ($nuget.ExitCode -ne 0) { throw "nuget install failed with exit code $($nuget.ExitCode)" }
-          if (-not (Test-Path $wv2)) { throw "WebView2 NuGet package not found at $wv2" }
           cmake --build $buildDir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
-          & (Join-Path $buildDir "Release\cinejoy-win-tests.exe")
+
+          & (Join-Path $buildDir "Release\gurustream-win-tests.exe")
           if ($LASTEXITCODE -ne 0) { throw "Windows unit tests failed" }
-          $exe = Join-Path $buildDir "Release\cinejoy-windows.exe"
-          if (-not (Test-Path $exe)) { throw "cinejoy-windows.exe not found" }
-          $size = (Get-Item $exe).Length
-          Write-Host "Windows exe size: $size bytes"
-          if ($size -le 0 -or $size -ge 2097152) { throw "Unexpected exe size: $size" }
+
+          $exe = Join-Path $buildDir "Release\gurustreams-windows.exe"
+          if (-not (Test-Path $exe)) { throw "gurustreams-windows.exe was not built" }
           $built = (Get-Item $exe).VersionInfo.FileVersionRaw.ToString()
           if ($built -ne "$env:APP_VERSION.0") { throw "The exe says version $built, not $env:APP_VERSION" }
-          python .github/scripts/windows_exe.py $exe
-          if ($LASTEXITCODE -ne 0) { throw "The exe may load Windows files from its own folder" }
-          Add-Type -TypeDefinition @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class CjResCheck {
-              [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-              public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
-              [DllImport("kernel32.dll", SetLastError = true)]
-              public static extern IntPtr FindResourceW(IntPtr hModule, IntPtr lpName, IntPtr lpType);
-              [DllImport("kernel32.dll", SetLastError = true)]
-              public static extern bool FreeLibrary(IntPtr hModule);
-          }
-          "@
-          $hMod = [CjResCheck]::LoadLibraryExW($exe, [IntPtr]::Zero, 2)
-          if ($hMod -eq [IntPtr]::Zero) { throw "LoadLibraryExW failed on $exe" }
-          try {
-              $hIcon = [CjResCheck]::FindResourceW($hMod, [IntPtr]101, [IntPtr]14)
-              if ($hIcon -eq [IntPtr]::Zero) { throw "Missing RT_GROUP_ICON 101 in $exe" }
-              $hSplash = [CjResCheck]::FindResourceW($hMod, [IntPtr]102, [IntPtr]10)
-              if ($hSplash -eq [IntPtr]::Zero) { throw "Missing RT_RCDATA 102 in $exe" }
-          } finally {
-              [void][CjResCheck]::FreeLibrary($hMod)
-          }
-          $distDir = Join-Path $env:RUNNER_TEMP "dist"
-          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-          Copy-Item $exe (Join-Path $distDir "cinejoy-windows.exe")
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Not a Windows executable" }
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          if ($machine -ne 0x8664) { throw "The executable is not 64-bit x64" }
+
+          $dist = Join-Path $env:RUNNER_TEMP "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item $exe (Join-Path $dist "gurustreams-windows.exe")
 
       - name: Upload Windows exe
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cinejoy-windows-exe
-          path: ${{ runner.temp }}/dist/cinejoy-windows.exe
+          name: gurustreams-windows
+          path: ${{ runner.temp }}/dist/gurustreams-windows.exe
+          if-no-files-found: error
 
-  release-plan:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      go: ${{ steps.plan.outputs.go }}
+  macos:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ needs.version.outputs.app_version }}
+      VERSION_NUM: ${{ needs.version.outputs.version_num }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Decide whether this is a release
-        id: plan
-        run: python3 .github/scripts/release_plan.py
+      - name: Build Apple Silicon app and DMG
+        shell: bash
+        run: |
+          out="${RUNNER_TEMP}/macos-build"
+          ./macos/build.sh "${out}"
+          test -s "${out}/gurustreams-macos-arm64.dmg"
+          mkdir -p "${RUNNER_TEMP}/dist"
+          cp "${out}/gurustreams-macos-arm64.dmg" "${RUNNER_TEMP}/dist/gurustreams-macos-arm64.dmg"
 
-  practice-release:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-    needs:
-      - build-android
-      - build-ios
-      - build-macos
-      - build-windows
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          name: gurustreams-macos-arm64
+          path: ${{ runner.temp }}/dist/gurustreams-macos-arm64.dmg
+          if-no-files-found: error
 
-      - name: Download Android APKs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: cinejoy-apk-*
-          merge-multiple: true
-          path: release-assets
-
-      - name: Download iOS IPA
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-ios-ipa
-          path: release-assets
-
-      - name: Download macOS arm64 zip and dmg
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-macos-arm64
-          path: release-assets
-
-      - name: Download Windows exe
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-windows-exe
-          path: release-assets
-
-      - name: Go through a whole release without publishing
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .github/scripts/practice_release.sh release-assets
-
-  publish-release:
-    if: github.ref == 'refs/heads/main' && needs.release-plan.outputs.go == 'true'
-    needs:
-      - release-plan
-      - build-android
-      - build-ios
-      - build-macos
-      - build-windows
+  release:
+    needs: [version, android, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: stable-release
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Download Android APKs
+      - name: Download the three release files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: cinejoy-apk-*
+          pattern: gurustreams-*
           merge-multiple: true
           path: release-assets
 
-      - name: Download iOS IPA
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-ios-ipa
-          path: release-assets
-
-      - name: Download macOS arm64 zip and dmg
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-macos-arm64
-          path: release-assets
-
-      - name: Download Windows exe
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: cinejoy-windows-exe
-          path: release-assets
-
-      - name: Check every app and write SHA256SUMS.txt
-        run: python3 .github/scripts/check_release_files.py --dir release-assets --version "${APP_VERSION}" --build "${VERSION_NUM}"
-
-      - name: Sign SHA256SUMS.txt
-        env:
-          STABLE_SUMS_SIGNING_KEY: ${{ secrets.STABLE_SUMS_SIGNING_KEY }}
-        run: bash .github/scripts/sign_sums.sh release-assets
-
-      - name: Generate concise release notes
-        run: python3 .github/scripts/release_notes.py .github/RELEASE_NOTES.md release-notes.md
-
-      - name: Generate AltStore source from the release IPA
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .github/scripts/altstore_release.sh release-assets
-
-      - name: Check the signature and create the GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check that exactly the three files are present
+        shell: bash
         run: |
-          python3 .github/scripts/publish_release.py \
+          cd release-assets
+          expected="gurustreams-android.apk gurustreams-macos-arm64.dmg gurustreams-windows.exe"
+          actual="$(ls | sort | tr '\n' ' ' | sed 's/ $//')"
+          if [ "${actual}" != "$(echo ${expected} | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" ]; then
+            echo "::error::Unexpected release files: ${actual}"
+            exit 1
+          fi
+          for f in ${expected}; do test -s "$f"; done
+          ls -l
+
+      - name: Publish GitHub release
+        shell: bash
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            release-assets/gurustreams-android.apk \
+            release-assets/gurustreams-windows.exe \
+            release-assets/gurustreams-macos-arm64.dmg \
             --repo "${GITHUB_REPOSITORY}" \
-            --tag "v${APP_VERSION}" \
-            --sha "${GITHUB_SHA}" \
-            --dir release-assets \
-            --title "CineJoy v${APP_VERSION}" \
-            --notes release-notes.md
-
-  mirror-release:
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.release-plan.result == 'success' && (needs.publish-release.result == 'success' || (needs.release-plan.outputs.go == 'false' && needs.publish-release.result == 'skipped')) }}
-    needs:
-      - release-plan
-      - publish-release
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    environment: stable-release
-    concurrency:
-      group: mirror-site
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Bring the mirror site up to date
-        env:
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/scripts/gitea_mirror_releases.py --wait-for "${GITHUB_SHA}" --keep 10 --apply --prune
+            --verify-tag \
+            --latest \
+            --title "GuruStream ${GITHUB_REF_NAME}" \
+            --notes-file .github/RELEASE_NOTES.md

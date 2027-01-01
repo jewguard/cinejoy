@@ -1,126 +1,74 @@
 cmake_minimum_required(VERSION 3.24)
-project(CineJoy LANGUAGES CXX)
+project(GuruStream LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(CINEJOY_VERSION "1.0.34" CACHE STRING "Application semantic version")
-set(WEBVIEW2_DIR "" CACHE PATH "Path to extracted Microsoft.Web.WebView2 NuGet package")
+set(GURUSTREAM_VERSION "1.0.0" CACHE STRING "Application semantic version")
+set(WEBVIEW2_DIR "" CACHE PATH "Path to the extracted Microsoft.Web.WebView2 NuGet package")
 
-set(CINEJOY_VER_MAJOR 1)
-set(CINEJOY_VER_MINOR 0)
-set(CINEJOY_VER_PATCH 34)
-if(CINEJOY_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
-    set(CINEJOY_VER_MAJOR "${CMAKE_MATCH_1}")
-    set(CINEJOY_VER_MINOR "${CMAKE_MATCH_2}")
-    set(CINEJOY_VER_PATCH "${CMAKE_MATCH_3}")
+if(NOT GURUSTREAM_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+    message(FATAL_ERROR "GURUSTREAM_VERSION must look like 1.2.3")
+endif()
+set(GURUSTREAM_VER_MAJOR "${CMAKE_MATCH_1}")
+set(GURUSTREAM_VER_MINOR "${CMAKE_MATCH_2}")
+set(GURUSTREAM_VER_PATCH "${CMAKE_MATCH_3}")
+
+# Only 64-bit Windows is supported.
+if(NOT CMAKE_VS_PLATFORM_NAME STREQUAL "" AND NOT CMAKE_VS_PLATFORM_NAME STREQUAL "x64")
+    message(FATAL_ERROR "GuruStream for Windows is built for x64 only")
 endif()
 
-set(WEBVIEW2_ARCH "x64")
-if(CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
-    set(WEBVIEW2_ARCH "arm64")
-elseif(CMAKE_VS_PLATFORM_NAME STREQUAL "Win32" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|X86|i686)$")
-    set(WEBVIEW2_ARCH "x86")
+if(NOT WEBVIEW2_DIR)
+    message(FATAL_ERROR "Set -DWEBVIEW2_DIR to the extracted Microsoft.Web.WebView2 package")
 endif()
 
-if(WEBVIEW2_DIR)
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/generated/app.manifest"
-        @ONLY
-    )
+set(WEBVIEW2_INCLUDE "${WEBVIEW2_DIR}/build/native/include")
+set(WEBVIEW2_LIB "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
 
-    add_executable(cinejoy-windows WIN32
-        src/main.cpp
-        src/app.rc
-    )
-
-    target_compile_definitions(cinejoy-windows PRIVATE
-        UNICODE
-        _UNICODE
-        NOMINMAX
-        WIN32_LEAN_AND_MEAN
-        CINEJOY_VERSION="${CINEJOY_VERSION}"
-        CINEJOY_VER_MAJOR=${CINEJOY_VER_MAJOR}
-        CINEJOY_VER_MINOR=${CINEJOY_VER_MINOR}
-        CINEJOY_VER_PATCH=${CINEJOY_VER_PATCH}
-    )
-
-    target_include_directories(cinejoy-windows PRIVATE
-        "${CMAKE_CURRENT_BINARY_DIR}/generated"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${WEBVIEW2_DIR}/build/native/include"
-    )
-
-    if(MSVC)
-        set_property(TARGET cinejoy-windows PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        target_compile_options(cinejoy-windows PRIVATE
-            /W4
-            /WX
-            /SDL
-            /guard:cf
-            /utf-8
-            /permissive-
-            /EHsc
-            $<$<CONFIG:Release>:/O2>
-            $<$<CONFIG:Release>:/GL>
-            $<$<CONFIG:Release>:/Gy>
-        )
-        set(CINEJOY_WIN_LINK_OPTS
-            /MANIFEST:NO
-            /GUARD:CF
-            /DEPENDENTLOADFLAG:0x800
-            $<$<CONFIG:Release>:/LTCG>
-            $<$<CONFIG:Release>:/OPT:REF>
-            $<$<CONFIG:Release>:/OPT:ICF>
-        )
-        if(NOT WEBVIEW2_ARCH STREQUAL "arm64")
-            list(APPEND CINEJOY_WIN_LINK_OPTS /CETCOMPAT)
-        endif()
-        target_link_options(cinejoy-windows PRIVATE ${CINEJOY_WIN_LINK_OPTS})
-    endif()
-
-    target_link_libraries(cinejoy-windows PRIVATE
-        "${WEBVIEW2_DIR}/build/native/${WEBVIEW2_ARCH}/WebView2LoaderStatic.lib"
-        winhttp
-        ws2_32
-        iphlpapi
-        bcrypt
-        ole32
-        oleaut32
-        shell32
-        shlwapi
-        user32
-        gdi32
-        dwmapi
-        advapi32
-        version
-        windowscodecs
-        msimg32
-    )
-endif()
-
-add_executable(cinejoy-win-tests
-    tests/test_core.cpp
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/app.manifest"
+    @ONLY
 )
-target_compile_definitions(cinejoy-win-tests PRIVATE
+
+set(GURUSTREAM_DEFINITIONS
     UNICODE
     _UNICODE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
+    GURUSTREAM_VERSION="${GURUSTREAM_VERSION}"
+    GURUSTREAM_VER_MAJOR=${GURUSTREAM_VER_MAJOR}
+    GURUSTREAM_VER_MINOR=${GURUSTREAM_VER_MINOR}
+    GURUSTREAM_VER_PATCH=${GURUSTREAM_VER_PATCH}
 )
-target_include_directories(cinejoy-win-tests PRIVATE
+
+add_executable(gurustreams-windows WIN32
+    src/main.cpp
+    src/app.rc
+)
+set_target_properties(gurustreams-windows PROPERTIES OUTPUT_NAME "gurustreams-windows")
+target_compile_definitions(gurustreams-windows PRIVATE ${GURUSTREAM_DEFINITIONS})
+target_include_directories(gurustreams-windows PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${WEBVIEW2_INCLUDE}"
 )
-target_link_libraries(cinejoy-win-tests PRIVATE
-    winhttp
-    bcrypt
-    ole32
-    shell32
-    version
+target_link_libraries(gurustreams-windows PRIVATE
+    "${WEBVIEW2_LIB}"
+    ole32 oleaut32 user32 gdi32 shell32 advapi32 winhttp
 )
 if(MSVC)
-    target_compile_options(cinejoy-win-tests PRIVATE /W4 /WX /SDL /guard:cf /utf-8 /permissive- /EHsc)
-    target_link_options(cinejoy-win-tests PRIVATE /GUARD:CF)
+    target_compile_options(gurustreams-windows PRIVATE /W4 /SDL /permissive- /utf-8 /EHsc /guard:cf)
+    target_link_options(gurustreams-windows PRIVATE /GUARD:CF /DEPENDENTLOADFLAG:0x800 /MANIFEST:EMBED)
+    set_property(TARGET gurustreams-windows PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+# Portable unit tests for the pure parsing and navigation rules.
+add_executable(gurustream-win-tests tests/test_core.cpp)
+target_include_directories(gurustream-win-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+    target_compile_options(gurustream-win-tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
+    set_property(TARGET gurustream-win-tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
